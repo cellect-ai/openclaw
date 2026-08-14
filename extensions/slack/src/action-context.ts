@@ -31,6 +31,8 @@ export type SlackActionContext = {
   /** True when same-channel root posting would leak a thread-originated reply. */
   sameChannelThreadRequired?: boolean;
   mediaAccess?: ChannelMessageActionContext["mediaAccess"];
+  /** Trusted agent workspace used to stage downloaded files for sandbox access. */
+  mediaWorkspaceDir?: string;
   /** Allowed local media directories for file uploads. */
   mediaLocalRoots?: readonly string[];
   mediaReadFile?: (filePath: string) => Promise<Buffer>;
