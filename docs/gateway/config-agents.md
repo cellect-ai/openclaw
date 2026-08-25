@@ -108,3 +108,4 @@ entry points at the page that now holds the content.
 - [Model providers](/concepts/model-providers) — provider setup and model catalogs
 - [Agent bindings](/concepts/agent-bindings) — how channel accounts and users select an agent
 - [Configuration — channels](/gateway/config-channels) — the matching `channels.*` reference
+[?1000;1002;1003;1006l
