@@ -1,6 +1,6 @@
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { MatrixClient } from "../sdk.js";
-import { MATRIX_OPENCLAW_FINALIZED_PREVIEW_KEY } from "../send/types.js";
+import { MATRIX_OPENCLAW_FINALIZED_PREVIEW_KEY, type MatrixStreamPhase } from "../send/types.js";
 
 export type MatrixDraftStreamHandle = ReturnType<
   typeof import("../draft-stream.js").createMatrixDraftStream
