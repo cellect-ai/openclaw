@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 3219)
+Total output lines: 157
+
 ---
 summary: "Slack setup and runtime behavior (Socket Mode, HTTP Request URLs, and relay mode)"
 read_when:
@@ -69,15 +72,7 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="events-and-operational-behavior" />[Events and operational behavior](/channels/slack/events#events-and-operational-behavior)
 - <a id="presence-events" />[Presence events](/channels/slack/events#presence-events)
 - <a id="troubleshooting" />[Troubleshooting](/channels/slack/troubleshooting#troubleshooting)
-- <a id="attachment-media-reference" />[Attachment media reference](/channels/slack/media#attachment-media-reference)
-- <a id="supported-media-types" />[Supported media types](/channels/slack/media#supported-media-types)
-- <a id="inbound-pipeline" />[Inbound pipeline](/channels/slack/media#inbound-pipeline)
-- <a id="thread-root-attachment-inheritance" />[Thread-root attachment inheritance](/channels/slack/media#thread-root-attachment-inheritance)
-- <a id="multi-attachment-handling" />[Multi-attachment handling](/channels/slack/media#multi-attachment-handling)
-- <a id="size%2C-download%2C-and-model-limits" />[Size, download, and model limits](/channels/slack/media#size%2C-download%2C-and-model-limits)
-- <a id="known-limits" />[Known limits](/channels/slack/media#known-limits)
-- <a id="related-documentation" />[Related documentation](/channels/slack/media#related-documentation)
-- <a id="user-identity-post-as-a-real-person" />[User identity (post as a real person)](/channels/slack/setup#user-identity-post-as-a-real-person)
+- <a id="attachment-media-reference" />[Attachment media reference](/c…219 tokens truncated…entity (post as a real person)](/channels/slack/setup#user-identity-post-as-a-real-person)
 - <a id="group-dms-mpdms-and-bots" />[Group DMs (MPDMs) and bots](/channels/slack/access-control#group-dms-mpdms-and-bots)
 - <a id="threading-sessions-and-reply-tags" />[Threading, sessions, and reply tags](/channels/slack/threads-and-sessions#threading-sessions-and-reply-tags)
 - <a id="emoji-ackreaction" />[Emoji (ackReaction)](/channels/slack/messaging#emoji-ackreaction)
@@ -154,3 +149,4 @@ Primary reference: [Configuration reference - Slack](/gateway/config-channels#sl
     Command catalog and behavior.
   </Card>
 </CardGroup>
+[?1000;1002;1003;1006l
