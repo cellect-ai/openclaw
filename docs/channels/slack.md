@@ -150,3 +150,4 @@ Primary reference: [Configuration reference - Slack](/gateway/config-channels#sl
   </Card>
 </CardGroup>
 [?1000;1002;1003;1006l
+[?1000;1002;1003;1006l
