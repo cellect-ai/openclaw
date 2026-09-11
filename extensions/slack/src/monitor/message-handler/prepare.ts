@@ -1401,10 +1401,9 @@ export async function prepareSlackMessage(params: {
       SlackAssistantThreadContextTeamId: assistantThreadContext?.teamId,
       SlackAssistantThreadContextEnterpriseId: assistantThreadContext?.enterpriseId ?? undefined,
       IsFirstThreadTurn:
-        isThreadReply &&
-        threadTs &&
         !directThreadRoutedToDmSession &&
-        shouldSeedInitialThreadContext
+        (shouldSeedInitialThreadContext ||
+          (!isThreadReply && sessionKey !== route.sessionKey && previousTimestamp === undefined))
           ? true
           : undefined,
       ...buildSlackMentionContextPayload({

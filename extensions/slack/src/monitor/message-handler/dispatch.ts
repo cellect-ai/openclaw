@@ -93,6 +93,7 @@ import {
   resolveSlackThreadTs,
 } from "../replies.js";
 import { dispatchReplyWithBufferedBlockDispatcher } from "../reply.runtime.js";
+import { scheduleSlackSessionTitleAfterMeta } from "../slack-session-title.js";
 import { finalizeSlackPreviewEdit } from "./preview-finalize.js";
 import { resolveSlackTimestampMs } from "./timestamp.js";
 import type { PreparedSlackMessage } from "./types.js";
@@ -1821,6 +1822,8 @@ export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessag
   let queuedFinal = false;
   let counts: Partial<Record<ReplyDispatchKind, number>> = {};
   try {
+    const inboundRecord = prepared.turn.record as InboundReplyRecordOptions;
+    const sessionKey = prepared.ctxPayload.SessionKey ?? route.sessionKey;
     const turnResult = await dispatchChannelInboundReply({
       cfg,
       channel: "slack",
@@ -1843,7 +1846,20 @@ export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessag
         deliver: deliverSlackPayload,
         onError: onSlackDeliveryError,
       },
-      record: prepared.turn.record as InboundReplyRecordOptions,
+      record: {
+        ...inboundRecord,
+        trackSessionMetaTask: (metaTask) => {
+          inboundRecord.trackSessionMetaTask?.(metaTask);
+          scheduleSlackSessionTitleAfterMeta({
+            metaTask,
+            cfg,
+            agentId: route.agentId,
+            sessionKey,
+            storePath: prepared.turn.storePath,
+            ctx: prepared.ctxPayload,
+          });
+        },
+      },
       history: prepared.turn.history,
       botLoopProtection: resolveSlackBotLoopProtection(prepared),
       replyOptions: {
