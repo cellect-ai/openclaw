@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 5951)
+Total output lines: 752
+
 // Delivery queue storage persists replayable outbound send intents and tracks
 // platform-send recovery state in the shared SQLite queue.
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
@@ -292,136 +295,7 @@ export async function enqueuePreparedDeliveryOnce(
 const lostPlatformClaim = (id: string) => new Error(`Delivery platform claim was lost: ${id}`);
 
 /** Update a queue entry after a failed delivery attempt. */
-export async function failDelivery(
-  id: string,
-  error: string,
-  stateDir?: string,
-  expectedPlatformSendAttemptId?: string | null,
-  context?: DeliveryQueueStateContext,
-): Promise<void> {
-  updateQueuedDelivery(
-    id,
-    stateDir,
-    (entry) => ({
-      ...entry,
-      retryCount: entry.retryCount + 1,
-      lastAttemptAt: Date.now(),
-      lastError: error,
-      // The failed attempt has settled. Keep platform evidence for recovery,
-      // but release the live owner so another process can reconcile or retry.
-      availableAt: undefined,
-      producerClaimId: undefined,
-      recoveryState: entry.recoveryState === "producer_claimed" ? undefined : entry.recoveryState,
-    }),
-    expectedPlatformSendAttemptId,
-    context,
-  );
-}
-
-/** Record a failed attempt whose retry provably cannot duplicate a recipient-visible send. */
-export async function failDeliveryBeforePlatformSend(
-  id: string,
-  error: string,
-  stateDir?: string,
-  expectedPlatformSendAttemptId?: string | null,
-  context?: DeliveryQueueStateContext,
-): Promise<void> {
-  updateQueuedDelivery(
-    id,
-    stateDir,
-    (entry) => ({
-      ...entry,
-      retryCount: entry.retryCount + 1,
-      lastAttemptAt: Date.now(),
-      lastError: error,
-      // Clear both fields together; retaining either would preserve false send evidence.
-      availableAt: undefined,
-      producerClaimId: undefined,
-      platformSendAttemptId: undefined,
-      platformSendStartedAt: undefined,
-      recoveryState: undefined,
-    }),
-    expectedPlatformSendAttemptId,
-    context,
-  );
-}
-
-/** Record a failed attempt without losing evidence that platform delivery may have completed. */
-export async function failDeliveryAfterPlatformSend(
-  id: string,
-  error: string,
-  stateDir?: string,
-  expectedPlatformSendAttemptId?: string | null,
-  context?: DeliveryQueueStateContext,
-): Promise<void> {
-  updateQueuedDelivery(
-    id,
-    stateDir,
-    (entry) => ({
-      ...entry,
-      retryCount: entry.retryCount + 1,
-      lastAttemptAt: Date.now(),
-      lastError: error,
-      availableAt: undefined,
-      producerClaimId: undefined,
-      platformSendStartedAt: entry.platformSendStartedAt ?? Date.now(),
-      recoveryState: "unknown_after_send",
-    }),
-    expectedPlatformSendAttemptId,
-    context,
-  );
-}
-
-export { claimDeliveryPlatformSendAttempt } from "./delivery-queue-platform-lease.js";
-
-/** Reserve one durable delivery call before invoking the provider path. */
-export async function reserveDeliveryAttempt(
-  id: string,
-  maxAttempts: number,
-  stateDir?: string,
-  expectedPlatformSendAttemptId?: string,
-  context?: DeliveryQueueStateContext,
-) {
-  return reserveDeliveryQueueEntryAttempt(
-    {
-      queueName: OUTBOUND_DELIVERY_QUEUE_NAME,
-      id,
-      maxAttempts,
-      stateDir,
-      ...(expectedPlatformSendAttemptId ? { expectedPlatformSendAttemptId } : {}),
-    },
-    context,
-  );
-}
-
-/** Restore the exact pre-attempt row when lifecycle closure wins before provider dispatch. */
-export function restoreDeliveryAttemptBeforeDispatch(
-  entry: QueuedDelivery,
-  reservedAttemptCount: number,
-  stateDir?: string,
-  claimedAttemptId?: string,
-  context?: DeliveryQueueStateContext,
-): void {
-  runOpenClawStateWriteTransaction(
-    (database) =>
-      restoreDeliveryAttemptBeforeDispatchInDatabase(
-        database,
-        entry,
-        reservedAttemptCount,
-        claimedAttemptId,
-      ),
-    { env: resolveDeliveryQueueStateEnv(stateDir, context) },
-    { operationLabel: `mutate owned ${OUTBOUND_DELIVERY_QUEUE_NAME} delivery platform send` },
-  );
-}
-
-function updateQueuedDelivery(
-  id: string,
-  stateDir: string | undefined,
-  update: (entry: QueuedDelivery) => QueuedDelivery,
-  expectedPlatformSendAttemptId?: string | null,
-  context?: DeliveryQueueStateContext,
-): void {
+exp…951 tokens truncated…d {
   if (expectedPlatformSendAttemptId !== undefined) {
     const updated = transitionOwnedDeliveryQueueEntry(
       {
@@ -572,6 +446,22 @@ export const loadPendingDelivery = async (
     "pending",
     context,
   ) as QueuedDelivery | null;
+
+/** Read the provider receipt retained for a stable delivery intent. */
+export const loadCompletedDeliveryReceipt = async (
+  id: string,
+  stateDir?: string,
+  context?: DeliveryQueueStateContext,
+): Promise<Readonly<{ platformMessageId: string }> | null> => {
+  const entry = loadDeliveryQueueEntry(
+    OUTBOUND_DELIVERY_QUEUE_NAME,
+    id,
+    stateDir,
+    "all",
+    context,
+  ) as QueuedDelivery | null;
+  return entry?.completionReceipt ?? null;
+};
 
 /** Failed settlement retains owner metadata, but is never eligible for sending. */
 export async function loadUnfinishedDeliveries(
@@ -749,3 +639,4 @@ export async function moveToFailed(
   }
   return collectEntrySpoolPaths(queuedDeliveryPayloads(entry), stateDir);
 }
+[?1000;1002;1003;1006l

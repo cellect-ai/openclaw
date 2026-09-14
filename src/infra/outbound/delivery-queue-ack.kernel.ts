@@ -21,6 +21,7 @@ export type AckDeliveryOptions = {
   retainSpoolArtifacts?: boolean;
   /** An intentionally suppressed pre-send batch must not become a success receipt. */
   suppressCompletionReceipt?: boolean;
+  completionReceipt?: Readonly<{ platformMessageId: string }>;
   /** Prevent an older provider attempt from settling a replacement owner. */
   expectedPlatformSendAttemptId?: string | null;
 };
@@ -124,9 +125,16 @@ export function ackDeliveryInDatabase(
           OUTBOUND_DELIVERY_QUEUE_NAME,
           id,
           current,
+          Date.now(),
+          options?.completionReceipt,
         );
       } else {
-        completeDeliveryQueueEntryInDatabase(database, OUTBOUND_DELIVERY_QUEUE_NAME, id);
+        completeDeliveryQueueEntryInDatabase(
+          database,
+          OUTBOUND_DELIVERY_QUEUE_NAME,
+          id,
+          options?.completionReceipt,
+        );
       }
     } else {
       deleteDeliveryQueueEntryInDatabase(database, OUTBOUND_DELIVERY_QUEUE_NAME, id);
