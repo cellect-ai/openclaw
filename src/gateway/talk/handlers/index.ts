@@ -78,6 +78,7 @@ import type { GatewayRequestHandlers } from "../../server-methods/types.js";
 import { assertValidParams } from "../../server-methods/validation.js";
 import { formatForLog } from "../../ws-log.js";
 import { resolveMatrixTalkBinding } from "../../talk-matrix-binding.js";
+import { mintTalkBindingCapability } from "../talk-binding-capability.js";
 import {
   buildTalkRealtimeConfig,
   buildTalkTranscriptionConfig,
@@ -859,7 +860,20 @@ export const talkHandlers: GatewayRequestHandlers = {
         threadRootEventId: String(params.threadRootEventId ?? ""),
         agentMxid: String(params.agentMxid ?? ""),
       });
-      respond(true, { binding: resolved.sessionKey }, undefined);
+      const speakerMxid = normalizeOptionalString(params.speakerMxid);
+      if (!speakerMxid?.startsWith("@")) throw new Error("Matrix Talk speaker is required");
+      respond(
+        true,
+        {
+          binding: mintTalkBindingCapability({
+            ...resolved,
+            roomId: String(params.roomId),
+            threadRootEventId: String(params.threadRootEventId),
+            speakerMxid,
+          }),
+        },
+        undefined,
+      );
     } catch (error) {
       respond(
         false,

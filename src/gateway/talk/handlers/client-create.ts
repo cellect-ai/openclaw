@@ -31,6 +31,7 @@ import {
 } from "../../../talk/provider-internal.js";
 import { resolveConfiguredRealtimeVoiceProvider } from "../../../talk/provider-resolver.js";
 import { resolveSandboxedSessionCreation } from "../../operator-role-policy.js";
+import { isUnauthorizedRawMatrixBrowserSession } from "../matrix-browser-session-authorization.js";
 import { resolveOperatorSessionCreation } from "../../server-methods/session-creation-provenance.js";
 import type { GatewayRequestHandler, RespondFn } from "../../server-methods/types.js";
 import { assertValidParams } from "../../server-methods/validation.js";
@@ -169,6 +170,21 @@ export const createTalkClient: GatewayRequestHandler = async ({
     replacement?.assertCurrent(target);
     const { agentId, sessionKey } = target;
     const sessionTarget = { agentId, sessionKey: target.canonicalKey, storePath: target.storePath };
+    if (
+      isUnauthorizedRawMatrixBrowserSession({
+        cfg: runtimeConfig,
+        clientInfo: client?.connect,
+        sessionKey: params.sessionKey,
+        authorizedByBinding: false,
+      })
+    ) {
+      rejectTalkClientRequest(
+        respond,
+        ErrorCodes.INVALID_REQUEST,
+        "Matrix Talk sessions require an authorized binding",
+      );
+      return;
+    }
     assertSecretOwnerAvailable("capability", "talk:realtime");
     const resolution = resolveConfiguredRealtimeVoiceProvider({
       configuredProviderId: realtimeConfig.provider,
