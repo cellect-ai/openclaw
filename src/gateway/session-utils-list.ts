@@ -299,6 +299,7 @@ export async function listProjectedSessions(params: {
               !isUnauthorizedRawMatrixBrowserSession({
                 cfg,
                 clientInfo: client?.connect?.client,
+                pairedClientId: client?.pairedClientId,
                 sessionKey: row.key,
                 authorizedByBinding: false,
               }) &&

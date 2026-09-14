@@ -99,6 +99,80 @@ export async function handleChatHistoryRequest({
   params,
   respond,
   client,
+/*
+}: GatewayRequestHandlerOptions): Promise<void> {
+  if (!assertValidParams(params, validateChatMetadataParams, "chat.metadata", respond)) {
+    return;
+  }
+  const metadataParams = params;
+  const cfg = context.getRuntimeConfig();
+  if (metadataParams.sessionKey) {
+    const requested = resolveRequestedChatAgentId({
+      cfg,
+      requestedSessionKey: metadataParams.sessionKey,
+      agentId: metadataParams.agentId,
+    });
+    if (!requested.ok) {
+      respond(false, undefined, requested.error);
+      return;
+    }
+    // The router authorizes the session selector; only the persisted entry supplies auth profiles.
+    const session = loadGatewaySessionEntryReadOnly(metadataParams.sessionKey, {
+      agentId: requested.agentId,
+    });
+    if (
+      isUnauthorizedRawMatrixBrowserSession({
+        cfg: session.cfg,
+        clientInfo: client?.connect?.client,
+        pairedClientId: client?.pairedClientId,
+        sessionKey: session.canonicalKey,
+        authorizedByBinding: false,
+      })
+    ) {
+      respond(
+        false,
+        undefined,
+        errorShape(ErrorCodes.FORBIDDEN, "Matrix conversation access requires the owning app"),
+      );
+      return;
+    }
+    respond(
+      true,
+      await context.readChatMetadata({
+        agentId: resolveSessionAgentId({
+          sessionKey: metadataParams.sessionKey,
+          config: session.cfg,
+          agentId: requested.agentId,
+        }),
+        sessionEntry: session.entry,
+      }),
+    );
+    return;
+  }
+  const resolvedAgent = resolveAgentIdOrRespondError({
+    rawAgentId: metadataParams.agentId,
+    respond,
+    cfg,
+    normalize: (rawAgentId) =>
+      typeof rawAgentId === "string" && rawAgentId.trim()
+        ? normalizeAgentId(rawAgentId)
+        : undefined,
+  });
+  if (!resolvedAgent) {
+    return;
+  }
+  respond(
+    true,
+    await context.readChatMetadata({
+      agentId: resolvedAgent.agentId,
+    }),
+  );
+}
+
+async function handleChatHistoryRequest({
+  params,
+  respond,
+*/
   context,
   method,
   signal,
@@ -181,6 +255,7 @@ export async function handleChatHistoryRequest({
     isUnauthorizedRawMatrixBrowserSession({
       cfg,
       clientInfo: client?.connect?.client,
+      pairedClientId: client?.pairedClientId,
       sessionKey: canonicalKey,
       authorizedByBinding: false,
     })
