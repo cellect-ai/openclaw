@@ -9,6 +9,7 @@ import { LEGACY_IMPLICIT_AGENT_ID, normalizeAgentId } from "../routing/session-k
 import { SESSIONS_LIST_OWNER_LIMIT } from "../shared/session-list-limits.js";
 import { runSynchronousWork, type SynchronousWork } from "../shared/synchronous-work.js";
 import { gatewayClientSessionCreator } from "./server-methods/gateway-client-identity.js";
+import { isUnauthorizedRawMatrixBrowserSession } from "./matrix-browser-session-authorization.js";
 import { resolveGatewayModelSelectionPolicy } from "./server-methods/session-model-selection-policy.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
 import { readPreparedGatewayModelCatalogMetadata } from "./server-model-catalog-view.js";
@@ -295,6 +296,12 @@ export async function listProjectedSessions(params: {
             const row = getTarget(key);
             const visible = Boolean(
               row &&
+              !isUnauthorizedRawMatrixBrowserSession({
+                cfg,
+                clientInfo: client?.connect?.client,
+                sessionKey: row.key,
+                authorizedByBinding: false,
+              }) &&
               (client === undefined ||
                 (presentation.sharing.entryFilter?.(row.key, entry) ?? true)),
             );
