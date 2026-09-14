@@ -26,6 +26,7 @@ import { validateChatSelectedAgent } from "./chat-origin-routing.js";
 import { handleDirectExternalChatSend } from "./chat-send-external-entry.js";
 import { normalizeOptionalChatText as normalizeOptionalText } from "./chat-text-normalization.js";
 import { appendAssistantTranscriptMessage } from "./chat-transcript-persistence.js";
+import { handleConversationContinue } from "./conversation-continue-handler.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
@@ -57,6 +58,7 @@ export const chatHandlers: GatewayRequestHandlers = {
   "chat.send": handleDirectExternalChatSend,
   "chat.handoff.arm": handleChatHandoffArm,
   "chat.handoff.seen": handleChatHandoffSeen,
+  "conversation.continue": handleConversationContinue,
   "chat.inject": async ({ params, respond, context }) => {
     if (!assertValidParams(params, validateChatInjectParams, "chat.inject", respond)) {
       return;
