@@ -25,6 +25,7 @@ import {
   resolveSessionModelRef,
 } from "../session-utils.js";
 import { prepareSkillLibrarySessionCreation } from "../skill-library-session.js";
+import { isWebchatSessionAllowed } from "../webchat-agent-authorization.js";
 import {
   hasGatewayAdminScope,
   resolveChatSendActiveScopeKey,
@@ -166,6 +167,7 @@ export function prepareChatSendSession(params: {
   const { p, explicitOrigin, normalizedAttachments, turnKind, rawMessage } = request;
   const { cfg, sessionKey, entry, legacyKey, rawSessionKey, agentIdOverride } = loadedValue;
   if (
+    !isWebchatSessionAllowed({ cfg, client, sessionKey }) ||
     isUnauthorizedRawMatrixBrowserSession({
       cfg,
       clientInfo: request.clientInfo,

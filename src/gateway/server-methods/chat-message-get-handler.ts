@@ -28,6 +28,7 @@ import {
 import { loadGatewaySessionEntryReadOnly } from "../session-utils.js";
 import { readChatHistoryPage } from "./chat-history-pages.js";
 import { validateChatSelectedAgent } from "./chat-origin-routing.js";
+import { isWebchatSessionAllowed } from "../webchat-agent-authorization.js";
 import { projectPendingInputMessage } from "./chat-pending-inputs.js";
 import { normalizeOptionalChatText as normalizeOptionalText } from "./chat-text-normalization.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -109,6 +110,7 @@ export const chatMessageGetHandlers: GatewayRequestHandlers = {
     });
     const { cfg, storePath, entry, canonicalKey } = session;
     if (
+      !isWebchatSessionAllowed({ cfg, client, sessionKey: canonicalKey }) ||
       isUnauthorizedRawMatrixBrowserSession({
         cfg,
         clientInfo: client?.connect?.client,

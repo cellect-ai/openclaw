@@ -41,6 +41,7 @@ import {
   stopTalkRealtimeRelaySession,
   submitTalkRealtimeRelayToolResult,
 } from "../relay/index.js";
+import { isWebchatSessionAllowed } from "../webchat-agent-authorization.js";
 import {
   broadcastTalkRoomEvents,
   buildRealtimeInstructions,
@@ -315,7 +316,13 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
             pairedClientId: client?.pairedClientId,
             sessionKey: target.canonicalKey,
             authorizedByBinding: Boolean(bound),
-          })
+          }) ||
+          (requestedSessionKey &&
+            !isWebchatSessionAllowed({
+              cfg: runtimeConfig,
+              client,
+              sessionKey: requestedSessionKey,
+            }))
         ) {
           return respondInvalidRequest(
             respond,
