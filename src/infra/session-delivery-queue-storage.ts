@@ -1,4 +1,4 @@
-import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
+[?1000;1002;1003;1006limport type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-store.js";
 import { bindDeliveryQueueEntry } from "./delivery-queue-sqlite-bound.js";
 import {
@@ -15,6 +15,8 @@ import type {
   SessionDeliveryAgentRunUpdate,
   SessionDeliveryWorkerOperations,
 } from "./session-delivery-queue.worker-contract.js";
+
+export { resolveSessionDeliveryId } from "./session-delivery-queue.records.js";
 
 function executeSessionDelivery<Key extends keyof SessionDeliveryWorkerOperations>(
   context: OpenClawStateWorkerContext,
