@@ -316,6 +316,7 @@ export function createTalkRealtimeRelaySession(
         if (!activeTurnId || (playbackTurnId && playbackTurnId !== activeTurnId)) {
           clearPlayback();
         }
+        outputOwnership.clearTerminalToolOwner();
         const talkEvent = resetTalkRealtimeRelayContinuity(relay, event.type);
         if (!getActiveRelay()) {
           return;
@@ -378,7 +379,7 @@ export function createTalkRealtimeRelaySession(
         return;
       }
       const responseId = outcome.responseId ?? outputOwnership.responseId;
-      const disposition = outputOwnership.finish(responseId);
+      const disposition = outputOwnership.finish(responseId, false, outcome.status === "completed");
       if (disposition === "ignore") {
         return;
       }
@@ -473,7 +474,7 @@ export function createTalkRealtimeRelaySession(
       if (!relay || outputOwnership.phase === "cancelling") {
         return;
       }
-      const outputTurnId = outputOwnership.resolve(true);
+      const outputTurnId = outputOwnership.resolveToolCall();
       if (!outputTurnId) {
         return;
       }
