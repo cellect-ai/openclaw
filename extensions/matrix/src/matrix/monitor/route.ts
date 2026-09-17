@@ -8,6 +8,8 @@ import {
   resolveAgentIdFromSessionKey,
 } from "openclaw/plugin-sdk/routing";
 import type { CoreConfig } from "../../types.js";
+import { getSourceAuthorizedProjection } from "../projection-reply-authorization.js";
+import { toSessionBindingRecord } from "../thread-bindings-shared.js";
 import { resolveMatrixThreadSessionKeys } from "./threads.js";
 
 type MatrixResolvedRoute = ReturnType<PluginRuntime["channel"]["routing"]["resolveAgentRoute"]>;
@@ -79,11 +81,27 @@ export function resolveMatrixInboundRoute(params: {
     conversation: bindingRef,
     touchBinding: false,
   });
-  const runtimeBinding = runtimeRoute.bindingRecord;
+  const sourceProjection = getSourceAuthorizedProjection(params.accountId, params.roomId);
+  const runtimeBinding = sourceProjection
+    ? toSessionBindingRecord(sourceProjection, { idleTimeoutMs: 0, maxAgeMs: 0 })
+    : runtimeRoute.bindingRecord;
+  const boundSessionKey =
+    (sourceProjection ? runtimeBinding?.targetSessionKey : runtimeRoute.boundSessionKey)?.trim();
 
-  if (runtimeBinding && runtimeRoute.boundSessionKey) {
+  if (runtimeBinding && boundSessionKey) {
     return {
-      route: runtimeRoute.route,
+      route: runtimeRoute.boundSessionKey
+        ? runtimeRoute.route
+        : {
+            ...baseRoute,
+            sessionKey: boundSessionKey,
+            agentId: resolveAgentIdFromSessionKey(boundSessionKey, baseRoute.agentId),
+            lastRoutePolicy: deriveLastRoutePolicy({
+              sessionKey: boundSessionKey,
+              mainSessionKey: baseRoute.mainSessionKey,
+            }),
+            matchedBy: "binding.channel" as const,
+          },
       configuredBinding: null,
       bindingOwnerAvailable: true,
       runtimeBindingId: runtimeBinding.bindingId,
