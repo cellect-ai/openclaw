@@ -302,6 +302,7 @@ export function resolveSessionMutationAuthorization(params: {
   const targetRefs =
     talkTargets ??
     resolveSessionMutationTargets({
+      client: params.client,
       method: params.method,
       requestParams: params.requestParams,
       context: params.context,
