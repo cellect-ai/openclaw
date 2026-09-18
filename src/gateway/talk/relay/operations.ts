@@ -14,6 +14,7 @@ import { resolveRealtimeVoiceBargeIn } from "../../../talk/realtime-session-poli
 import type { TalkEvent } from "../../../talk/talk-session-controller.js";
 import { abortChatRunById } from "../../chat-abort.js";
 import { formatError } from "../../server-utils.js";
+import { registerRelayChatTerminal } from "../../talk-realtime-relay-chat-results.js";
 import { decodeTalkRelayAudioBase64 } from "../relay-audio-base64.js";
 import {
   closeTalkRelaySessionsForConnection,
@@ -98,6 +99,7 @@ export function ensureTalkRealtimeRelayVoiceSession(params: {
 
 /** Omitting the abort reason releases relay correlation while accepted work continues. */
 function retireRelayAgentRuns(session: RelaySession, reason?: string): void {
+  releaseRelayTerminalSubscriptions(session);
   if (reason !== undefined) {
     for (const [runId, sessionKey] of session.activeAgentRuns) {
       abortChatRunById(session.context, {
@@ -111,6 +113,12 @@ function retireRelayAgentRuns(session: RelaySession, reason?: string): void {
   session.activeAgentToolCalls.clear();
 }
 
+function releaseRelayTerminalSubscriptions(session: RelaySession): void {
+  for (const release of session.agentToolCallTerminalSubscriptions?.values() ?? []) {
+    release();
+  }
+  session.agentToolCallTerminalSubscriptions?.clear();
+}
 export function pruneInactiveRelayAgentRuns(session: RelaySession): number {
   for (const runId of session.activeAgentRuns.keys()) {
     if (!session.context.chatAbortControllers.has(runId)) {
@@ -119,7 +127,7 @@ export function pruneInactiveRelayAgentRuns(session: RelaySession): number {
   }
   for (const [callId, runId] of session.activeAgentToolCalls) {
     if (!session.activeAgentRuns.has(runId)) {
-      session.activeAgentToolCalls.delete(callId);
+      clearRelayAgentToolCall(session, callId);
     }
   }
   return session.activeAgentRuns.size;
@@ -433,6 +441,15 @@ export function prepareTalkRealtimeRelayAgentRunRegistration(params: {
       voiceSessionId: session.id,
       runId,
     });
+    if (callId && session.matrixRoute) {
+      registerRelayChatTerminal(
+        session,
+        runId,
+        callId,
+        sessionKey,
+        submitTalkRealtimeRelayToolResult,
+      );
+    }
     return "registered";
   };
 }
