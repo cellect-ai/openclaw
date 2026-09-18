@@ -2,6 +2,7 @@
 // media, presentation, interactive, and mirror projections.
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import { copyReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import { copyReplyPublication } from "../../auto-reply/reply-publication.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import {
   formatBtwTextForExternalDelivery,
@@ -233,7 +234,8 @@ function createOutboundPayloadPlanEntry(
     replyToTag: payload.replyToTag || parsed.replyToTag,
     replyToCurrent: payload.replyToCurrent || parsed.replyToCurrent,
     audioAsVoice: Boolean(payload.audioAsVoice || parsed.audioAsVoice),
-  });
+  };
+  copyReplyPublication(payload, normalizedPayload);
   const hasRenderableContent = suppressedText
     ? hasReplyPayloadContent(normalizedPayload)
     : isRenderablePayload(normalizedPayload);
@@ -310,6 +312,8 @@ export function projectOutboundPayloadPlanForOutbound(
       ...(payload.location ? { location: payload.location } : {}),
       ...(payload.isStatusNotice === true ? { isStatusNotice: true } : {}),
     });
+    const normalizedPayload = normalizedPayloads.at(-1);
+    if (normalizedPayload) copyReplyPublication(payload, normalizedPayload);
   }
   return normalizedPayloads;
 }

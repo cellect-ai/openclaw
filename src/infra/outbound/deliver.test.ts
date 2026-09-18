@@ -2111,11 +2111,9 @@ describe("deliverOutboundPayloads", () => {
     );
     expect(commitParams?.kind).toBe("text");
     expect(commitParams?.result?.messageId).toBe("message-adapter-1");
-    expect(queueMocks.ackDelivery).toHaveBeenCalledWith(
-      "mock-queue-id",
-      expectedQueueStateDir,
-      undefined,
-    );
+    expect(queueMocks.ackDelivery).toHaveBeenCalledWith("mock-queue-id", expectedQueueStateDir, {
+      completionReceipt: { platformMessageId: "message-adapter-1" },
+    });
     expect(queueMocks.failDelivery).not.toHaveBeenCalled();
   });
 

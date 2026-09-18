@@ -14,6 +14,7 @@ import type { ExecutionIdentityAdmissionToken } from "../audit/execution-identit
 import { recordRuntimeActionDecision } from "../audit/runtime-action-decision.js";
 import { finalizeGroupThreadToolReply } from "../auto-reply/group-thread-context.js";
 import { copyReplyPayloadMetadata, type ReplyPayload } from "../auto-reply/reply-payload.js";
+import { copyReplyPublication } from "../auto-reply/reply-publication.js";
 import { formatHookErrorForLog } from "../hooks/fire-and-forget.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
@@ -1213,6 +1214,113 @@ export function createHookRunner(
       event,
       ctx,
       runHandler,
+    );
+  }
+
+  /**
+   * Run reply_dispatch hook.
+   * Allows plugins to own reply dispatch before the default model path runs.
+   * First handler returning { handled: true } wins.
+   */
+  async function runReplyDispatch(
+    event: PluginHookReplyDispatchEvent,
+    ctx: PluginHookReplyDispatchContext,
+  ): Promise<PluginHookReplyDispatchResult | undefined> {
+    return runClaimingHook<"reply_dispatch", PluginHookReplyDispatchResult>(
+      "reply_dispatch",
+      event,
+      ctx,
+    );
+  }
+
+  /**
+   * Run reply_payload_sending hook.
+   * Allows plugins to modify or cancel normalized reply payloads before delivery.
+   * Runs sequentially, passing each handler the latest payload.
+   */
+  async function runReplyPayloadSending(
+    event: PluginHookReplyPayloadSendingEvent,
+    ctx: PluginHookReplyPayloadSendingContext,
+  ): Promise<PluginHookReplyPayloadSendingResult | undefined> {
+    const hooks = getHooksForName(registry, "reply_payload_sending");
+    if (hooks.length === 0) {
+      return undefined;
+    }
+
+    logger?.debug?.(`[hooks] running reply_payload_sending (${hooks.length} handlers, sequential)`);
+
+    let currentPayload: ReplyPayload = event.payload;
+    let result: PluginHookReplyPayloadSendingResult | undefined;
+
+    for (const hook of hooks) {
+      try {
+        const handler = hook.handler as (
+          event: PluginHookReplyPayloadSendingEvent,
+          ctx: PluginHookReplyPayloadSendingContext,
+        ) => Promise<PluginHookReplyPayloadSendingResult | void>;
+        const isolatedEvent = { ...event, payload: toPluginReplyPayload(currentPayload) };
+        copyReplyPublication(event, isolatedEvent);
+        const promise = Promise.resolve(handler(isolatedEvent, ctx));
+        const timeoutMs = getModifyingHookTimeoutMs("reply_payload_sending", hook);
+        const handlerResult = timeoutMs ? await withHookTimeout(promise, timeoutMs) : await promise;
+
+        if (!handlerResult) {
+          continue;
+        }
+
+        if (handlerResult.payload !== undefined) {
+          currentPayload = acceptPluginReplyPayload(currentPayload, handlerResult.payload);
+        }
+
+        result = {
+          payload: currentPayload as PluginHookReplyPayload,
+          cancel: stickyTrue(result?.cancel, handlerResult.cancel),
+          reason: lastDefined(result?.reason, handlerResult.reason),
+        };
+
+        if (result.cancel === true) {
+          const priority = hook.priority ?? 0;
+          logger?.debug?.(
+            `[hooks] reply_payload_sending cancel=true decided by ${hook.pluginId} (priority=${priority}); skipping remaining handlers`,
+          );
+          break;
+        }
+      } catch (err) {
+        handleHookError({ hookName: "reply_payload_sending", pluginId: hook.pluginId, error: err });
+      }
+    }
+
+    return result;
+  }
+
+  /**
+   * Run message_sending hook.
+   * Allows plugins to modify or cancel outgoing messages.
+   * Runs sequentially.
+   */
+  async function runMessageSending(
+    event: PluginHookMessageSendingEvent,
+    ctx: PluginHookMessageContext,
+  ): Promise<PluginHookMessageSendingResult | undefined> {
+    return runModifyingHook<"message_sending", PluginHookMessageSendingResult>(
+      "message_sending",
+      event,
+      ctx,
+      {
+        mergeResults: (acc, next) => {
+          if (acc?.cancel === true) {
+            return acc;
+          }
+          return {
+            content: lastDefined(acc?.content, next.content),
+            cancel: stickyTrue(acc?.cancel, next.cancel),
+            cancelReason: lastDefined(acc?.cancelReason, next.cancelReason),
+            metadata: next.metadata ?? acc?.metadata,
+          };
+        },
+        shouldStop: (result) => result.cancel === true,
+        terminalLabel: "cancel=true",
+      },
     );
   }
 
