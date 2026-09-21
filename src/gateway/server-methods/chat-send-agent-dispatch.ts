@@ -8,7 +8,10 @@ import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/i
 import { classifyAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { dispatchInboundMessageWithProjectedDispatcher } from "../../auto-reply/dispatch.js";
-import type { ReplyDispatchRun } from "../../auto-reply/get-reply-options.types.js";
+import type {
+  ReplyDispatchRun,
+  SourceReplyDeliveryMode,
+} from "../../auto-reply/get-reply-options.types.js";
 import { isReplyPayloadStatusNotice } from "../../auto-reply/reply-payload.js";
 import type { ReplyMessageInjectionAttempt } from "../../auto-reply/reply/reply-run-registry.js";
 import { readAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
@@ -76,6 +79,7 @@ type StartChatDispatchParams = {
   prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
   skillWorkshopProposalRevision?: SkillWorkshopProposalRevisionConstraint;
   skillLibraryAuthoring?: import("../../skills/library/authoring.js").SkillLibraryAuthoringCapability;
+  sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   cronCreatorAuthority: ReturnType<ChatSendExternalAuthorityAdmission["resolve"]>;
   assertDashboardReadCurrent?: () => void;
   externalAuthorityAdmission: ChatSendExternalAuthorityAdmission | undefined;
@@ -119,6 +123,7 @@ export function startChatDispatch(params: StartChatDispatchParams): void {
     toolsAllow,
     skillWorkshopProposalRevision,
     skillLibraryAuthoring,
+    sourceReplyDeliveryMode,
     cronCreatorAuthority,
     assertDashboardReadCurrent,
     externalAuthorityAdmission,
@@ -390,6 +395,7 @@ export function startChatDispatch(params: StartChatDispatchParams): void {
                 dashboardReadAdmission,
                 skillWorkshopProposalRevision,
                 skillLibraryAuthoring,
+                ...(sourceReplyDeliveryMode ? { sourceReplyDeliveryMode } : {}),
                 ...(cronCreatorAuthority
                   ? { cronCreatorAuthorityCapability: cronCreatorAuthority }
                   : {}),
