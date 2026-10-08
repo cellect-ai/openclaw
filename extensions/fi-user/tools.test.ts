@@ -217,6 +217,98 @@ function authorization(init: RequestInit) {
 }
 
 describe("fi_user_api", () => {
+  it("saves a live worksheet as the requester with explicit mutation preconditions", async () => {
+    routes.push((url) =>
+      url.pathname === "/api/shape/datarooms/room-1/live-sheets/f-1"
+        ? Response.json({ ok: true })
+        : undefined,
+    );
+    await plugin()
+      .tool("fi_user_api", context())
+      .execute("live-save", {
+        path: "datarooms/room-1/live-sheets/f-1",
+        method: "PUT",
+        body: {
+          workbook: {
+            id: "wb1",
+            name: "Budget",
+            appVersion: "0.1",
+            locale: "enUS",
+            sheetOrder: ["tab1"],
+            sheets: {
+              tab1: { id: "tab1", name: "Budget", rowCount: 10, columnCount: 10, cellData: {} },
+            },
+          },
+          collabSessionId: "8ce5ff35-b56f-46e6-aa47-036e5050ad7e",
+          replaceCollabSession: true,
+        },
+        roomVersion: 3,
+        idempotencyKey: "live-sheet-save-001",
+      });
+    const call = calls.find((entry) => entry.url.includes("/live-sheets/f-1"))!;
+    expect(authorization(call.init)).toBe("Bearer delegated-token");
+    expect(call.init.method).toBe("PUT");
+    expect(new Headers(call.init.headers).get("if-match")).toBe("3");
+    expect(new Headers(call.init.headers).get("idempotency-key")).toBe("live-sheet-save-001");
+    expect(JSON.parse(String(call.init.body))).toMatchObject({
+      collabSessionId: "8ce5ff35-b56f-46e6-aa47-036e5050ad7e",
+      replaceCollabSession: true,
+    });
+  });
+
+  it.each([
+    ["GET", "datarooms/room-1/live-sheets/f-1", undefined],
+    ["POST", "datarooms/room-1/live-sheets", { displayName: "Budget", visibility: "internal" }],
+    [
+      "PATCH",
+      "datarooms/room-1/live-sheets/f-1",
+      {
+        operations: [{ op: "insertRows", sheet: "tab1", at: 2, count: 1 }],
+        expectedCollabSessionId: null,
+        expectedUpdatedAt: "2026-10-08T12:00:00.000Z",
+      },
+    ],
+  ])(
+    "transports the reviewed worksheet %s contract without substituting fields",
+    async (method, path, body) => {
+      routes.push((url) =>
+        url.pathname === `/api/shape/${path}` ? Response.json({ ok: true }) : undefined,
+      );
+      await plugin().tool("fi_user_api", context()).execute("worksheet", {
+        method,
+        path,
+        body,
+        roomVersion: 3,
+        idempotencyKey: "worksheet-operation-001",
+      });
+      const call = calls.find((entry) => entry.url.includes("/live-sheets"))!;
+      expect(call.init.method).toBe(method);
+      expect(authorization(call.init)).toBe("Bearer delegated-token");
+      if (body) expect(JSON.parse(String(call.init.body))).toEqual(body);
+      else expect(call.init.body).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ["POST", "datarooms/room-1/live-sheets"],
+    ["PUT", "datarooms/room-1/live-sheets/f-1"],
+    ["PATCH", "datarooms/room-1/live-sheets/f-1"],
+  ])("requires preconditions for live-sheet %s", async (method, path) => {
+    await expect(
+      plugin().tool("fi_user_api", context()).execute("bad-save", { method, path, body: {} }),
+    ).rejects.toThrow("current roomVersion and idempotencyKey");
+    expect(calls.some((entry) => entry.url.includes("/live-sheets"))).toBe(false);
+  });
+
+  it.each([
+    ["PUT", "api/terra/datarooms/room-1/live-sheets/f-1"],
+    ["DELETE", "datarooms/room-1/live-sheets/f-1"],
+    ["GET", "datarooms/room-1/live-sheets/f-1/collab-token"],
+    ["POST", "members/invite"],
+    ["POST", "305-third/budget/text"],
+  ])("refuses unreviewed method or tenant %s %s", (method, path) => {
+    expect(() => fiUserApiPath("shape", path, method)).toThrow();
+  });
   it.each([
     "fi-view/context",
     "305-third/budget/text",
