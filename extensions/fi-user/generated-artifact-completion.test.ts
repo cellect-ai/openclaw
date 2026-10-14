@@ -1,6 +1,6 @@
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { registerGeneratedArtifactCompletion } from "./generated-artifact-completion.js";
 import fiUserPlugin from "./index.js";
 
@@ -12,7 +12,7 @@ const sha256 = "a".repeat(64);
 let rows: Map<string, unknown>;
 let hooks: Map<string, Hook>;
 let compareAndApply: ReturnType<typeof vi.fn>;
-let observe: ReturnType<typeof vi.fn>;
+let observe: Mock<(key: string) => Promise<{ value: unknown; comparison: string }>>;
 let lookup: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
@@ -98,6 +98,115 @@ const incomplete = () =>
   });
 
 describe("registered generated-artifact completion hooks", () => {
+  it("awaits concurrent fire-and-forget delivery through the registered production hooks", async () => {
+    const registered = new Map<string, Hook[]>();
+    fiUserPlugin.register?.(
+      createTestPluginApi({
+        id: "fi-user",
+        name: "Fi User Delegation",
+        runtime: {
+          state: { openKeyedStore: () => ({ observe, compareAndApply, lookup }) },
+          channel: { runtimeContexts: { register: vi.fn() } },
+        } as unknown as OpenClawPluginApi["runtime"],
+        on: (name, handler) =>
+          registered.set(name, [...(registered.get(name) ?? []), handler as Hook]),
+      }),
+    );
+    const producer = registered.get("after_tool_call")![0];
+    if (!producer) throw new Error("Expected the registered production observation hook");
+    const context = {
+      agentId: "cellect-fi-user",
+      sessionKey,
+      runId,
+      toolName: "fi_user_deliver_file",
+    };
+    await producer(
+      {
+        toolName: "fi_user_deliver_file",
+        params: { action: "register", fileName: "Budget.xlsx" },
+        result: { details: { status: "generated_not_delivered", artifactId, sha256 } },
+        runId,
+      } as never,
+      context as never,
+    );
+    const originalObserve = observe.getMockImplementation()!;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    observe.mockImplementationOnce(async (key: string) => {
+      await gate;
+      return originalObserve(key);
+    });
+    const deliveryObservation = producer(
+      {
+        toolName: "fi_user_deliver_file",
+        params: { action: "deliver", artifactId },
+        result: { details: { delivered: "slack_dm", artifactId, messageId: "receipt" } },
+        runId,
+      } as never,
+      context as never,
+    );
+    let settled = false;
+    const guarded = Promise.all(
+      (registered.get("reply_payload_sending") ?? []).map((handler) =>
+        handler(
+          { kind: "final", sessionKey, runId, payload: { text: "Delivered" } } as never,
+          { channelId: "slack", sessionKey, runId } as never,
+        ),
+      ),
+    ).then((results) => {
+      settled = true;
+      return results;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    release();
+    await deliveryObservation;
+    expect(await guarded).not.toContainEqual(incomplete());
+  });
+  it("preserves observation order when prepare, register and delivery hooks overlap", async () => {
+    const originalObserve = observe.getMockImplementation()!;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    observe.mockImplementationOnce(async (key: string) => {
+      await gate;
+      return originalObserve(key);
+    });
+    const preparation = after({ action: "prepare" }, { status: "ready" });
+    const registration = register();
+    const delivery = deliver();
+    const guarded = final();
+    release();
+    await Promise.all([preparation, registration, delivery]);
+    expect(await guarded).toBeUndefined();
+  });
+  it("does not treat an observation timeout as a completed delivery", async () => {
+    vi.useFakeTimers();
+    try {
+      await register();
+      const originalObserve = observe.getMockImplementation()!;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      observe.mockImplementationOnce(async (key: string) => {
+        await gate;
+        return originalObserve(key);
+      });
+      const pending = deliver();
+      const guarded = final();
+      await vi.advanceTimersByTimeAsync(8000);
+      expect(await guarded).toEqual(incomplete());
+      release();
+      await pending;
+      expect(await final()).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("registers the actual producer and final-output boundary hooks", () => {
     expect([...hooks.keys()]).toEqual(["after_tool_call", "reply_payload_sending"]);
   });
@@ -203,7 +312,11 @@ describe("registered generated-artifact completion hooks", () => {
       { action: "upload_to_project_library", artifactId },
       {
         document: { documentId: "doc-1" },
-        filingReceipt: { documentId: "doc-1", sha256, provenance: { artifactId } },
+        filingReceipt: {
+          documentId: "doc-1",
+          sha256,
+          provenance: { source: "generated_artifact", artifactId, sha256 },
+        },
       },
       undefined,
       { tool: "fi_user_dataroom" },
@@ -214,7 +327,14 @@ describe("registered generated-artifact completion hooks", () => {
     await register();
     await after(
       { action: "upload_generated_artifact", artifactId },
-      { documentId: "doc-1", filingReceipt: { documentId: "doc-1", sha256 } },
+      {
+        documentId: "doc-1",
+        filingReceipt: {
+          documentId: "doc-1",
+          sha256,
+          provenance: { source: "generated_artifact", artifactId, sha256 },
+        },
+      },
       undefined,
       { tool: "fi_user_dataroom" },
     );
@@ -239,6 +359,37 @@ describe("registered generated-artifact completion hooks", () => {
     await after(
       { action: "upload_generated_artifact", artifactId },
       { documentId: "different-document", filingReceipt: { documentId: "doc-1", sha256 } },
+      undefined,
+      { tool: "fi_user_dataroom" },
+    );
+    expect(await final()).toEqual(incomplete());
+  });
+  it("does not treat a receipt for another artifact or an unverified source as complete", async () => {
+    await register();
+    await after(
+      { action: "upload_generated_artifact", artifactId },
+      {
+        documentId: "doc-1",
+        filingReceipt: {
+          documentId: "doc-1",
+          sha256,
+          provenance: { source: "generated_artifact", artifactId: "another-artifact", sha256 },
+        },
+      },
+      undefined,
+      { tool: "fi_user_dataroom" },
+    );
+    expect(await final()).toEqual(incomplete());
+    await after(
+      { action: "upload_generated_artifact", artifactId },
+      {
+        documentId: "doc-1",
+        filingReceipt: {
+          documentId: "doc-1",
+          sha256,
+          provenance: { source: "slack", artifactId, sha256 },
+        },
+      },
       undefined,
       { tool: "fi_user_dataroom" },
     );
