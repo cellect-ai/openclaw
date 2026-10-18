@@ -126,14 +126,17 @@ function plugin(
       runContext: {
         getRunContext: ({ runId, namespace }) => runContexts.get(`${runId}:${namespace}`),
         setRunContext: ({ runId, namespace, value }) => {
-          if (value === undefined) return false;
+          if (value === undefined) {
+            return false;
+          }
           runContexts.set(`${runId}:${namespace}`, value);
           return true;
         },
         clearRunContext: ({ runId, namespace }) => {
           for (const key of runContexts.keys()) {
-            if (namespace ? key === `${runId}:${namespace}` : key.startsWith(`${runId}:`))
+            if (namespace ? key === `${runId}:${namespace}` : key.startsWith(`${runId}:`)) {
               runContexts.delete(key);
+            }
           }
         },
       },
@@ -365,7 +368,9 @@ describe("opt-in admin delegation diagnostics", () => {
     for (const row of rows) {
       expect(row.event).toBe("fi-user.admin-delegation");
       for (const [key, value] of Object.entries(row)) {
-        if (!["event", "runId", "reason"].includes(key)) expect(typeof value).toBe("boolean");
+        if (!["event", "runId", "reason"].includes(key)) {
+          expect(typeof value).toBe("boolean");
+        }
       }
     }
     const serialized = JSON.stringify(rows);

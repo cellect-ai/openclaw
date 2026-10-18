@@ -448,7 +448,7 @@ export function registerAdminDelegation(api: OpenClawPluginApi) {
         arrivalFresh: Boolean(arrived && arrived.at > Date.now() - ARRIVAL_TTL_MS),
         singleSender: arrived?.senders.size === 1,
         senderMatchesArrival: Boolean(sender && arrived?.senders.has(sender)),
-        originEventMatches: Boolean(startedByArrival),
+        originEventMatches: startedByArrival,
         senderIsBot: origin?.sender?.isBot === true,
         voiceSession: voiced.has(sessionKey),
       }));
