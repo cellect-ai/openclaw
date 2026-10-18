@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { resolveAgentConfig } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig, OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import { isDiagnosticFlagEnabled } from "openclaw/plugin-sdk/diagnostic-flags";
@@ -215,18 +216,37 @@ export function registerAdminDelegation(api: OpenClawPluginApi) {
   // Existing diagnostic flags/logging own activation and retention. Only an
   // opaque host run id, a closed reason, and booleans cross this boundary.
   const diagnose = (
-    runId: string | undefined,
+    context: { runId?: string; sessionKey?: string },
     reason: DelegationDiagnosticReason,
     facts: () => Record<string, boolean> = () => ({}),
   ): void => {
+    const { runId, sessionKey } = context;
     if (!runId || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(runId)) {
       return;
     }
     try {
       const cfg = api.runtime.config?.current?.() ?? api.config;
-      const flag = `fi-user.admin-delegation.${runId.toLowerCase()}`;
+      const runFlag = `fi-user.admin-delegation.${runId.toLowerCase()}`;
+      const sessionFlag = sessionKey
+        ? `fi-user.admin-delegation.session.${createHash("sha256").update(sessionKey.toLowerCase()).digest("hex")}`
+        : undefined;
       // Broad existing diagnostics must not opt a new run into collection.
-      if (!cfg.diagnostics?.flags?.includes(flag) || !isDiagnosticFlagEnabled(flag, cfg)) {
+      const flag = cfg.diagnostics?.flags?.find(
+        (value) => value === runFlag || value === sessionFlag,
+      );
+      if (!flag || !isDiagnosticFlagEnabled(flag, cfg)) {
+        return;
+      }
+      // The existing SDK run owner bounds delivery and clears its two bits on
+      // settlement. No diagnostic map, timer, writer, or token state is added.
+      const namespace = "admin-delegation-diagnostics";
+      const previous = api.runContext.getRunContext({ runId, namespace });
+      const delivered = typeof previous === "number" ? previous : 0;
+      const bit = reason.startsWith("turn-") ? 1 : 2;
+      if (
+        (delivered & bit) !== 0 ||
+        !api.runContext.setRunContext({ runId, namespace, value: delivered | bit })
+      ) {
         return;
       }
       api.logger.info(
@@ -356,7 +376,7 @@ export function registerAdminDelegation(api: OpenClawPluginApi) {
       }
       if (!sessionKey || !runId || runs.has(runId)) {
         diagnose(
-          runId,
+          { runId, sessionKey },
           runs.has(runId ?? "") ? "turn-already-observed" : "turn-context-incomplete",
           () => ({
             sessionPresent: Boolean(sessionKey),
@@ -374,7 +394,7 @@ export function registerAdminDelegation(api: OpenClawPluginApi) {
       // Only a run that carries a message takes up what arrived; a heartbeat
       // or inter-session run in between must not clear a queued message.
       if (context.trigger !== "user" || !context.senderId) {
-        diagnose(runId, "turn-not-user", () => ({
+        diagnose({ runId, sessionKey }, "turn-not-user", () => ({
           userTriggered: context.trigger === "user",
           senderPresent: Boolean(context.senderId),
         }));
@@ -421,7 +441,7 @@ export function registerAdminDelegation(api: OpenClawPluginApi) {
       ) {
         run.sender = sender;
       }
-      diagnose(runId, run.sender ? "turn-admitted" : "turn-unproven", () => ({
+      diagnose({ runId, sessionKey }, run.sender ? "turn-admitted" : "turn-unproven", () => ({
         requesterPresent: Boolean(sender),
         arrivalPresent: Boolean(arrived),
         dispatchProven: arrived?.proven === true,
@@ -561,7 +581,7 @@ export function registerAdminDelegation(api: OpenClawPluginApi) {
       !posture(config.adminAgentId).pinIsHarmless
     ) {
       if (isAdminAgent(config, ctx.agentId) && ON_BEHALF_OF_TOOLS.has(event.toolName)) {
-        diagnose(ctx.runId, "mint-ineligible", () => ({
+        diagnose(ctx, "mint-ineligible", () => ({
           tenantConfigured: Boolean(config.tenantOrgId),
           toolKindPresent: Boolean(event.toolKind || ctx.toolKind),
           sandboxParameters: runsInSandbox(event.params),
@@ -574,14 +594,14 @@ export function registerAdminDelegation(api: OpenClawPluginApi) {
     }
     const sessionKey = ctx.sessionKey.toLowerCase();
     if (voiced.has(sessionKey)) {
-      diagnose(ctx.runId, "mint-voice-session");
+      diagnose(ctx, "mint-voice-session");
       return undefined;
     }
     const run = ctx.runId ? runs.get(ctx.runId) : undefined;
     const requester = onBehalfOfRequester(ctx.requester);
     const sender = requester && JSON.stringify(requester);
     if (!run || !requester || !sender || run.sessionKey !== sessionKey || run.sender !== sender) {
-      diagnose(ctx.runId, "mint-run-unproven", () => ({
+      diagnose(ctx, "mint-run-unproven", () => ({
         runPresent: Boolean(run),
         requesterPresent: Boolean(requester),
         runAdmitted: Boolean(run?.sender),
@@ -599,13 +619,13 @@ export function registerAdminDelegation(api: OpenClawPluginApi) {
       body = { requesterMatrixUserId: requester.requester_matrix_user_id };
       connection = matrixConnection(config, ctx.requester?.accountId);
     } else {
-      diagnose(ctx.runId, "mint-unsupported-requester");
+      diagnose(ctx, "mint-unsupported-requester");
       return undefined;
     }
     // The command chooses where its bearer goes; this is not a control over it.
     // A call that names another Fi is simply not this Fi's to give a token to.
     if (!connection || namesAnotherFi(event.params, connection.baseUrl.replace(/\/+$/, ""))) {
-      diagnose(ctx.runId, "mint-connection-unavailable", () => ({
+      diagnose(ctx, "mint-connection-unavailable", () => ({
         connectionConfigured: Boolean(connection),
         sameFiOrigin: Boolean(
           connection && !namesAnotherFi(event.params, connection.baseUrl.replace(/\/+$/, "")),
@@ -615,7 +635,7 @@ export function registerAdminDelegation(api: OpenClawPluginApi) {
     }
     const budget = Math.min(MAX_MINT_MS, HOOK_BUDGET_MS - (Date.now() - enteredAt));
     if (budget < MIN_MINT_MS) {
-      diagnose(ctx.runId, "mint-budget-exhausted");
+      diagnose(ctx, "mint-budget-exhausted");
       return undefined;
     }
     const sandbox = sandboxKey(config.adminAgentId, sessionKey);
@@ -638,7 +658,7 @@ export function registerAdminDelegation(api: OpenClawPluginApi) {
           run.sender !== sender ||
           voiced.has(run.sessionKey)
         ) {
-          diagnose(ctx.runId, "mint-reply-invalid", () => ({
+          diagnose(ctx, "mint-reply-invalid", () => ({
             tokenShapeValid: typeof token === "string" && JWT.test(token),
             expiryNumeric: typeof expiresAt === "number",
             lifetimeEnough:
@@ -656,19 +676,19 @@ export function registerAdminDelegation(api: OpenClawPluginApi) {
         // the call must then wait like any other, not run without a token.
         const blocked = held(config, event.toolName, ctx);
         if (blocked) {
-          diagnose(ctx.runId, "mint-held");
+          diagnose(ctx, "mint-held");
           return blocked;
         }
         // From here the token is in the sandbox: it is this person's until it expires.
         const heldUntil = Math.max(custody.get(sandbox)?.expiresAt ?? 0, expiresAt * 1000);
         remember(custody, sandbox, { sender, expiresAt: Math.min(heldUntil, now + MAX_HOLD_MS) });
-        diagnose(ctx.runId, "mint-issued");
+        diagnose(ctx, "mint-issued");
         return token;
       },
       (error: unknown) => {
         // Status only: the failure may quote the request, which carries the credential.
         const status = /\((\d{3})\)$/.exec(error instanceof Error ? error.message : "")?.[1];
-        diagnose(ctx.runId, "mint-request-failed", () => ({
+        diagnose(ctx, "mint-request-failed", () => ({
           httpStatusPresent: Boolean(status),
           httpUnauthorized: status === "401",
           httpForbidden: status === "403",

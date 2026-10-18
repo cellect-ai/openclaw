@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { sanitizeToolArgs } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type {
   OpenClawPluginApi,
   PluginAgentEventSubscriptionRegistration,
+  PluginJsonValue,
 } from "openclaw/plugin-sdk/core";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -100,6 +102,7 @@ function plugin(
   const subscriptions: PluginAgentEventSubscriptionRegistration[] = [];
   const warn = vi.fn();
   const info = vi.fn();
+  const runContexts = new Map<string, PluginJsonValue>();
   fiUserPlugin.register?.(
     createTestPluginApi({
       id: "fi-user",
@@ -120,6 +123,20 @@ function plugin(
         },
       },
       logger: { info, warn, error: vi.fn(), debug: vi.fn() },
+      runContext: {
+        getRunContext: ({ runId, namespace }) => runContexts.get(`${runId}:${namespace}`),
+        setRunContext: ({ runId, namespace, value }) => {
+          if (value === undefined) return false;
+          runContexts.set(`${runId}:${namespace}`, value);
+          return true;
+        },
+        clearRunContext: ({ runId, namespace }) => {
+          for (const key of runContexts.keys()) {
+            if (namespace ? key === `${runId}:${namespace}` : key.startsWith(`${runId}:`))
+              runContexts.delete(key);
+          }
+        },
+      },
       runtime: {
         channel: { runtimeContexts: { register: vi.fn() } },
       } as unknown as OpenClawPluginApi["runtime"],
@@ -140,6 +157,7 @@ function plugin(
   return {
     warn,
     info,
+    diagnosticRunContextSize: () => runContexts.size,
     /** Input the host accepts for the session without dispatching it: an injection into a run. */
     inject: (overrides: Record<string, unknown> = {}) =>
       hook(
@@ -248,7 +266,10 @@ describe("opt-in admin delegation diagnostics", () => {
   const diagnostics = (turn: ReturnType<typeof plugin>) =>
     turn.info.mock.calls.map(([line]) => JSON.parse(String(line)) as Record<string, unknown>);
 
-  beforeEach(() => vi.stubEnv("OPENCLAW_DIAGNOSTICS", ""));
+  beforeEach(() => {
+    vi.stubEnv("OPENCLAW_DIAGNOSTICS", "");
+    vi.stubEnv("FI_THREADS_ENV_BY_ACCOUNT", JSON.stringify({ adminprod: "prod" }));
+  });
 
   it("records nothing by default while preserving token delivery", async () => {
     const turn = plugin();
@@ -258,21 +279,58 @@ describe("opt-in admin delegation diagnostics", () => {
       TOKEN,
     );
     expect(turn.info).not.toHaveBeenCalled();
+    expect(turn.diagnosticRunContextSize()).toBe(0);
   });
 
-  it.each(["*", "all", "fi-user.*", "fi-user.admin-delegation.*"])(
-    "does not treat the broad flag %s as exact-run consent",
-    async (flag) => {
-      vi.stubEnv("OPENCLAW_DIAGNOSTICS", "*");
-      const turn = plugin({}, { ...SANDBOXED, diagnostics: { flags: [flag] } });
-      await turn.arrive(matrix.arrive);
-      await turn.start({ ...matrix.start, runId });
+  it.each([
+    "*",
+    "all",
+    "fi-user.*",
+    "fi-user.admin-delegation.*",
+    "fi-user.admin-delegation.session.*",
+  ])("does not treat the broad flag %s as exact-run consent", async (flag) => {
+    vi.stubEnv("OPENCLAW_DIAGNOSTICS", "*");
+    const turn = plugin({}, { ...SANDBOXED, diagnostics: { flags: [flag] } });
+    await turn.arrive(matrix.arrive);
+    await turn.start({ ...matrix.start, runId });
+    expect((await turn.exec({ ...matrix.exec, runId }))?.params.env?.FI_DELEGATED_USER_TOKEN).toBe(
+      TOKEN,
+    );
+    expect(turn.info).not.toHaveBeenCalled();
+  });
+
+  it("selects a known native session before its run UUID exists and delivers at most two records", async () => {
+    const hash = createHash("sha256").update(MATRIX_SESSION.toLowerCase()).digest("hex");
+    const turn = plugin(
+      {},
+      {
+        ...SANDBOXED,
+        diagnostics: { flags: [`fi-user.admin-delegation.session.${hash}`] },
+      },
+    );
+    await turn.arrive(matrix.arrive);
+    await turn.start({ ...matrix.start, runId });
+    for (let call = 0; call < 3; call++) {
       expect(
-        (await turn.exec({ ...matrix.exec, runId }))?.params.env?.FI_DELEGATED_USER_TOKEN,
+        (await turn.exec({ ...matrix.exec, runId }))?.params?.env?.FI_DELEGATED_USER_TOKEN,
       ).toBe(TOKEN);
-      expect(turn.info).not.toHaveBeenCalled();
-    },
-  );
+    }
+    await turn.start({ ...matrix.start, runId });
+    expect(diagnostics(turn).map((row) => row.reason)).toEqual(["turn-admitted", "mint-issued"]);
+    expect(JSON.stringify(diagnostics(turn))).not.toContain(hash);
+    turn.info.mockClear();
+    await turn.start({
+      ...matrix.start,
+      runId: "00000000-0000-4000-8000-000000000002",
+      sessionKey: THREAD,
+    });
+    await turn.exec({
+      ...matrix.exec,
+      runId: "00000000-0000-4000-8000-000000000002",
+      sessionKey: THREAD,
+    });
+    expect(turn.info).not.toHaveBeenCalled();
+  });
 
   it("explains a missing native event without granting a token or exposing values", async () => {
     const turn = plugin({}, selected);
