@@ -332,13 +332,16 @@ describe("opt-in admin delegation diagnostics", () => {
     expect(turn.info).not.toHaveBeenCalled();
   });
 
-  it("explains a missing native event without granting a token or exposing values", async () => {
+  it("explains an unmatched native event without granting a token or exposing values", async () => {
     const turn = plugin({}, selected);
     await turn.arrive(matrix.arrive);
     await turn.start({
       ...matrix.start,
       runId,
-      channelContext: { sender: { id: "@admin:matrix.example" } },
+      channelContext: {
+        ...matrix.start.channelContext,
+        chat: { id: "!dm:matrix.example", eventId: "$different-event" },
+      },
     });
     expect(
       (await turn.exec({ ...matrix.exec, runId }))?.params.env?.FI_DELEGATED_USER_TOKEN,
@@ -372,6 +375,7 @@ describe("opt-in admin delegation diagnostics", () => {
       "@admin:matrix.example",
       MATRIX_SESSION,
       "$event",
+      "$different-event",
       "npm run fi:audit",
     ]) {
       expect(serialized).not.toContain(privateValue);
