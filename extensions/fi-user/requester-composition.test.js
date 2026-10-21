@@ -26,6 +26,7 @@ it("composes both registered plugins through managed runtime contexts and actual
     cleanups = [],
     graph = [],
     proofs = [];
+  let proofBarrier, proofEntered;
   const email = "speaker@example.com",
     agentId = "cellect-fi-admin";
   const gam = path.join(dir, "gam"),
@@ -95,6 +96,10 @@ it("composes both registered plugins through managed runtime contexts and actual
         if (url === "https://fi.test/fi/api/threads/agent-authorize") {
           const input = JSON.parse(init.body);
           proofs.push(input);
+          if (input.googleRequester && proofBarrier) {
+            proofEntered();
+            await proofBarrier;
+          }
           return new Response(
             JSON.stringify({
               ok: true,
@@ -103,8 +108,9 @@ it("composes both registered plugins through managed runtime contexts and actual
               ...(input.googleRequester
                 ? {
                     googleRequester: {
-                      matrixUserId: "@speaker:matrix.test",
-                      email,
+                      matrixUserId: input.speakerMxid ?? "@speaker:matrix.test",
+                      email:
+                        input.speakerMxid === "@other:matrix.test" ? "other@example.com" : email,
                       policy: "own-accounts",
                       tier: "admin",
                     },
@@ -174,7 +180,7 @@ it("composes both registered plugins through managed runtime contexts and actual
         requesterSenderId: admission.senderId,
       },
     });
-    const tools = factory(context);
+    let tools = factory(context);
     expect(tools.map((x) => x.name)).toEqual(["requester_gmail", "requester_gdrive", "m365_mail"]);
     for (const tool of tools) {
       const input =
@@ -197,6 +203,45 @@ it("composes both registered plugins through managed runtime contexts and actual
         ),
     ).toBe(true);
     expect(graph.every((url) => url.includes("/me?") && !url.includes("/messages"))).toBe(true);
+    // Another speaker/run on the same thread cannot borrow the first mailbox.
+    const otherAdmission = {
+      ...admission,
+      runId: "other-run",
+      senderId: "@other:matrix.test",
+      channelContext: { ...admission.channelContext, sender: { id: "@other:matrix.test" } },
+    };
+    for (const hook of hooks.get("before_agent_reply")) await hook({}, otherAdmission);
+    const otherTools = factory({
+      ...context,
+      runId: "other-run",
+      requesterSenderId: otherAdmission.senderId,
+    });
+    await expect(otherTools[2].execute("other", { action: "account" })).rejects.toThrow(
+      "not connected",
+    );
+    await tools[2].execute("original", { action: "account" });
+    for (const race of ["replacement", "abort"]) {
+      let release, entered;
+      proofBarrier = new Promise((resolve) => {
+        release = resolve;
+      });
+      const started = new Promise((resolve) => {
+        entered = resolve;
+      });
+      proofEntered = entered;
+      const beforeRace = graph.length,
+        abort = new AbortController();
+      const pending = tools[2].execute(race, { action: "account" }, abort.signal);
+      await started;
+      if (race === "replacement")
+        for (const hook of hooks.get("before_agent_reply")) await hook({}, admission);
+      else abort.abort();
+      release();
+      proofBarrier = undefined;
+      await expect(pending).rejects.toThrow();
+      expect(graph.length).toBe(beforeRace);
+      tools = factory(context);
+    }
     for (const sub of subscriptions)
       await sub.handle(
         { runId: "host-run", stream: "lifecycle", data: { phase: "end", executionSettled: false } },
