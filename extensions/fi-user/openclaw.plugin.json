@@ -42,6 +42,7 @@
       "adminApprovers": { "type": "array", "items": { "type": "string", "minLength": 1 } },
       "adminPrincipals": { "type": "array", "items": { "type": "string", "minLength": 1 } },
       "adminAgentId": { "type": "string", "minLength": 1 },
+      "commandAgentIds": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
       "projectionFullRefreshesPerTick": { "type": "integer", "minimum": 0 }
     }
   }

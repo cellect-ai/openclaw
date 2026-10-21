@@ -98,6 +98,7 @@ export function withOnBehalfOfEnv(
   params: Record<string, unknown>,
   assertion: string | undefined,
   delegatedToken?: string,
+  delegatedBaseUrl?: string,
 ): Record<string, unknown> {
   const env =
     params.env && typeof params.env === "object" && !Array.isArray(params.env)
@@ -113,6 +114,9 @@ export function withOnBehalfOfEnv(
   }
   if (delegatedToken) {
     env[DELEGATED_USER_TOKEN_ENV] = delegatedToken;
+    // The credential and API origin belong to the same host-proven turn.
+    // Override an inherited sandbox default when Matrix selects another environment.
+    if (delegatedBaseUrl) env.FI_APP_URL = delegatedBaseUrl;
   }
   const next = { ...params };
   if (Object.keys(env).length > 0 || "env" in params) {

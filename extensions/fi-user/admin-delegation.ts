@@ -5,6 +5,7 @@ import { adminActionSessions } from "./admin-action.js";
 import {
   configFromRuntime,
   FI_ADMIN_DELEGATION_AGENT_ID,
+  FI_COMMAND_DELEGATION_AGENT_ID,
   lookupDelegation,
   matrixConnection,
   type ResolvedPluginConfig,
@@ -36,7 +37,7 @@ const ARRIVAL_TTL_MS = 6 * 60 * 60 * 1000;
  */
 const MAX_HOLD_MS = 15 * 60 * 1000;
 /** Shown to whoever reaches a sandbox that still holds another person's token. */
-const HELD = "Another admin's command is still finishing here. Try again in a few minutes.";
+const HELD = "Another requester's command is still finishing here. Try again in a few minutes.";
 /**
  * The tools that reach the sandbox's processes or files: the host's sandbox
  * tool list (`DEFAULT_TOOL_ALLOW` in src/agents/sandbox/constants.ts) without
@@ -84,6 +85,7 @@ type Proof = { sender: string; eventId?: string };
 /** Who a sandbox last ran a token-bearing command for, and until when that token lives. */
 type Custody = { sender: string; expiresAt: number };
 type Held = { block: true; blockReason: string };
+type CommandDelegation = { token: string; baseUrl: string };
 
 /** Set `key` as the newest entry, dropping the oldest ones past the cap. */
 function remember<V>(tracked: Map<string, V>, key: string, value: V): void {
@@ -114,6 +116,13 @@ export function isAdminAgent(
   agentId: string | undefined,
 ): boolean {
   return agentId?.toLowerCase() === config.adminAgentId.toLowerCase();
+}
+
+export function isCommandAgent(
+  config: Pick<ResolvedPluginConfig, "commandAgentIds">,
+  agentId: string | undefined,
+): boolean {
+  return !!agentId && config.commandAgentIds.includes(agentId.toLowerCase());
 }
 
 /**
@@ -304,7 +313,12 @@ export function registerAdminDelegation(api: OpenClawPluginApi) {
       const config = configFromRuntime(api);
       const sessionKey = context.sessionKey?.toLowerCase();
       const runId = context.runId;
-      if (!isAdminAgent(config, context.agentId) || !sessionKey || !runId || runs.has(runId)) {
+      if (
+        !isCommandAgent(config, context.agentId) ||
+        !sessionKey?.startsWith(`agent:${context.agentId?.toLowerCase()}:`) ||
+        !runId ||
+        runs.has(runId)
+      ) {
         return undefined;
       }
       if (context.channelContext?.chat?.talkThreadRootEventId !== undefined) {
@@ -380,11 +394,12 @@ export function registerAdminDelegation(api: OpenClawPluginApi) {
       }
     }
   };
-  const adminSession = (message: Inbound) => {
-    const { adminAgentId } = configFromRuntime(api);
+  const commandSession = (message: Inbound) => {
+    const config = configFromRuntime(api);
     const sessionKey = message.sessionKey?.toLowerCase();
-    return sessionKey?.startsWith(`agent:${adminAgentId.toLowerCase()}:`)
-      ? { adminAgentId, sessionKey }
+    const agentId = sessionKey?.split(":")[1];
+    return sessionKey?.startsWith("agent:") && isCommandAgent(config, agentId)
+      ? { adminAgentId: agentId!, sessionKey }
       : undefined;
   };
 
@@ -395,7 +410,7 @@ export function registerAdminDelegation(api: OpenClawPluginApi) {
    * which event it is. Anything else counts as someone unknown.
    */
   const dispatched = (message: Inbound): void => {
-    const session = adminSession(message);
+    const session = commandSession(message);
     if (!session) {
       return;
     }
@@ -412,7 +427,7 @@ export function registerAdminDelegation(api: OpenClawPluginApi) {
    * turn that belongs to somebody else.
    */
   const received = (message: Inbound): void => {
-    const session = adminSession(message);
+    const session = commandSession(message);
     if (!session) {
       return;
     }
@@ -434,11 +449,11 @@ export function registerAdminDelegation(api: OpenClawPluginApi) {
     if (custody.size === 0) {
       return undefined;
     }
-    if (!isAdminAgent(config, ctx.agentId) || !SANDBOX_TOOLS.has(toolName) || !ctx.sessionKey) {
+    if (!isCommandAgent(config, ctx.agentId) || !SANDBOX_TOOLS.has(toolName) || !ctx.sessionKey) {
       return undefined;
     }
     const sessionKey = ctx.sessionKey.toLowerCase();
-    const sandbox = sandboxKey(config.adminAgentId, sessionKey);
+    const sandbox = sandboxKey(ctx.agentId!, sessionKey);
     const holder = custody.get(sandbox);
     if (!holder) {
       return undefined;
@@ -464,18 +479,18 @@ export function registerAdminDelegation(api: OpenClawPluginApi) {
     ctx: PluginHookToolContext,
     /** When the host entered this tool call's hook; its deadline runs from then. */
     enteredAt: number,
-  ): Promise<string | Held | undefined> | undefined => {
+  ): Promise<CommandDelegation | Held | undefined> | undefined => {
     if (
       !config.tenantOrgId ||
-      !isAdminAgent(config, ctx.agentId) ||
+      !isCommandAgent(config, ctx.agentId) ||
       !ON_BEHALF_OF_TOOLS.has(event.toolName) ||
       event.toolKind ||
       ctx.toolKind ||
       !runsInSandbox(event.params) ||
-      !ctx.sessionKey ||
+      !ctx.sessionKey?.toLowerCase().startsWith(`agent:${ctx.agentId?.toLowerCase()}:`) ||
       // An approved admin action keeps today's attribution; it is not this turn's requester.
       adminActionSessions.has(ctx.sessionKey) ||
-      !posture(config.adminAgentId).pinIsHarmless
+      !posture(ctx.agentId!).pinIsHarmless
     ) {
       return undefined;
     }
@@ -500,18 +515,30 @@ export function registerAdminDelegation(api: OpenClawPluginApi) {
     } else {
       return undefined;
     }
+    // A selected Matrix environment cannot fall back to a sandbox's default Fi
+    // when no requester token can be issued for that environment.
+    const crossEnvironmentFailure: Held | undefined =
+      connection && connection.baseUrl.replace(/\/+$/, "") !== config.baseUrl.replace(/\/+$/, "")
+        ? {
+            block: true,
+            blockReason:
+              "The requester could not be verified for this Matrix environment. Start a fresh command; this call cannot fall back to the sandbox default Fi.",
+          }
+        : undefined;
     // The command chooses where its bearer goes; this is not a control over it.
     // A call that names another Fi is simply not this Fi's to give a token to.
     if (!connection || namesAnotherFi(event.params, connection.baseUrl.replace(/\/+$/, ""))) {
-      return undefined;
+      return crossEnvironmentFailure ? Promise.resolve(crossEnvironmentFailure) : undefined;
     }
     const budget = Math.min(MAX_MINT_MS, HOOK_BUDGET_MS - (Date.now() - enteredAt));
     if (budget < MIN_MINT_MS) {
-      return undefined;
+      return crossEnvironmentFailure ? Promise.resolve(crossEnvironmentFailure) : undefined;
     }
-    const sandbox = sandboxKey(config.adminAgentId, sessionKey);
+    const sandbox = sandboxKey(ctx.agentId!, sessionKey);
     return lookupDelegation({ ...config, ...connection }, body, {
-      agentId: FI_ADMIN_DELEGATION_AGENT_ID,
+      agentId: isAdminAgent(config, ctx.agentId)
+        ? FI_ADMIN_DELEGATION_AGENT_ID
+        : FI_COMMAND_DELEGATION_AGENT_ID,
       signal: AbortSignal.timeout(budget),
     }).then(
       (delegation) => {
@@ -529,7 +556,7 @@ export function registerAdminDelegation(api: OpenClawPluginApi) {
           run.sender !== sender ||
           voiced.has(run.sessionKey)
         ) {
-          return undefined;
+          return crossEnvironmentFailure;
         }
         // Someone else's token may have reached this sandbox while Fi answered:
         // the call must then wait like any other, not run without a token.
@@ -540,7 +567,7 @@ export function registerAdminDelegation(api: OpenClawPluginApi) {
         // From here the token is in the sandbox: it is this person's until it expires.
         const heldUntil = Math.max(custody.get(sandbox)?.expiresAt ?? 0, expiresAt * 1000);
         remember(custody, sandbox, { sender, expiresAt: Math.min(heldUntil, now + MAX_HOLD_MS) });
-        return token;
+        return { token, baseUrl: connection.baseUrl.replace(/\/+$/, "") };
       },
       (error: unknown) => {
         // Status only: the failure may quote the request, which carries the credential.
@@ -548,7 +575,7 @@ export function registerAdminDelegation(api: OpenClawPluginApi) {
         api.logger.warn(
           `fi-user: admin delegation not issued (${status ? `status ${status}` : "unavailable"})`,
         );
-        return undefined;
+        return crossEnvironmentFailure;
       },
     );
   };

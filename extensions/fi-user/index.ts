@@ -17,7 +17,7 @@ import {
   createRequestAdminActionTool,
   decideAdminApproval,
 } from "./admin-action.js";
-import { isAdminAgent, registerAdminDelegation } from "./admin-delegation.js";
+import { isCommandAgent, registerAdminDelegation } from "./admin-delegation.js";
 import {
   projectSlackChannelThread,
   registerSlackChannelProjection,
@@ -588,10 +588,10 @@ export default definePluginEntry({
             return held;
           }
           // The assertion is for the agents Fi's on-behalf-of knows by name; the
-          // delegated token is for whichever agent is this runtime's admin tier.
+          // delegated token is for an explicitly enabled sandbox command agent.
           const attributed = ON_BEHALF_OF_AGENTS.has(ctx.agentId ?? "");
           if (
-            !(attributed || isAdminAgent(config, ctx.agentId)) ||
+            !(attributed || isCommandAgent(config, ctx.agentId)) ||
             !ON_BEHALF_OF_TOOLS.has(event.toolName)
           ) {
             return undefined;
@@ -611,9 +611,16 @@ export default definePluginEntry({
           return delegated
             ? delegated.then((minted) =>
                 // Another person's token reached the sandbox while Fi answered.
-                typeof minted === "object"
+                minted && "block" in minted
                   ? minted
-                  : { params: withOnBehalfOfEnv(event.params, assertion, minted) },
+                  : {
+                      params: withOnBehalfOfEnv(
+                        event.params,
+                        assertion,
+                        minted?.token,
+                        minted?.baseUrl,
+                      ),
+                    },
               )
             : { params: withOnBehalfOfEnv(event.params, assertion) };
         };

@@ -27,6 +27,8 @@ export type PluginConfig = {
   adminPrincipals?: string[];
   /** Agent that carries out an approved admin action. */
   adminAgentId?: string;
+  /** Agents allowed to carry genuine requester tokens into isolated sandbox commands. */
+  commandAgentIds?: string[];
   /**
    * Drifted Slack projection rooms the periodic reconciler may refresh from a
    * full source snapshot per tick. Default 1; 0 keeps readers-only passes.
@@ -38,6 +40,7 @@ export type ResolvedPluginConfig = Required<
   Pick<PluginConfig, "baseUrl" | "brokerTokenEnv" | "gamBinary" | "gamConfigDir" | "adminAgentId">
 > & {
   sharedInboxMailbox?: string;
+  commandAgentIds: string[];
   adminApprovers: string[];
   adminPrincipals: string[];
   projectionFullRefreshesPerTick: number;
@@ -59,6 +62,8 @@ export const FI_USER_AGENT_ID = "cellect-fi-user";
  * whatever this runtime calls its own admin agent (`adminAgentId`).
  */
 export const FI_ADMIN_DELEGATION_AGENT_ID = "cellect-fi-admin";
+/** Requester command profile; grants come from the person, never the agent. */
+export const FI_COMMAND_DELEGATION_AGENT_ID = "cellect-fi-command";
 export const FI_USER_CHANNELS = new Set(["slack", "matrix", "webchat"]);
 const ENVIRONMENT_VARIABLE_NAME = /^[A-Z_][A-Z0-9_]*$/;
 const SLACK_USER_ID = /^U[A-Z0-9]{8,}$/i;
@@ -85,6 +90,13 @@ function resolve(raw: PluginConfig | undefined): ResolvedPluginConfig {
     gamBinary: raw?.gamBinary || "/home/node/.openclaw/bin/gam7/gam",
     gamConfigDir: raw?.gamConfigDir || "/home/claude/GAMConfig",
     adminAgentId: raw?.adminAgentId?.trim() || "cellect-fi-admin",
+    commandAgentIds: [
+      ...new Set(
+        [raw?.adminAgentId?.trim() || "cellect-fi-admin", ...list(raw?.commandAgentIds)].map((id) =>
+          id.trim().toLowerCase(),
+        ),
+      ),
+    ],
     ...(raw?.sharedInboxMailbox?.trim()
       ? { sharedInboxMailbox: raw.sharedInboxMailbox.trim().toLowerCase() }
       : {}),
@@ -310,7 +322,10 @@ export async function lookupDelegation(
   >,
   requester: Record<string, string>,
   options: {
-    agentId?: typeof FI_USER_AGENT_ID | typeof FI_ADMIN_DELEGATION_AGENT_ID;
+    agentId?:
+      | typeof FI_USER_AGENT_ID
+      | typeof FI_ADMIN_DELEGATION_AGENT_ID
+      | typeof FI_COMMAND_DELEGATION_AGENT_ID;
     signal?: AbortSignal;
   } = {},
 ): Promise<Delegation | null> {

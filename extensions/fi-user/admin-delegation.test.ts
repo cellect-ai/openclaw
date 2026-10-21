@@ -63,7 +63,7 @@ type Env = Record<string, string>;
 type Rewrite =
   | { params: { env?: Env; host?: unknown; elevated?: unknown }; block?: boolean }
   | undefined;
-const HELD = "Another admin's command is still finishing here. Try again in a few minutes.";
+const HELD = "Another requester's command is still finishing here. Try again in a few minutes.";
 /** A runtime whose admin agent always runs in the sandbox, with elevation off. */
 const SANDBOXED = {
   agents: { defaults: { sandbox: { mode: "all" as const } } },
@@ -235,9 +235,10 @@ describe("the admin agent's delegated user token", () => {
     );
     // The host is told where to run it, whatever its configured default or elevated level.
     expect(result?.params).toMatchObject({ host: "sandbox", elevated: false });
-    // FI_APP_URL is the sandbox's own: nothing is set for it.
+    // The API origin travels with its requester token, overriding sandbox defaults.
     expect(result?.params.env).toEqual({
       KEEP: "1",
+      FI_APP_URL: "https://fi.example.test/fi",
       REQUESTER: "U0SOMEONE9",
       FI_ON_BEHALF_OF: expect.any(String),
       FI_DELEGATED_USER_TOKEN: TOKEN,
@@ -254,6 +255,146 @@ describe("the admin agent's delegated user token", () => {
     expect(mintBody()).toEqual({ requesterSenderId: "U0ADMIN001", agentId: "cellect-fi-admin" });
   });
 
+  describe("explicit requester command agents", () => {
+    const session = "agent:cellect-main:matrix:channel:!dm:matrix.example";
+    const arrival = { ...matrix.arrive, sessionKey: session };
+    const start = { ...matrix.start, agentId: "cellect-main", sessionKey: session };
+    const exec = { ...matrix.exec, agentId: "cellect-main", sessionKey: session };
+    beforeEach(() => {
+      vi.stubEnv("FI_THREADS_ENV_BY_ACCOUNT", JSON.stringify({ adminprod: "prod" }));
+      fetchMock.mockImplementation(async (url: string, init: { body: string }) =>
+        url === AUTHORIZE_URL
+          ? new Response(
+              JSON.stringify({ ok: true, agentId: JSON.parse(init.body).agentId, orgId: "org-a" }),
+            )
+          : minted(),
+      );
+    });
+    it("gives an opted-in main agent the genuine Matrix requester's command profile", async () => {
+      const turn = plugin({ commandAgentIds: ["CELLECT-MAIN"] });
+      await turn.arrive(arrival);
+      await turn.start(start);
+      expect((await turn.exec(exec))?.params).toMatchObject({
+        host: "sandbox",
+        elevated: false,
+        env: { FI_DELEGATED_USER_TOKEN: TOKEN },
+      });
+      expect(mintBody()).toEqual({
+        requesterMatrixUserId: "@admin:matrix.example",
+        agentId: "cellect-fi-command",
+      });
+    });
+    it("pairs a dev Matrix token with its dev API origin despite an inherited prod default", async () => {
+      vi.stubEnv("FI_THREADS_ENV_BY_ACCOUNT", JSON.stringify({ adminprod: "dev" }));
+      vi.stubEnv("FIXTURE_DEV_BROKER", "dev-fixture-broker");
+      const turn = plugin({
+        commandAgentIds: ["cellect-main"],
+        matrixEnvironments: {
+          dev: { baseUrl: "https://dev.fi.example.test/fi", brokerTokenEnv: "FIXTURE_DEV_BROKER" },
+        },
+      });
+      fetchMock.mockImplementation(async (url: string) =>
+        url.endsWith("/api/threads/agent-authorize")
+          ? new Response(JSON.stringify({ ok: true, agentId: "cellect-main", orgId: "org-a" }))
+          : minted(),
+      );
+      await turn.arrive(arrival);
+      await turn.start(start);
+      const result = await turn.exec(exec);
+      expect(result?.params.env).toMatchObject({
+        FI_DELEGATED_USER_TOKEN: TOKEN,
+        FI_APP_URL: "https://dev.fi.example.test/fi",
+      });
+      expect(fetchMock).toHaveBeenCalledWith(
+        "https://dev.fi.example.test/fi/api/openclaw-user-delegation",
+        expect.objectContaining({
+          headers: expect.objectContaining({ authorization: "Bearer dev-fixture-broker" }),
+        }),
+      );
+    });
+    it("blocks a dev command when mint fails instead of inheriting the prod sandbox default", async () => {
+      vi.stubEnv("FI_THREADS_ENV_BY_ACCOUNT", JSON.stringify({ adminprod: "dev" }));
+      const turn = plugin({
+        commandAgentIds: ["cellect-main"],
+        matrixEnvironments: {
+          dev: { baseUrl: "https://dev.fi.example.test/fi", brokerTokenEnv: "FIXTURE_BROKER" },
+        },
+      });
+      fetchMock.mockImplementation(async (url: string) =>
+        url.endsWith("/api/threads/agent-authorize")
+          ? new Response(JSON.stringify({ ok: true, agentId: "cellect-main", orgId: "org-a" }))
+          : new Response("Unavailable", { status: 503 }),
+      );
+      await turn.arrive(arrival);
+      await turn.start(start);
+      const result = await turn.exec(exec);
+      expect(result).toMatchObject({
+        block: true,
+        blockReason: expect.stringContaining("cannot fall back"),
+      });
+      expect(result).not.toHaveProperty("params");
+      fetchMock.mockClear();
+      const wrongOrigin = await turn.exec(exec, {
+        params: { command: "x", env: { FI_APP_URL: "https://fi.example.test/fi" } },
+      });
+      expect(wrongOrigin).toMatchObject({ block: true });
+      expect(mints()).toHaveLength(0);
+    });
+    it("keeps main without a token unless explicitly configured", async () => {
+      const turn = plugin();
+      await turn.arrive(arrival);
+      await turn.start(start);
+      expect((await turn.exec(exec))?.params.env).not.toHaveProperty("FI_DELEGATED_USER_TOKEN");
+      expect(mints()).toHaveLength(0);
+    });
+    it("checks main's own sandbox posture instead of borrowing the admin's", async () => {
+      const turn = plugin(
+        { commandAgentIds: ["cellect-main"] },
+        { ...SANDBOXED, tools: { elevated: { enabled: true } } },
+      );
+      await turn.arrive(arrival);
+      await turn.start(start);
+      await turn.exec(exec);
+      expect(mints()).toHaveLength(0);
+    });
+    it("keeps custody separate per agent and blocks another requester in main's sandbox", async () => {
+      const turn = plugin({ commandAgentIds: ["cellect-main"] });
+      await turn.arrive(arrival);
+      await turn.start(start);
+      expect((await turn.exec(exec))?.params.env?.FI_DELEGATED_USER_TOKEN).toBe(TOKEN);
+      await turn.arrive();
+      await turn.start({ runId: "admin-run" });
+      expect((await turn.exec({ runId: "admin-run" }))?.params.env?.FI_DELEGATED_USER_TOKEN).toBe(
+        TOKEN,
+      );
+      await turn.arrive({ ...arrival, senderId: "@other:matrix.example", messageId: "$other" });
+      await turn.start({
+        ...start,
+        runId: "other-run",
+        senderId: "@other:matrix.example",
+        channelContext: {
+          sender: { id: "@other:matrix.example" },
+          chat: { id: "!dm:matrix.example", eventId: "$other" },
+        },
+      });
+      expect(
+        await turn.exec({
+          ...exec,
+          runId: "other-run",
+          requester: { ...exec.requester, senderId: "@other:matrix.example" },
+        }),
+      ).toMatchObject({ block: true });
+      expect(mints()).toHaveLength(2);
+    });
+    it("withholds main's token when the run carries another agent's session", async () => {
+      const turn = plugin({ commandAgentIds: ["cellect-main"] });
+      await turn.arrive(matrix.arrive);
+      await turn.start({ ...matrix.start, agentId: "cellect-main" });
+      await turn.exec({ ...matrix.exec, agentId: "cellect-main" });
+      expect(mints()).toHaveLength(0);
+    });
+  });
+
   it("withholds the token from a call that names another Fi, and leaves its env alone", async () => {
     const turn = plugin();
     await turn.arrive();
@@ -264,6 +405,7 @@ describe("the admin agent's delegated user token", () => {
     );
     expect(same?.params.env).toEqual({
       Fi_App_Url: "https://fi.example.test/fi//",
+      FI_APP_URL: "https://fi.example.test/fi",
       FI_ON_BEHALF_OF: expect.any(String),
       FI_DELEGATED_USER_TOKEN: TOKEN,
     });
@@ -303,7 +445,10 @@ describe("the admin agent's delegated user token", () => {
       sessionKey: "agent:Tenant-Admin:slack:direct:U0ADMIN001",
     });
     // No legacy assertion for an agent Fi's on-behalf-of does not know; the token alone.
-    expect(result?.params.env).toEqual({ FI_DELEGATED_USER_TOKEN: TOKEN });
+    expect(result?.params.env).toEqual({
+      FI_DELEGATED_USER_TOKEN: TOKEN,
+      FI_APP_URL: "https://fi.example.test/fi",
+    });
     expect(mintBody().agentId).toBe("cellect-fi-admin");
     // The default admin agent is no longer this runtime's admin tier.
     fetchMock.mockClear();
@@ -468,7 +613,10 @@ describe("the admin agent's delegated user token", () => {
       };
       expect(await admit(OTHER)).toBeUndefined();
       expect(mints()).toEqual([]);
-      expect(await admit("@admin:matrix.example")).toBe(TOKEN);
+      expect(await admit("@admin:matrix.example")).toEqual({
+        token: TOKEN,
+        baseUrl: "https://fi.example.test/fi",
+      });
     });
 
     it("ends the admin's run when someone else writes into the thread", async () => {
