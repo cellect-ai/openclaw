@@ -1,0 +1,9 @@
+{
+  "name": "@cellect/openclaw-requester-google",
+  "version": "2026.9.24",
+  "private": true,
+  "description": "Requester-bound Gmail and Google Drive for Cellect admin agents",
+  "type": "module",
+  "openclaw": { "extensions": ["./index.js"] },
+  "scripts": { "test": "node --test" }
+}
