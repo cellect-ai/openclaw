@@ -131,7 +131,8 @@ it("composes both registered plugins through managed runtime contexts and actual
           config,
           runtime: { channel: { runtimeContexts: contexts } },
           on: (name, handler) => {
-            if (name === "before_agent_reply") hooks.set(name, owner.wrap(handler));
+            if (name === "before_agent_reply")
+              hooks.set(name, [...(hooks.get(name) ?? []), owner.wrap(handler)]);
           },
           registerAgentEventSubscription: (x) => subscriptions.push(owner.wrap(x)),
           registerRuntimeLifecycle: (x) => cleanups.push(owner.wrap(x)),
@@ -161,7 +162,7 @@ it("composes both registered plugins through managed runtime contexts and actual
         chat: { id: "!room:matrix.test", talkThreadRootEventId: "$root" },
       },
     };
-    await hooks.get("before_agent_reply")({}, admission);
+    for (const hook of hooks.get("before_agent_reply")) await hook({}, admission);
     const { context } = resolveOpenClawPluginToolInputs({
       options: {
         config,
@@ -210,17 +211,15 @@ it("composes both registered plugins through managed runtime contexts and actual
     const before = graph.length;
     await expect(tools[2].execute("retired", { action: "account" })).rejects.toThrow();
     expect(graph.length).toBe(before);
-    await hooks.get("before_agent_reply")(
-      {},
-      {
-        ...admission,
-        runId: "text-run",
-        channelContext: {
-          sender: { id: admission.senderId },
-          chat: { id: "!room:matrix.test", eventId: "$text" },
-        },
+    const textAdmission = {
+      ...admission,
+      runId: "text-run",
+      channelContext: {
+        sender: { id: admission.senderId },
+        chat: { id: "!room:matrix.test", eventId: "$text" },
       },
-    );
+    };
+    for (const hook of hooks.get("before_agent_reply")) await hook({}, textAdmission);
     const textTools = factory({ ...context, runId: "text-run", currentMessageId: "$text" });
     for (const tool of textTools)
       await tool.execute(
