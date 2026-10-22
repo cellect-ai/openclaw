@@ -276,7 +276,7 @@ describe("createSlackBoltApp", () => {
     }
   });
 
-  it("recovers a transient error and close through one real SDK socket lifecycle", async () => {
+  it("returns a broken SDK socket to the monitor before starting recovery", async () => {
     const fixture = await createSocketServer();
     const { app, receiver, socketServer } = fixture;
     let connectionAttempts = 0;
@@ -287,35 +287,48 @@ describe("createSlackBoltApp", () => {
       socket.send(JSON.stringify({ type: "hello", num_connections: socketServer.clients.size }));
     });
 
-    const client = receiver.client;
-    Reflect.set(client, "clientPingTimeoutMS", 20);
+    Reflect.set(receiver.client, "clientPingTimeoutMS", 20);
     const appStart = vi.spyOn(app, "start");
+    const onDisconnected = vi.fn();
     const abortController = new AbortController();
-    const lifecycle = startSlackSocketAndWaitForDisconnect({
-      app,
-      abortSignal: abortController.signal,
-    });
-    let lifecycleSettled = false;
-    const lifecycleOutcome = lifecycle.then((value) => {
-      lifecycleSettled = true;
-      return value;
-    });
-
+    let lifecycle: ReturnType<typeof startSlackSocketAndWaitForDisconnect> | undefined;
     try {
-      await vi.waitFor(() => expect(socketServer.clients.size).toBe(1));
-      client.emit("error", new Error("transient transport error"));
-      for (const socket of socketServer.clients) {
-        socket.terminate();
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const started = Promise.withResolvers<void>();
+        lifecycle = startSlackSocketAndWaitForDisconnect({
+          app,
+          abortSignal: abortController.signal,
+          onStarted: () => started.resolve(),
+          onDisconnected,
+        });
+        await started.promise;
+        expect(connectionAttempts).toBe(attempt + 1);
+        expect(appStart).toHaveBeenCalledTimes(attempt + 1);
+        if (attempt === 0) {
+          const nativeReconnect = Promise.withResolvers<void>();
+          const onNativeReconnect = () => nativeReconnect.resolve();
+          receiver.client.once("connected", onNativeReconnect);
+          try {
+            receiver.client.emit("error", new Error("transient transport error"));
+            for (const socket of socketServer.clients) {
+              socket.terminate();
+            }
+            const outcome = await Promise.race([
+              lifecycle,
+              nativeReconnect.promise.then(() => ({ event: "native-reconnect" })),
+            ]);
+            expect(outcome).toEqual({ event: "disconnect" });
+          } finally {
+            receiver.client.off("connected", onNativeReconnect);
+          }
+          expect(onDisconnected).toHaveBeenCalledTimes(1);
+          await gracefulStopSlackApp(app);
+        }
       }
-      await vi.waitFor(() => expect(connectionAttempts).toBe(2));
-      await vi.waitFor(() => expect(socketServer.clients.size).toBe(1));
-
-      expect(appStart).toHaveBeenCalledTimes(1);
       expect(peakActiveConnections).toBe(1);
-      expect(lifecycleSettled).toBe(false);
     } finally {
       abortController.abort();
-      await lifecycleOutcome;
+      await lifecycle;
       await stopSocketServer(fixture);
     }
   });
