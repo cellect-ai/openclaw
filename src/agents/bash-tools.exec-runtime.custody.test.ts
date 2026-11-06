@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { onAgentEvent } from "../infra/agent-events.js";
+import {
+  claimAgentRunContext,
+  clearAgentRunContext,
+  getAgentRunLifecycleGeneration,
+  releaseAgentRunContext,
+} from "../infra/agent-run-registry.js";
 import { markBackgrounded } from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { runExecProcess } from "./bash-tools.exec-runtime.js";
@@ -75,6 +81,27 @@ function fixture() {
 }
 
 describe("native sandbox credential-custody completion", () => {
+  it("delivers cleanup proof while the run belongs to an exclusive worker", async () => {
+    const { options, terminate } = fixture();
+    const claim = claimAgentRunContext(
+      "run-1",
+      { sessionKey: "agent:admin:fixture" },
+      { exclusive: true, trackOwner: true },
+    );
+    expect(claim).toBeDefined();
+    try {
+      const process = await runExecProcess(options);
+      await expect(process.promise).resolves.toMatchObject({ status: "completed" });
+      expect(terminate).toHaveBeenCalledOnce();
+      expect(mocks.emit).toHaveBeenCalledWith(
+        expect.objectContaining({ stream: "sandbox_process", runId: "run-1" }),
+      );
+    } finally {
+      clearAgentRunContext("run-1", getAgentRunLifecycleGeneration());
+      releaseAgentRunContext("run-1", claim);
+    }
+  });
+
   it.each([false, true])(
     "waits for tree cleanup before release (background=%s)",
     async (background) => {
