@@ -47,6 +47,7 @@ import {
   runGam,
   type DriveFileMetadata,
 } from "./gam.js";
+import { stampMailWakeRfiCreate } from "./mail-wake-source-lock.js";
 import { registerMatrixEntitlements } from "./matrix-entitlements.js";
 import { createBudgetImportTool, createDeliverFileTool, createEsignTool } from "./member-tools.js";
 import {
@@ -577,6 +578,13 @@ export default definePluginEntry({
       (event, ctx) => {
         // The host's deadline for this hook runs from here, across the grant check below.
         const enteredAt = Date.now();
+        const rawParams =
+          event.params && typeof event.params === "object"
+            ? (event.params as Record<string, unknown>)
+            : undefined;
+        // Packaged rfi create on a mail wake. No receipt leaves this undefined,
+        // which is what other agents already return.
+        const stamped = rawParams ? stampMailWakeRfiCreate(ctx.sessionKey, rawParams) : undefined;
         const authorizeAndAttribute = () => {
           const config = configFromRuntime(api);
           const blocked = adminHandoffBlock(config, event, ctx);
@@ -594,7 +602,7 @@ export default definePluginEntry({
             !(attributed || isAdminAgent(config, ctx.agentId)) ||
             !ON_BEHALF_OF_TOOLS.has(event.toolName)
           ) {
-            return undefined;
+            return stamped ? { params: stamped } : undefined;
           }
           const secret = brokerToken(config);
           const requester = onBehalfOfRequester(
@@ -608,14 +616,15 @@ export default definePluginEntry({
           // The assertion stands on its own: a command still runs with it when
           // Fi issues no delegated token for this call.
           const delegated = adminDelegation.mint(config, event, ctx, enteredAt);
+          const params = stamped ?? (event.params as Record<string, unknown>);
           return delegated
             ? delegated.then((minted) =>
                 // Another person's token reached the sandbox while Fi answered.
                 typeof minted === "object"
                   ? minted
-                  : { params: withOnBehalfOfEnv(event.params, assertion, minted) },
+                  : { params: withOnBehalfOfEnv(params, assertion, minted) },
               )
-            : { params: withOnBehalfOfEnv(event.params, assertion) };
+            : { params: withOnBehalfOfEnv(params, assertion) };
         };
         const authorized = matrixEntitlements(ctx);
         return authorized instanceof Promise

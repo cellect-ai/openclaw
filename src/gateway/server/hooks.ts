@@ -40,6 +40,7 @@ import {
   normalizeHookDispatchSessionKey,
 } from "../hooks.js";
 import type { HookAgentCompletion, HookAgentDispatchResult } from "../hooks.types.js";
+import { rememberMailWakeSourceLock } from "../mail-wake-source-lock.js";
 import {
   createScheduledGatewayRunner,
   fenceScheduledGatewayContextResolver,
@@ -538,6 +539,9 @@ export function createGatewayHookDispatcher(params: {
             if (startupAbortController.signal.aborted) {
               return;
             }
+            // Process-local only. The cron job keeps the message it already had
+            // and does not gain this field, an environment entry, or a log line.
+            rememberMailWakeSourceLock([sessionKey, queueKey], acceptedValue.sourceLockCapability);
             const runHookIsolatedTurn = async () =>
               await runCronIsolatedAgentTurn({
                 cfg,

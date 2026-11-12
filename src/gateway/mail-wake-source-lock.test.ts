@@ -1,0 +1,57 @@
+import { describe, expect, it } from "vitest";
+import { normalizeAgentPayload } from "./hooks.js";
+import {
+  mailWakeHookKey,
+  normalizeMailWakeSourceLock,
+  rememberMailWakeSourceLock,
+} from "./mail-wake-source-lock.js";
+
+const TOKEN = `slw:job-1:${"a".repeat(43)}`;
+
+describe("mail wake source lock", () => {
+  it("keeps a receipt only on a hook:fi-mail session", () => {
+    expect(mailWakeHookKey("agent:cellect-fi-user:hook:fi-mail:abc:run:1")).toBe(
+      "hook:fi-mail:abc",
+    );
+    expect(normalizeMailWakeSourceLock({ message: "hi" }, "hook:fi-mail:abc")).toEqual({
+      ok: true,
+      value: {},
+    });
+    expect(
+      normalizeMailWakeSourceLock({ sourceLockCapability: TOKEN }, "hook:fi-mail:abc"),
+    ).toEqual({
+      ok: true,
+      value: { sourceLockCapability: TOKEN },
+    });
+    expect(normalizeMailWakeSourceLock({ sourceLockCapability: "" }, "hook:fi-mail:abc").ok).toBe(
+      false,
+    );
+    expect(normalizeMailWakeSourceLock({ sourceLockCapability: TOKEN }, "hook:fi-rfi:abc").ok).toBe(
+      false,
+    );
+    expect(
+      normalizeMailWakeSourceLock({ sourceLockCapability: "slw:job:short" }, "hook:fi-mail:abc").ok,
+    ).toBe(false);
+  });
+
+  it("puts the receipt on the hook payload and not on another session", () => {
+    const accepted = normalizeAgentPayload({
+      message: "wake",
+      sessionKey: "hook:fi-mail:thread",
+      sourceLockCapability: TOKEN,
+    });
+    expect(accepted.ok).toBe(true);
+    if (accepted.ok) expect(accepted.value.sourceLockCapability).toBe(TOKEN);
+
+    const refused = normalizeAgentPayload({
+      message: "wake",
+      sessionKey: "hook:fi-rfi:thread",
+      sourceLockCapability: TOKEN,
+    });
+    expect(refused).toMatchObject({ ok: false });
+  });
+
+  it("does nothing when fi-user has not registered", () => {
+    expect(() => rememberMailWakeSourceLock(["hook:fi-mail:abc"], TOKEN)).not.toThrow();
+  });
+});

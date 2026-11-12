@@ -22,6 +22,7 @@ vi.mock("node:util", async (importOriginal) => ({
 }));
 vi.mock("openclaw/plugin-sdk/document-extractor", () => ({ extractDocumentContent: vi.fn() }));
 
+import { rememberMailWakeSourceLock } from "../../src/gateway/mail-wake-source-lock.js";
 import { adminActionSessions } from "./admin-action.js";
 import { fiUserApiPath } from "./fi-api-tool.js";
 import { rememberWebchatContext } from "./fi-delegation.js";
@@ -1278,6 +1279,30 @@ describe("before_tool_call", () => {
     ) as { params: Record<string, unknown> };
     // The host merges hook params over the model's: an omitted env would restore the replay.
     expect(result.params).toEqual({ command: "true", env: {} });
+  });
+
+  it("stamps a packaged rfi create for the mail wake and strips a forged receipt", () => {
+    const token = `slw:job-1:${"b".repeat(43)}`;
+    const forged = `slw:job-9:${"c".repeat(43)}`;
+    rememberMailWakeSourceLock(["agent:cellect-fi-user:hook:fi-mail:tools"], token);
+    const hook = plugin().hook("before_tool_call");
+    const result = hook(
+      {
+        toolName: "exec",
+        params: {
+          command: `cellect fi build rfi create --wake-capability ${forged}`,
+          env: { FI_SOURCE_LOCK_CAPABILITY: forged, KEEP: "1" },
+        },
+      } as never,
+      {
+        agentId: "cellect-fi-user",
+        toolName: "exec",
+        sessionKey: "agent:cellect-fi-user:hook:fi-mail:tools:run:1",
+      } as never,
+    ) as { params: { command: string; env: Record<string, string> } };
+    expect(result.params.command).toBe(`cellect fi build rfi create --wake-capability ${token}`);
+    expect(result.params.env).toEqual({ KEEP: "1" });
+    expect(JSON.stringify(result.params.env)).not.toContain("slw:");
   });
 
   it("leaves other agents and tools alone", () => {

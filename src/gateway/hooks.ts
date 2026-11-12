@@ -32,6 +32,7 @@ import {
 } from "./hooks-mapping.js";
 import { resolveAllowedAgentIds } from "./hooks-policy.js";
 import type { HookMessageChannel } from "./hooks.types.js";
+import { normalizeMailWakeSourceLock } from "./mail-wake-source-lock.js";
 
 const DEFAULT_HOOKS_PATH = "/hooks";
 const DEFAULT_HOOKS_MAX_BODY_BYTES = 256 * 1024;
@@ -310,6 +311,11 @@ type HookAgentPayload = {
   model?: string;
   thinking?: string;
   timeoutSeconds?: number;
+  /**
+   * Host receipt for a shared-mail wake. The hooks caller sets it. Accepted
+   * only on a `hook:fi-mail:` session, and never read from the message.
+   */
+  sourceLockCapability?: string;
 };
 
 /** Normalized agent dispatch payload after hook policy/session resolution. */
@@ -697,6 +703,8 @@ export function normalizeAgentPayload(
     return { ok: false, error: "model required" };
   }
   const thinking = normalizeOptionalString(payload.thinking);
+  const sourceLock = normalizeMailWakeSourceLock(payload, sessionKey);
+  if (!sourceLock.ok) return sourceLock;
   const timeoutRaw = payload.timeoutSeconds;
   const timeoutSeconds =
     typeof timeoutRaw === "number" && Number.isFinite(timeoutRaw) && timeoutRaw > 0
@@ -716,6 +724,7 @@ export function normalizeAgentPayload(
       model,
       thinking,
       timeoutSeconds,
+      ...sourceLock.value,
     },
   };
 }
