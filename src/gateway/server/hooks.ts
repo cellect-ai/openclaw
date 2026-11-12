@@ -549,6 +549,7 @@ export function createGatewayHookDispatcher(params: {
                 message: acceptedValue.message,
                 sessionKey,
                 sourceLockCapability: acceptedValue.sourceLockCapability,
+                mailRequesterSlackUserId: acceptedValue.mailRequesterSlackUserId,
                 // Isolated runs derive their lifecycle key from random jobId (or an
                 // already-stable cron: key), so accepted agentId closes reload drift.
                 agentId,

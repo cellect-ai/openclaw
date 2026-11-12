@@ -9,6 +9,11 @@ import {
   matrixConnection,
   type ResolvedPluginConfig,
 } from "./fi-delegation.js";
+import {
+  isMailWakeRunSession,
+  mailWakeSourceLockRequester,
+  mailWakeSourceLockToken,
+} from "./mail-wake-source-lock.js";
 import { ON_BEHALF_OF_TOOLS, onBehalfOfRequester } from "./on-behalf-of.js";
 
 /**
@@ -254,6 +259,11 @@ export function registerAdminDelegation(api: OpenClawPluginApi) {
     }
     const rest = sessionKey.slice(prefix.length);
     const sender = JSON.stringify(requester);
+    // The run key does not name the Slack peer. A verified dispatch on that
+    // exact key is the proof; a channel, a thread, and any other hook are not.
+    if (isMailWakeRunSession(sessionKey)) {
+      return { sender };
+    }
     if ("requester_slack_user_id" in requester) {
       return rest === `slack:direct:${requester.requester_slack_user_id.toLowerCase()}`
         ? { sender }
@@ -484,9 +494,33 @@ export function registerAdminDelegation(api: OpenClawPluginApi) {
       return undefined;
     }
     const run = ctx.runId ? runs.get(ctx.runId) : undefined;
-    const requester = onBehalfOfRequester(ctx.requester);
+    // Cron omits the hook sender. The Slack member Fi named on this wake is
+    // the requester, and only while the receipt for this exact run is bound.
+    const storedSlackUserId = isMailWakeRunSession(ctx.sessionKey)
+      ? mailWakeSourceLockRequester(ctx.sessionKey)
+      : undefined;
+    const presented = onBehalfOfRequester(ctx.requester);
+    if (
+      presented &&
+      storedSlackUserId &&
+      (!("requester_slack_user_id" in presented) ||
+        presented.requester_slack_user_id !== storedSlackUserId)
+    ) {
+      return undefined;
+    }
+    const requester =
+      presented ?? (storedSlackUserId ? { requester_slack_user_id: storedSlackUserId } : undefined);
     const sender = requester && JSON.stringify(requester);
-    if (!run || !requester || !sender || run.sessionKey !== sessionKey || run.sender !== sender) {
+    const wakeBound =
+      storedSlackUserId !== undefined &&
+      requester !== undefined &&
+      "requester_slack_user_id" in requester &&
+      requester.requester_slack_user_id === storedSlackUserId &&
+      mailWakeSourceLockToken(ctx.sessionKey) !== undefined;
+    if (!run || !requester || !sender || run.sessionKey !== sessionKey) {
+      return undefined;
+    }
+    if (run.sender !== sender && !(wakeBound && run.sender === undefined)) {
       return undefined;
     }
     let body: Record<string, string>;
@@ -509,6 +543,12 @@ export function registerAdminDelegation(api: OpenClawPluginApi) {
     if (budget < MIN_MINT_MS) {
       return undefined;
     }
+    const wakeSessionKey = ctx.sessionKey;
+    if (wakeSessionKey && isMailWakeRunSession(wakeSessionKey)) {
+      body.sessionKey = wakeSessionKey;
+      const receipt = mailWakeSourceLockToken(wakeSessionKey);
+      if (receipt) body.sourceLockCapability = receipt;
+    }
     const sandbox = sandboxKey(config.adminAgentId, sessionKey);
     return lookupDelegation({ ...config, ...connection }, body, {
       agentId: FI_ADMIN_DELEGATION_AGENT_ID,
@@ -526,7 +566,13 @@ export function registerAdminDelegation(api: OpenClawPluginApi) {
           expiresAt * 1000 - now > MAX_HOLD_MS ||
           ctx.abortSignal?.aborted ||
           runs.get(ctx.runId ?? "") !== run ||
-          run.sender !== sender ||
+          (run.sender !== sender &&
+            !(
+              wakeBound &&
+              run.sender === undefined &&
+              mailWakeSourceLockToken(ctx.sessionKey) !== undefined &&
+              mailWakeSourceLockRequester(ctx.sessionKey) === storedSlackUserId
+            )) ||
           voiced.has(run.sessionKey)
         ) {
           return undefined;

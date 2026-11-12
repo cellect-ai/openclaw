@@ -34,6 +34,8 @@ export type RunCronAgentTurnParams = {
    * Not stored on the cron job, not logged, and not a sandbox variable.
    */
   sourceLockCapability?: string;
+  /** Slack member authenticated by the hooks caller. Not a sandbox variable. */
+  mailRequesterSlackUserId?: string;
   agentId?: string;
   lane?: string;
   executionIdentity?: import("../service/state.js").CronExecutionIdentityAdmission;

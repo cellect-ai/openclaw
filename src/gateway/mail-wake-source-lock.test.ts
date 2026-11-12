@@ -43,6 +43,22 @@ describe("mail wake source lock", () => {
     });
     expect(accepted.ok).toBe(true);
     if (accepted.ok) expect(accepted.value.sourceLockCapability).toBe(TOKEN);
+    const withMember = normalizeAgentPayload({
+      message: "wake",
+      sessionKey: "hook:fi-mail:thread",
+      sourceLockCapability: TOKEN,
+      mailRequesterSlackUserId: "u0admin001",
+      mailRequesterEmail: "member@example.test",
+    });
+    expect(withMember.ok).toBe(true);
+    if (withMember.ok) expect(withMember.value.mailRequesterSlackUserId).toBe("U0ADMIN001");
+    expect(
+      normalizeAgentPayload({
+        message: "wake",
+        sessionKey: "hook:fi-rfi:thread",
+        mailRequesterSlackUserId: "U0ADMIN001",
+      }),
+    ).toMatchObject({ ok: false });
 
     const refused = normalizeAgentPayload({
       message: "wake",

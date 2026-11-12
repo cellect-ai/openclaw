@@ -1,4 +1,5 @@
 import type { OpenClawPluginApi, OpenClawPluginToolContext } from "openclaw/plugin-sdk/core";
+import { isMailWakeRunSession, mailWakeSourceLockToken } from "./mail-wake-source-lock.js";
 import { RECONCILE_FULL_REFRESH_BUDGET } from "./reconciliation-batch.js";
 
 export type PluginConfig = {
@@ -259,7 +260,13 @@ export async function exchange(
     );
   }
   const { channel: _channel, ...requester } = identity;
-  const delegation = await lookupDelegation(config, requester);
+  const wakeSession = isMailWakeRunSession(context.sessionKey) ? context.sessionKey : undefined;
+  const wakeReceipt = wakeSession ? mailWakeSourceLockToken(wakeSession) : undefined;
+  const delegation = await lookupDelegation(config, {
+    ...requester,
+    ...(wakeSession ? { sessionKey: wakeSession } : {}),
+    ...(wakeReceipt ? { sourceLockCapability: wakeReceipt } : {}),
+  });
   if (!delegation) {
     throw new Error("The current requester is not linked to an active Fi member");
   }

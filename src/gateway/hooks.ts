@@ -32,7 +32,10 @@ import {
 } from "./hooks-mapping.js";
 import { resolveAllowedAgentIds } from "./hooks-policy.js";
 import type { HookMessageChannel } from "./hooks.types.js";
-import { normalizeMailWakeSourceLock } from "./mail-wake-source-lock.js";
+import {
+  normalizeMailWakeRequester,
+  normalizeMailWakeSourceLock,
+} from "./mail-wake-source-lock.js";
 
 const DEFAULT_HOOKS_PATH = "/hooks";
 const DEFAULT_HOOKS_MAX_BODY_BYTES = 256 * 1024;
@@ -316,6 +319,11 @@ type HookAgentPayload = {
    * only on a `hook:fi-mail:` session, and never read from the message.
    */
   sourceLockCapability?: string;
+  /**
+   * Slack member this wake acts as. The hooks credential authenticated it.
+   * Accepted only on a `hook:fi-mail:` session, and never read from the message.
+   */
+  mailRequesterSlackUserId?: string;
 };
 
 /** Normalized agent dispatch payload after hook policy/session resolution. */
@@ -705,6 +713,8 @@ export function normalizeAgentPayload(
   const thinking = normalizeOptionalString(payload.thinking);
   const sourceLock = normalizeMailWakeSourceLock(payload, sessionKey);
   if (!sourceLock.ok) return sourceLock;
+  const mailRequester = normalizeMailWakeRequester(payload, sessionKey);
+  if (!mailRequester.ok) return mailRequester;
   const timeoutRaw = payload.timeoutSeconds;
   const timeoutSeconds =
     typeof timeoutRaw === "number" && Number.isFinite(timeoutRaw) && timeoutRaw > 0
@@ -725,6 +735,7 @@ export function normalizeAgentPayload(
       thinking,
       timeoutSeconds,
       ...sourceLock.value,
+      ...mailRequester.value,
     },
   };
 }

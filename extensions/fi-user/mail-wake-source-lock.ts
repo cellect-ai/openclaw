@@ -15,7 +15,7 @@ const FLAG_NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const BINDER = Symbol.for("cellect.mailWakeSourceLock");
 
 type MailWakeSourceLockBinder = {
-  bind(sessionKey: string, token: string): void;
+  bind(sessionKey: string, token: string, slackUserId?: string): void;
   read(sessionKey: string | undefined): string | undefined;
 };
 
@@ -23,12 +23,18 @@ type GlobalBinder = typeof globalThis & {
   [BINDER]?: MailWakeSourceLockBinder;
 };
 
-const bound = new Map<string, string>();
+const SLACK_USER_ID = /^U[A-Z0-9]{8,}$/;
+type BoundWake = { token: string; slackUserId?: string };
+const bound = new Map<string, BoundWake>();
 
-function bind(sessionKey: string, token: string): void {
+function bind(sessionKey: string, token: string, slackUserId?: string): void {
   if (!sessionKey || !WAKE_TOKEN.test(token)) return;
+  const requester = slackUserId?.trim().toUpperCase();
   if (bound.has(sessionKey)) bound.delete(sessionKey);
-  bound.set(sessionKey, token);
+  bound.set(sessionKey, {
+    token,
+    ...(requester && SLACK_USER_ID.test(requester) ? { slackUserId: requester } : {}),
+  });
   while (bound.size > MAX_BOUND_WAKES) {
     const oldest = bound.keys().next().value;
     if (oldest === undefined) break;
@@ -38,7 +44,18 @@ function bind(sessionKey: string, token: string): void {
 
 function read(sessionKey: string | undefined): string | undefined {
   if (!sessionKey) return undefined;
-  return bound.get(sessionKey);
+  return bound.get(sessionKey)?.token;
+}
+
+/** Receipt bound to this exact run, if the gateway remembered one. */
+export function mailWakeSourceLockToken(sessionKey: string | undefined): string | undefined {
+  return read(sessionKey);
+}
+
+/** Slack member Fi named for this wake. Absent once the receipt is gone. */
+export function mailWakeSourceLockRequester(sessionKey: string | undefined): string | undefined {
+  if (!sessionKey) return undefined;
+  return bound.get(sessionKey)?.slackUserId;
 }
 
 (globalThis as GlobalBinder)[BINDER] = { bind, read };

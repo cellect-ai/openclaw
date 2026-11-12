@@ -106,7 +106,11 @@ export async function runCronIsolatedAgentTurn(
     return { ...prepared.result, admissionDisposition: "rejected" };
   }
   // Exact run key only. The cron job does not gain this field.
-  rememberMailWakeSourceLock([prepared.context.runSessionKey], params.sourceLockCapability);
+  rememberMailWakeSourceLock(
+    [prepared.context.runSessionKey],
+    params.sourceLockCapability,
+    params.mailRequesterSlackUserId,
+  );
   await using _ = {
     [Symbol.asyncDispose]: async () => {
       await prepared.context.workspaceLease?.release();

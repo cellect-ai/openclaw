@@ -254,6 +254,73 @@ describe("the admin agent's delegated user token", () => {
     expect(mintBody()).toEqual({ requesterSenderId: "U0ADMIN001", agentId: "cellect-fi-admin" });
   });
 
+  it("sends the mail-wake receipt on the mint and leaves a direct HTTP command unchanged", async () => {
+    const { rememberMailWakeSourceLock } =
+      await import("../../src/gateway/mail-wake-source-lock.js");
+    const { resetMailWakeSourceLocksForTests } = await import("./mail-wake-source-lock.js");
+    const sessionKey = "agent:cellect-fi-admin:hook:fi-mail:thread-1:run:sess-1";
+    const receipt = `slw:job-1:${"a".repeat(43)}`;
+    const command =
+      "curl -sS https://fi.example.test/fi/api/tenant-a/admin-operations/build.rfi.create/default";
+    resetMailWakeSourceLocksForTests();
+    try {
+      rememberMailWakeSourceLock([sessionKey], receipt);
+      const turn = plugin();
+      await turn.arrive({ sessionKey });
+      await turn.start({ sessionKey });
+      const result = await turn.exec({ sessionKey }, { params: { command } });
+      expect(result?.params).toMatchObject({ command });
+      expect(result?.params.env).toMatchObject({ FI_DELEGATED_USER_TOKEN: TOKEN });
+      expect(result?.params.env).not.toHaveProperty("FI_SOURCE_LOCK_CAPABILITY");
+      expect(mintBody()).toEqual({
+        requesterSenderId: "U0ADMIN001",
+        agentId: "cellect-fi-admin",
+        sessionKey,
+        sourceLockCapability: receipt,
+      });
+      fetchMock.mockClear();
+      resetMailWakeSourceLocksForTests();
+      const open = await turn.exec({ sessionKey }, { params: { command } });
+      expect(open?.params).toMatchObject({ command });
+      expect(open?.params.env).not.toHaveProperty("FI_SOURCE_LOCK_CAPABILITY");
+      expect(mintBody()).toEqual({
+        requesterSenderId: "U0ADMIN001",
+        agentId: "cellect-fi-admin",
+        sessionKey,
+      });
+    } finally {
+      resetMailWakeSourceLocksForTests();
+    }
+  });
+
+  it("mints the bound wake for a cron hook whose only requester is the hooks-authenticated member", async () => {
+    const { rememberMailWakeSourceLock } =
+      await import("../../src/gateway/mail-wake-source-lock.js");
+    const { resetMailWakeSourceLocksForTests } = await import("./mail-wake-source-lock.js");
+    const sessionKey = "agent:cellect-fi-admin:hook:fi-mail:thread-1:run:sess-1";
+    const receipt = `slw:job-1:${"a".repeat(43)}`;
+    const command =
+      "curl -sS https://fi.example.test/fi/api/tenant-a/admin-operations/build.rfi.create/default";
+    resetMailWakeSourceLocksForTests();
+    try {
+      rememberMailWakeSourceLock([sessionKey], receipt, "u0admin001");
+      const turn = plugin();
+      await turn.start({ sessionKey, trigger: "cron", senderId: undefined, channel: undefined });
+      const result = await turn.exec({ sessionKey, requester: undefined }, { params: { command } });
+      expect(result?.params).toMatchObject({ command });
+      expect(result?.params.env).toMatchObject({ FI_DELEGATED_USER_TOKEN: TOKEN });
+      expect(result?.params.env).not.toHaveProperty("FI_SOURCE_LOCK_CAPABILITY");
+      expect(mintBody()).toEqual({
+        requesterSenderId: "U0ADMIN001",
+        agentId: "cellect-fi-admin",
+        sessionKey,
+        sourceLockCapability: receipt,
+      });
+    } finally {
+      resetMailWakeSourceLocksForTests();
+    }
+  });
+
   it("withholds the token from a call that names another Fi, and leaves its env alone", async () => {
     const turn = plugin();
     await turn.arrive();
