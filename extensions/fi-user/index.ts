@@ -582,9 +582,9 @@ export default definePluginEntry({
           event.params && typeof event.params === "object"
             ? (event.params as Record<string, unknown>)
             : undefined;
-        // Packaged rfi create on a mail wake. No receipt leaves this undefined,
-        // which is what other agents already return.
-        const stamped = rawParams ? stampMailWakeRfiCreate(ctx.sessionKey, rawParams) : undefined;
+        // Packaged rfi create on a mail-wake run. A missing receipt blocks
+        // that create. Other commands and manual creates stay unchanged.
+        const decision = rawParams ? stampMailWakeRfiCreate(ctx.sessionKey, rawParams) : undefined;
         const authorizeAndAttribute = () => {
           const config = configFromRuntime(api);
           const blocked = adminHandoffBlock(config, event, ctx);
@@ -595,6 +595,10 @@ export default definePluginEntry({
           if (held) {
             return held;
           }
+          if (decision && "block" in decision) {
+            return decision;
+          }
+          const stamped = decision?.params;
           // The assertion is for the agents Fi's on-behalf-of knows by name; the
           // delegated token is for whichever agent is this runtime's admin tier.
           const attributed = ON_BEHALF_OF_AGENTS.has(ctx.agentId ?? "");

@@ -44,7 +44,11 @@ export function registerMailWakeSourceLock(binder: MailWakeSourceLockBinder): vo
   (globalThis as GlobalBinder)[BINDER] = binder;
 }
 
-/** Remember the receipt for this wake. A gateway with no fi-user plugin keeps the prompt copy. */
+/**
+ * Remember the receipt for this exact run session. The thread prefix is not
+ * a key: two messages on one thread must not share a receipt. A gateway with
+ * no fi-user plugin keeps the prompt copy.
+ */
 export function rememberMailWakeSourceLock(
   sessionKeys: Array<string | undefined>,
   token: string | undefined,
@@ -54,9 +58,8 @@ export function rememberMailWakeSourceLock(
   if (!binder) return;
   const seen = new Set<string>();
   for (const sessionKey of sessionKeys) {
-    const hookKey = mailWakeHookKey(sessionKey);
-    if (!hookKey || seen.has(hookKey)) continue;
-    seen.add(hookKey);
-    binder.bind(hookKey, token);
+    if (!sessionKey || seen.has(sessionKey)) continue;
+    seen.add(sessionKey);
+    binder.bind(sessionKey, token);
   }
 }

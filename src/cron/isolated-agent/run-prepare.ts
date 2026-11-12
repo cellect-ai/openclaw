@@ -182,8 +182,19 @@ export async function prepareCronRunContext(params: {
   const runSessionId = cronSession.sessionEntry.sessionId;
   const currentRunSessionId = () => cronSession.sessionEntry.sessionId ?? runSessionId;
   const usesExactRunSession = usesDetachedRunSession || baseSessionKey.startsWith("cron:");
+  // The tool session has to name this run, not the shared thread. The cron
+  // root stays on agentSessionKey; only the run key carries the mail wake.
+  const mailWakeSession =
+    input.sourceLockCapability && /^hook:fi-mail:[^:\s]+$/.test(baseSessionKey)
+      ? resolveCronAgentSessionKey({
+          sessionKey: baseSessionKey,
+          agentId,
+          mainKey: runtimeCfg.session?.mainKey,
+          cfg: runtimeCfg,
+        })
+      : undefined;
   const runSessionKey = usesExactRunSession
-    ? `${agentSessionKey}:run:${runSessionId}`
+    ? `${mailWakeSession ?? agentSessionKey}:run:${runSessionId}`
     : agentSessionKey;
   const sessionWorkAdmission = await beginCronSessionWorkAdmission({
     cronSession,

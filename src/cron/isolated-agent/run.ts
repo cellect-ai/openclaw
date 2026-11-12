@@ -7,6 +7,7 @@ import {
 } from "../../agents/run-termination.js";
 import { createAgentLifecycleTerminalBackstop } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
 import { cleanupBrowserSessionsForLifecycleEnd } from "../../browser-lifecycle-cleanup.js";
+import { rememberMailWakeSourceLock } from "../../gateway/mail-wake-source-lock.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
   getAgentEventLifecycleGeneration,
@@ -104,6 +105,8 @@ export async function runCronIsolatedAgentTurn(
   if (!prepared.ok) {
     return { ...prepared.result, admissionDisposition: "rejected" };
   }
+  // Exact run key only. The cron job does not gain this field.
+  rememberMailWakeSourceLock([prepared.context.runSessionKey], params.sourceLockCapability);
   await using _ = {
     [Symbol.asyncDispose]: async () => {
       await prepared.context.workspaceLease?.release();

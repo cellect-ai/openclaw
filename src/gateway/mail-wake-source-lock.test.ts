@@ -3,6 +3,7 @@ import { normalizeAgentPayload } from "./hooks.js";
 import {
   mailWakeHookKey,
   normalizeMailWakeSourceLock,
+  registerMailWakeSourceLock,
   rememberMailWakeSourceLock,
 } from "./mail-wake-source-lock.js";
 
@@ -53,5 +54,26 @@ describe("mail wake source lock", () => {
 
   it("does nothing when fi-user has not registered", () => {
     expect(() => rememberMailWakeSourceLock(["hook:fi-mail:abc"], TOKEN)).not.toThrow();
+  });
+
+  it("binds the exact run key and does not collapse a thread to one receipt", () => {
+    const bound = new Map<string, string>();
+    registerMailWakeSourceLock({
+      bind(sessionKey, token) {
+        bound.set(sessionKey, token);
+      },
+      read(sessionKey) {
+        return sessionKey ? bound.get(sessionKey) : undefined;
+      },
+    });
+    const thread = "agent:cellect-fi-user:hook:fi-mail:thread";
+    const first = `slw:job-1:${"a".repeat(43)}`;
+    const second = `slw:job-2:${"b".repeat(43)}`;
+    rememberMailWakeSourceLock([`${thread}:run:one`], first);
+    rememberMailWakeSourceLock([`${thread}:run:two`], second);
+    expect(bound.get(`${thread}:run:one`)).toBe(first);
+    expect(bound.get(`${thread}:run:two`)).toBe(second);
+    expect(bound.has(thread)).toBe(false);
+    expect(bound.has("hook:fi-mail:thread")).toBe(false);
   });
 });

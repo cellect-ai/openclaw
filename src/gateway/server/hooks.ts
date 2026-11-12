@@ -40,7 +40,6 @@ import {
   normalizeHookDispatchSessionKey,
 } from "../hooks.js";
 import type { HookAgentCompletion, HookAgentDispatchResult } from "../hooks.types.js";
-import { rememberMailWakeSourceLock } from "../mail-wake-source-lock.js";
 import {
   createScheduledGatewayRunner,
   fenceScheduledGatewayContextResolver,
@@ -539,9 +538,9 @@ export function createGatewayHookDispatcher(params: {
             if (startupAbortController.signal.aborted) {
               return;
             }
-            // Process-local only. The cron job keeps the message it already had
-            // and does not gain this field, an environment entry, or a log line.
-            rememberMailWakeSourceLock([sessionKey, queueKey], acceptedValue.sourceLockCapability);
+            // The receipt is bound to the prepared run key inside the turn.
+            // The cron job keeps the message it already had and does not gain
+            // this field, an environment entry, or a log line.
             const runHookIsolatedTurn = async () =>
               await runCronIsolatedAgentTurn({
                 cfg,
@@ -549,6 +548,7 @@ export function createGatewayHookDispatcher(params: {
                 job,
                 message: acceptedValue.message,
                 sessionKey,
+                sourceLockCapability: acceptedValue.sourceLockCapability,
                 // Isolated runs derive their lifecycle key from random jobId (or an
                 // already-stable cron: key), so accepted agentId closes reload drift.
                 agentId,

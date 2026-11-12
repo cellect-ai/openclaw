@@ -52,9 +52,19 @@ export function hasTopLevelShellControlOperator(raw: string): boolean {
   return false;
 }
 
+/** One shell word, plus the raw slice that produced it (quotes and escapes included). */
+export type ShellArgSpan = { value: string; start: number; end: number };
+
 /** Splits a shell-like argv string into tokens, returning null for unterminated quotes or escapes. */
 export function splitShellArgs(raw: string): string[] | null {
   return splitQuotedArgs(raw, "shell");
+}
+
+/** Same split as `splitShellArgs`, keeping each word's original raw slice. */
+export function splitShellArgSpans(raw: string): ShellArgSpan[] | null {
+  const spans: ShellArgSpan[] = [];
+  const tokens = splitQuotedArgs(raw, "shell", false, spans);
+  return tokens ? spans : null;
 }
 
 /** Groups quoted process arguments, preserving literal backslashes and hash characters. */
@@ -74,28 +84,37 @@ function splitQuotedArgs(
   raw: string,
   syntax: "shell" | "command",
   allowUnclosedQuotes = false,
+  spans?: ShellArgSpan[],
 ): string[] | null {
   const backslashEscapes = syntax === "shell";
   const tokens: string[] = [];
   let buf = "";
   let quote: "'" | '"' | undefined;
   let escaped = false;
+  let tokenStart = -1;
 
-  const pushToken = () => {
+  const mark = (index: number) => {
+    if (tokenStart < 0) tokenStart = index;
+  };
+  const pushToken = (end: number) => {
     if (buf.length > 0) {
       tokens.push(buf);
+      spans?.push({ value: buf, start: tokenStart, end });
       buf = "";
     }
+    tokenStart = -1;
   };
 
   for (let i = 0; i < raw.length; i += 1) {
     const ch = raw.charAt(i);
     if (escaped) {
+      mark(i - 1);
       buf += ch;
       escaped = false;
       continue;
     }
     if (backslashEscapes && !quote && ch === "\\") {
+      mark(i);
       escaped = true;
       continue;
     }
@@ -103,6 +122,7 @@ function splitQuotedArgs(
       const next = raw[i + 1];
       // Inside double quotes, only POSIX-recognized escapes consume the backslash.
       if (quote === '"' && backslashEscapes && ch === "\\" && isDoubleQuoteEscape(next)) {
+        mark(i);
         buf += next;
         i += 1;
         continue;
@@ -110,11 +130,13 @@ function splitQuotedArgs(
       if (ch === quote) {
         quote = undefined;
       } else {
+        mark(i);
         buf += ch;
       }
       continue;
     }
     if (ch === "'" || ch === '"') {
+      mark(i);
       quote = ch;
       continue;
     }
@@ -124,15 +146,16 @@ function splitQuotedArgs(
       break;
     }
     if (/\s/.test(ch)) {
-      pushToken();
+      pushToken(i);
       continue;
     }
+    mark(i);
     buf += ch;
   }
 
   if (escaped || (!allowUnclosedQuotes && quote)) {
     return null;
   }
-  pushToken();
+  pushToken(raw.length);
   return tokens;
 }

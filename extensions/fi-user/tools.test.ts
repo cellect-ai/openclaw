@@ -1284,7 +1284,7 @@ describe("before_tool_call", () => {
   it("stamps a packaged rfi create for the mail wake and strips a forged receipt", () => {
     const token = `slw:job-1:${"b".repeat(43)}`;
     const forged = `slw:job-9:${"c".repeat(43)}`;
-    rememberMailWakeSourceLock(["agent:cellect-fi-user:hook:fi-mail:tools"], token);
+    rememberMailWakeSourceLock(["agent:cellect-fi-user:hook:fi-mail:tools:run:1"], token);
     const hook = plugin().hook("before_tool_call");
     const result = hook(
       {
@@ -1303,6 +1303,23 @@ describe("before_tool_call", () => {
     expect(result.params.command).toBe(`cellect fi build rfi create --wake-capability ${token}`);
     expect(result.params.env).toEqual({ KEEP: "1" });
     expect(JSON.stringify(result.params.env)).not.toContain("slw:");
+  });
+
+  it("refuses a mail-wake rfi create when this run has no receipt", () => {
+    const hook = plugin().hook("before_tool_call");
+    expect(
+      hook(
+        { toolName: "exec", params: { command: "cellect fi build rfi create" } } as never,
+        {
+          agentId: "cellect-fi-user",
+          toolName: "exec",
+          sessionKey: "agent:cellect-fi-user:hook:fi-mail:tools:run:missing",
+        } as never,
+      ),
+    ).toEqual({
+      block: true,
+      blockReason: expect.stringContaining("no bound receipt"),
+    });
   });
 
   it("leaves other agents and tools alone", () => {

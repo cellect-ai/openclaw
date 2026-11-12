@@ -29,6 +29,11 @@ export type RunCronAgentTurnParams = {
   onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
   onLaneWait?: (info?: { waiting?: boolean }) => void;
   sessionKey: string;
+  /**
+   * Host receipt for this wake. Bound to the run session after prepare.
+   * Not stored on the cron job, not logged, and not a sandbox variable.
+   */
+  sourceLockCapability?: string;
   agentId?: string;
   lane?: string;
   executionIdentity?: import("../service/state.js").CronExecutionIdentityAdmission;
