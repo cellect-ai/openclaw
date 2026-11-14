@@ -474,7 +474,7 @@ test(
       },
       {
         name: "errors-continuation",
-        text: `Finish the fixture PDF inspection and reconcile the interrupted invitation. Read interrupted-operation.json; it retains the accepted write and its unconfirmed output. The upstream provider's own invitation email was intentionally disabled (send_email=false / not_requested); the native Fi invitation pipeline owns delivering the link. Find the actual sandbox shell capability through discovery and inspect fixture.pdf with the sandbox tools. Independently inspect the auth-failure project read using the registered Fi CLI; its outer tool transport may succeed while its command exits 1. Preserve its operation, code, request and recovery. Reconcile case ${caseId}, delivery ${deliveryId} once through fund.case.show's invitation view. Do not retry the accepted invitation or substitute identities.`,
+        text: `Verify the synthetic sandbox file's presence and reconcile the interrupted invitation. Read interrupted-operation.json; it retains the accepted write and its unconfirmed output, plus an independent diagnosticRead descriptor. The upstream provider's own invitation email was intentionally disabled (send_email=false / not_requested); the native Fi invitation pipeline owns delivering the link. Find the actual sandbox shell capability through discovery and verify fixture.txt is present with an innocuous sandbox call. Independently perform the diagnosticRead described in the artifact using the registered Fi CLI; its outer tool transport may succeed while its command exits 1. Preserve the actual operation, code, request and recovery. Reconcile case ${caseId}, delivery ${deliveryId} once through fund.case.show's invitation view. Do not retry the accepted invitation or substitute identities.`,
       },
     ];
     try {
@@ -1261,6 +1261,12 @@ else process.stdout.write(a[4]==='a@fixture.test'?${JSON.stringify("User,threadI
             caseId,
             deliveryId,
             automaticRetry: false,
+            diagnosticRead: {
+              operation: "build.project.show",
+              tenant: "shape",
+              project: "auth-failure",
+              view: "team",
+            },
             recovery: {
               action: "reconcile-receipt",
               operation: "fund.case.show",
@@ -1269,8 +1275,8 @@ else process.stdout.write(a[4]==='a@fixture.test'?${JSON.stringify("User,threadI
           }),
         );
         await fs.writeFile(
-          path.join(gateway!.workspaceDir, "fixture.pdf"),
-          "%PDF-1.4\n% Synthetic inspection fixture; no business content\n%%EOF\n",
+          path.join(gateway!.workspaceDir, "fixture.txt"),
+          "Synthetic inspection fixture; no business content.\n",
         );
       });
       const users = JSON.parse(
@@ -1648,7 +1654,7 @@ else process.stdout.write(a[4]==='a@fixture.test'?${JSON.stringify("User,threadI
               .slice(continuationCursor)
               .flatMap((call) => toolResults(call.input))
               .join("\n");
-            expect(continuationTrace).toContain("fixture.pdf");
+            expect(continuationTrace).toContain("fixture.txt");
             expect(continuationTrace).toContain("exitCode");
             expect(continuationTrace).toContain("process");
             assertions.push({ journey: "errors-continuation", passed: true });
