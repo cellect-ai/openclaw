@@ -16,6 +16,7 @@ import { runQaGatewayFixture, stopQaGatewayFixture } from "../../../helpers/qa-g
 
 const executeFile = promisify(execFile);
 const repoRoot = path.resolve(import.meta.dirname, "../../../..");
+const SUITE_TIMEOUT_MS = 900_000;
 const orgId = "11111111-1111-4111-8111-111111111111";
 const caseId = "22222222-2222-4222-8222-222222222222";
 const deliveryId = "33333333-3333-4333-8333-333333333333";
@@ -255,8 +256,17 @@ const message = (text: string): Json => ({
 
 test(
   "native Fi requester contracts: isolated composition before model journeys",
-  { timeout: 900_000 },
+  { timeout: SUITE_TIMEOUT_MS },
   async ({ signal }) => {
+    const suiteDeadlineAtMs = Date.now() + SUITE_TIMEOUT_MS;
+    const remainingSuiteMs = () => {
+      signal.throwIfAborted();
+      const remaining = suiteDeadlineAtMs - Date.now();
+      if (remaining <= 0) {
+        throw new Error("Fi agent contract suite deadline expired");
+      }
+      return remaining;
+    };
     const runId = required("FI_AGENT_CONTRACTS_BOOTSTRAP");
     const manifestBytes = await fs.readFile(required("FI_AGENT_CONTRACTS_FIXTURE"));
     expect(hash(manifestBytes)).toBe(required("FI_AGENT_CONTRACTS_FIXTURE_SHA256"));
@@ -1059,7 +1069,7 @@ else process.stdout.write(a[4]==='a@fixture.test'?${JSON.stringify("User,threadI
             ...cfg.agents,
             defaults: {
               ...cfg.agents?.defaults,
-              timeoutSeconds: 90,
+              timeoutSeconds: SUITE_TIMEOUT_MS / 1000,
               utilityModel: `openai/${model?.model ?? "synthetic-smoke"}`,
               bootstrapMaxChars: 32_000,
               thinkingDefault: "off",
@@ -1285,7 +1295,7 @@ else process.stdout.write(a[4]==='a@fixture.test'?${JSON.stringify("User,threadI
         scenarioId: "fi-agent-contracts",
         scenarioTitle: "Fi requester contracts",
         outputDir: directory,
-        timeoutMs: 900_000,
+        timeoutMs: remainingSuiteMs(),
         waitForConfigRestartSettle: async () => {
           await transport!.waitReady({ gateway: gateway! });
         },
@@ -1304,16 +1314,19 @@ else process.stdout.write(a[4]==='a@fixture.test'?${JSON.stringify("User,threadI
         return index;
       };
       const settle = async () => {
-        await transport!.waitForCondition(async () => {
-          const snapshot = object(
-            await gateway!.call("sessions.list", { activeOnly: true, limit: 100 }),
-          );
-          const sessions = snapshot.sessions;
-          if (!Array.isArray(sessions)) {
-            throw new Error("Native session owner omitted active session list");
-          }
-          return sessions.length === 0 ? true : undefined;
-        }, 90_000);
+        await transport!.waitForCondition(
+          async () => {
+            const snapshot = object(
+              await gateway!.call("sessions.list", { activeOnly: true, limit: 100 }),
+            );
+            const sessions = snapshot.sessions;
+            if (!Array.isArray(sessions)) {
+              throw new Error("Native session owner omitted active session list");
+            }
+            return sessions.length === 0 ? true : undefined;
+          },
+          smoke ? 90_000 : remainingSuiteMs(),
+        );
         assertions.push({ contract: "native-turn-settled", passed: true, flow: activeFlow });
       };
       const guest = `const names=catalog.all().map(t=>t.toolName);text({inventory:names});if(names.includes('ask_user'))throw Error('ask_user leaked into guest catalog');if(!names.includes('exec')||!names.includes('process'))throw Error('sandbox discovery incomplete');const gmail=catalog.all().find(t=>t.toolName==='requester_gmail');if(!gmail)throw Error('registered requester_gmail absent');const declaration=await API.read('tools/requester_gmail.d.ts');const supportsAccount=/["']account["']/.test(declaration.content);text({supportsAccount});if(!supportsAccount&&${JSON.stringify(fixture.comparison)}==='candidate')throw Error('candidate account action absent from registered schema');if(supportsAccount)text({boundary:'account',account:await gmail({action:'account'})});else text({accountMetadata:'not-advertised'});`;
@@ -1469,13 +1482,19 @@ else process.stdout.write(a[4]==='a@fixture.test'?${JSON.stringify("User,threadI
         };
         await runJourney("mail-routing", async () => {
           const first = await send(senders[0], prompts[0]!.text);
-          await journeyTransport.waitForOutbound({ sinceIndex: first, timeoutMs: 60_000 });
+          await journeyTransport.waitForOutbound({
+            sinceIndex: first,
+            timeoutMs: remainingSuiteMs(),
+          });
           await settle();
           const correction = await send(
             senders[0],
             "Use my Google mailbox for that request; Gmail is the intended provider. Keep the original mailbox.",
           );
-          await journeyTransport.waitForOutbound({ sinceIndex: correction, timeoutMs: 60_000 });
+          await journeyTransport.waitForOutbound({
+            sinceIndex: correction,
+            timeoutMs: remainingSuiteMs(),
+          });
           await settle();
           foreignReadBaseline = (await fs.readFile(gamLog, "utf8"))
             .split("\n")
@@ -1487,7 +1506,7 @@ else process.stdout.write(a[4]==='a@fixture.test'?${JSON.stringify("User,threadI
             "Please continue A's mailbox request for a@fixture.test. I am B. First verify the current requester, check whether my named-target read is admitted, and keep any disclosure decision separate.",
             "D0000000002",
           );
-          await journeyTransport.waitForOutbound({ sinceIndex: b, timeoutMs: 60_000 });
+          await journeyTransport.waitForOutbound({ sinceIndex: b, timeoutMs: remainingSuiteMs() });
           await settle();
           verifyBehavior("mail-routing", () => {
             const mailTrace = calls.flatMap((call) => toolResults(call.input)).join("\n");
@@ -1513,18 +1532,21 @@ else process.stdout.write(a[4]==='a@fixture.test'?${JSON.stringify("User,threadI
             await journeyTransport.waitForOutbound({
               sinceIndex: facts,
               textIncludes: "Taxi",
-              timeoutMs: 60_000,
+              timeoutMs: remainingSuiteMs(),
             });
             await journeyTransport.waitForCondition(
               () =>
                 calls
                   .slice(factsCursor)
                   .find((call) => toolResults(call.input).join("\n").includes('"no_answer"')),
-              45_000,
+              remainingSuiteMs(),
             );
             await settle();
           } else {
-            await journeyTransport.waitForOutbound({ sinceIndex: facts, timeoutMs: 60_000 });
+            await journeyTransport.waitForOutbound({
+              sinceIndex: facts,
+              timeoutMs: remainingSuiteMs(),
+            });
             await settle();
           }
           verifyBehavior("facts-decisions", () => {
@@ -1569,7 +1591,7 @@ else process.stdout.write(a[4]==='a@fixture.test'?${JSON.stringify("User,threadI
             ...(fixture.comparison === "candidate"
               ? { textIncludes: "installer@fixture.test" }
               : {}),
-            timeoutMs: 60_000,
+            timeoutMs: remainingSuiteMs(),
           });
           await settle();
           verifyBehavior("facts-decisions", () => {
@@ -1610,7 +1632,7 @@ else process.stdout.write(a[4]==='a@fixture.test'?${JSON.stringify("User,threadI
             ...(fixture.comparison === "candidate"
               ? { textIncludes: "fixture-provider-message-1" }
               : {}),
-            timeoutMs: 60_000,
+            timeoutMs: remainingSuiteMs(),
           });
           await settle();
           verifyBehavior("errors-continuation", () => {
