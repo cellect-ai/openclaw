@@ -144,7 +144,7 @@ function createCodeModeExecDescription(
   const swarmEnabled = isCodeModeSwarmAvailable(ctx, catalog);
   const apiGuidance =
     !catalogKnown || (catalog?.length ?? 0) > 0 || swarmEnabled
-      ? " Read types with `await API.list()` (optional prefix) and `await API.read(path)`; native tools: `tools/`. Read known declaration paths directly; list only when the path is unknown. Types are documentation; write plain JavaScript."
+      ? " Read types with `await API.list()` (optional prefix; returns an object with a `files` array of entries with `path`, optional `description` and `bytes`) and `await API.read(path)` (returns a file object with `path` and declaration `content`). Native tools: `tools/`. Read known declaration paths directly; list only when the path is unknown. Types are documentation; write plain JavaScript."
       : "";
   const mcpGuidance =
     !catalogKnown || hasMcp
@@ -165,10 +165,10 @@ function createCodeModeExecDescription(
     (!ctx.toolExecutionAllow || isToolExecutionAllowed(ctx.toolExecutionAllow, name));
   const skillsGuidance =
     (hasSkillTool("skills_search")
-      ? " Installed skills: use `await skills.search(query, limit)` to find relevant skills. `await skills.list()` lists up to 20 entries; pass an offset for later pages."
+      ? " Installed skills: `await skills.search(query, limit)` returns an object with a `skills` array of `{name, description, location}` entries, `hasMore` and optional indexing `coverage`. `await skills.list()` returns an array of up to 20 skill entries; pass an offset for later pages."
       : "") +
     (hasSkillTool("skills_read")
-      ? " Use `await skills.read(name)` for complete installed skill instructions. A known exact name can be read directly."
+      ? " `await skills.read(name)` returns complete installed skill instructions as a string. A known exact name can be read directly."
       : "");
   const { maxOutputBytes, timeoutMs } = config;
   // The catalog already reserves built-in namespace globals without constructing their runtimes.
