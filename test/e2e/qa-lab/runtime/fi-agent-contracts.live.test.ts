@@ -764,26 +764,6 @@ else process.stdout.write(a[4]==='a@fixture.test'?${JSON.stringify("User,threadI
             }
             const body = object(JSON.parse(Buffer.concat(chunks).toString()));
             if (smoke && request.url === "/credential-redaction-probe") {
-              const probeText = `${"x".repeat(330)} ${selectedModelCredential}`;
-              const probe = auxiliaryInput({
-                instructions: "x".repeat(330),
-                input: [
-                  { type: "function_call_output", output: "must-not-retain-tool-output" },
-                  { role: "user", content: probeText },
-                ],
-              });
-              expect(object(probe.instructions).preview).toHaveLength(320);
-              expect(object(probe.firstNonToolText).sha256).toBe(
-                hash(scrubModelCredential(probeText)),
-              );
-              expect(object(probe.firstNonToolText).previewOmittedReason).toBe(
-                "credential-or-proof-marker",
-              );
-              expect(JSON.stringify(probe)).not.toContain(selectedModelCredential);
-              expect(JSON.stringify(probe)).not.toContain("must-not-retain-tool-output");
-              const proofProbe = diagnosticText("proof: synthetic-proof-must-not-retain");
-              expect(proofProbe.previewOmittedReason).toBe("credential-or-proof-marker");
-              expect(JSON.stringify(proofProbe)).not.toContain("synthetic-proof-must-not-retain");
               throw new Error(`Synthetic upstream error echo: ${selectedModelCredential}`);
             }
             if (request.url !== "/v1/responses") {
@@ -984,6 +964,26 @@ else process.stdout.write(a[4]==='a@fixture.test'?${JSON.stringify("User,threadI
       });
       const modelUrl = await listen(modelServer);
       if (smoke) {
+        const probeText = `${"x".repeat(330)} ${selectedModelCredential}`;
+        const diagnosticProbe = auxiliaryInput({
+          instructions: "x".repeat(330),
+          input: [
+            { type: "function_call_output", output: "must-not-retain-tool-output" },
+            { role: "user", content: probeText },
+          ],
+        });
+        expect(object(diagnosticProbe.instructions).preview).toHaveLength(320);
+        expect(object(diagnosticProbe.firstNonToolText).sha256).toBe(
+          hash(scrubModelCredential(probeText)),
+        );
+        expect(object(diagnosticProbe.firstNonToolText).previewOmittedReason).toBe(
+          "credential-or-proof-marker",
+        );
+        expect(JSON.stringify(diagnosticProbe)).not.toContain(selectedModelCredential);
+        expect(JSON.stringify(diagnosticProbe)).not.toContain("must-not-retain-tool-output");
+        const proofProbe = diagnosticText("proof: synthetic-proof-must-not-retain");
+        expect(proofProbe.previewOmittedReason).toBe("credential-or-proof-marker");
+        expect(JSON.stringify(proofProbe)).not.toContain("synthetic-proof-must-not-retain");
         const probe = await fetch(modelUrl + "/credential-redaction-probe", {
           method: "POST",
           body: "{}",
