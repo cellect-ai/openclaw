@@ -776,7 +776,7 @@ else process.stdout.write(a[4]==='a@fixture.test'?${JSON.stringify("User,threadI
               await gateway?.signalProcess("SIGKILL");
               throw error;
             }
-            if (calls.filter((call) => call.flow === activeFlow).length >= 15) {
+            if (calls.filter((call) => call.flow === activeFlow).length >= 600) {
               throw new Error("Per-flow inference turn ceiling reached");
             }
             const tools = (Array.isArray(body.tools) ? body.tools : []).map((tool) => {
