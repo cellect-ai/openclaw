@@ -115,7 +115,7 @@ await fs.writeFile(
         ? { ...model, keyEnv: model.keyEnv }
         : { provider: "openai", model: "synthetic-smoke", inference: false },
       limits: {
-        turnsPerFlow: 12,
+        turnsPerFlow: 15,
         outputTokensPerFlow: 20000,
         outputTokensPerRequest: 2048,
         suiteTimeoutMs: 900000,
