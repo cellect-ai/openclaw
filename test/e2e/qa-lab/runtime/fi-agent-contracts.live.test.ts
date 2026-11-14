@@ -60,6 +60,10 @@ type Model = {
 type ModelCall = {
   flow: string;
   requestId: string;
+  proxyArrivalAtMs: number;
+  proxyCompletedAtMs?: number;
+  requestKnobs: Json;
+  auxiliaryInput?: Json;
   inputHash: string;
   tools: string[];
   input: Json;
@@ -387,6 +391,10 @@ test(
         requests: calls.map((call) => ({
           flow: call.flow,
           id: call.requestId,
+          proxyArrivalAtMs: call.proxyArrivalAtMs,
+          proxyCompletedAtMs: call.proxyCompletedAtMs ?? "unknown",
+          requestKnobs: call.requestKnobs,
+          ...(call.auxiliaryInput ? { auxiliaryInput: call.auxiliaryInput } : {}),
           inputSha256: call.inputHash,
           tools: call.tools,
           outputKinds: call.output.map((item) => ({
@@ -622,8 +630,133 @@ else process.stdout.write(a[4]==='a@fixture.test'?${JSON.stringify("User,threadI
       const selectedModelCredential = required(model?.keyEnv ?? "OPENAI_API_KEY");
       const scrubModelCredential = (value: string) =>
         value.replaceAll(selectedModelCredential, "[redacted model credential]");
+      const diagnosticKind = (value: unknown) =>
+        value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
+      const diagnosticRecord = (value: unknown) =>
+        value && typeof value === "object" && !Array.isArray(value) ? object(value) : undefined;
+      const diagnosticShape = (value: unknown): Json => ({
+        kind: diagnosticKind(value),
+        ...(Array.isArray(value)
+          ? { count: value.length }
+          : value && typeof value === "object"
+            ? { keyCount: Object.keys(value).length }
+            : {}),
+        sha256: hash(scrubModelCredential(JSON.stringify(value) ?? "undefined")),
+      });
+      const observedEnum = (value: unknown, allowed: readonly string[]) =>
+        value === undefined
+          ? { state: "omitted" }
+          : typeof value === "string" && allowed.includes(value)
+            ? value
+            : diagnosticShape(value);
+      const observedPrimitive = (value: unknown, kind: "number" | "boolean") =>
+        value === undefined
+          ? { state: "omitted" }
+          : (kind === "number" && typeof value === "number" && Number.isFinite(value)) ||
+              (kind === "boolean" && typeof value === "boolean")
+            ? value
+            : diagnosticShape(value);
+      const diagnosticText = (value: unknown): Json => {
+        if (typeof value !== "string") {
+          return { ...diagnosticShape(value), previewOmittedReason: "not-a-string" };
+        }
+        const text = scrubModelCredential(value);
+        const previewOmittedReason =
+          /authorization|bearer|token|password|secret|credential|private[ _-]?key|signature|proof|fi:ctx|\beyJ[A-Za-z0-9_-]*\./iu.test(
+            text,
+          )
+            ? "credential-or-proof-marker"
+            : /function_call_output|tool[ _-]?(?:result|output)/iu.test(text)
+              ? "tool-result-marker"
+              : null;
+        return {
+          kind: "string",
+          length: text.length,
+          sha256: hash(text),
+          previewOmittedReason,
+          ...(previewOmittedReason ? {} : { preview: text.slice(0, 320) }),
+        };
+      };
+      const diagnosticRole = (value: unknown) =>
+        observedEnum(value, ["system", "developer", "user", "assistant", "tool"]);
+      const diagnosticType = (value: unknown) =>
+        observedEnum(value, ["message", "input_text", "text", "reasoning", "item_reference"]);
+      const auxiliaryInput = (body: Json): Json => {
+        const input = body.input;
+        const items = Array.isArray(input) ? input : typeof input === "string" ? [input] : [];
+        const structure: Json[] = [];
+        let firstText: Json | undefined;
+        for (const [itemIndex, value] of items.entries()) {
+          const item = diagnosticRecord(value);
+          if (
+            item?.role === "tool" ||
+            item?.type === "function_call_output" ||
+            item?.type === "tool_result"
+          ) {
+            continue;
+          }
+          const content = item?.content;
+          if (structure.length < 4) {
+            structure.push({
+              itemIndex,
+              kind: diagnosticKind(value),
+              role: diagnosticRole(item?.role),
+              type: diagnosticType(item?.type),
+              contentKind: diagnosticKind(content),
+              ...(Array.isArray(content)
+                ? {
+                    contentCount: content.length,
+                    initialPartTypes: content
+                      .slice(0, 4)
+                      .map((part) => diagnosticType(diagnosticRecord(part)?.type)),
+                  }
+                : {}),
+            });
+          }
+          if (!firstText) {
+            let text: unknown = typeof value === "string" ? value : undefined;
+            let partIndex: number | undefined;
+            if (item?.type === "input_text" || item?.type === "text") {
+              text = item.text;
+            } else if (item?.type === "message" || item?.type === undefined) {
+              if (typeof content === "string") {
+                text = content;
+              } else if (Array.isArray(content)) {
+                partIndex = content.findIndex((part) => {
+                  const record = diagnosticRecord(part);
+                  return (
+                    (record?.type === "input_text" || record?.type === "text") &&
+                    typeof record.text === "string"
+                  );
+                });
+                if (partIndex >= 0) {
+                  text = diagnosticRecord(content[partIndex])?.text;
+                }
+              }
+            }
+            if (typeof text === "string") {
+              firstText = {
+                itemIndex,
+                ...(partIndex !== undefined && partIndex >= 0 ? { partIndex } : {}),
+                role: diagnosticRole(item?.role),
+                ...diagnosticText(text),
+              };
+            }
+          }
+          if (structure.length === 4 && firstText) {
+            break;
+          }
+        }
+        return {
+          instructions: diagnosticText(body.instructions),
+          input: { kind: diagnosticKind(input), itemCount: items.length, initial: structure },
+          firstNonToolText: firstText ?? { previewOmittedReason: "no-non-tool-text" },
+        };
+      };
       modelServer = http.createServer((request, response) => {
         void (async () => {
+          const proxyArrivalAtMs = Date.now();
+          let entry: ModelCall | undefined;
           try {
             const chunks: Buffer[] = [];
             for await (const chunk of request) {
@@ -631,6 +764,26 @@ else process.stdout.write(a[4]==='a@fixture.test'?${JSON.stringify("User,threadI
             }
             const body = object(JSON.parse(Buffer.concat(chunks).toString()));
             if (smoke && request.url === "/credential-redaction-probe") {
+              const probeText = `${"x".repeat(330)} ${selectedModelCredential}`;
+              const probe = auxiliaryInput({
+                instructions: "x".repeat(330),
+                input: [
+                  { type: "function_call_output", output: "must-not-retain-tool-output" },
+                  { role: "user", content: probeText },
+                ],
+              });
+              expect(object(probe.instructions).preview).toHaveLength(320);
+              expect(object(probe.firstNonToolText).sha256).toBe(
+                hash(scrubModelCredential(probeText)),
+              );
+              expect(object(probe.firstNonToolText).previewOmittedReason).toBe(
+                "credential-or-proof-marker",
+              );
+              expect(JSON.stringify(probe)).not.toContain(selectedModelCredential);
+              expect(JSON.stringify(probe)).not.toContain("must-not-retain-tool-output");
+              const proofProbe = diagnosticText("proof: synthetic-proof-must-not-retain");
+              expect(proofProbe.previewOmittedReason).toBe("credential-or-proof-marker");
+              expect(JSON.stringify(proofProbe)).not.toContain("synthetic-proof-must-not-retain");
               throw new Error(`Synthetic upstream error echo: ${selectedModelCredential}`);
             }
             if (request.url !== "/v1/responses") {
@@ -653,9 +806,35 @@ else process.stdout.write(a[4]==='a@fixture.test'?${JSON.stringify("User,threadI
               }
               return name;
             });
-            const entry: ModelCall = {
+            const reasoning = diagnosticRecord(body.reasoning);
+            entry = {
               flow: activeFlow,
               requestId: randomUUID(),
+              proxyArrivalAtMs,
+              requestKnobs: {
+                max_output_tokens: observedPrimitive(body.max_output_tokens, "number"),
+                temperature: observedPrimitive(body.temperature, "number"),
+                reasoning: reasoning
+                  ? {
+                      ...diagnosticShape(reasoning),
+                      effort: observedEnum(reasoning.effort, [
+                        "none",
+                        "minimal",
+                        "low",
+                        "medium",
+                        "high",
+                        "xhigh",
+                      ]),
+                      summary: observedEnum(reasoning.summary, ["auto", "concise", "detailed"]),
+                    }
+                  : body.reasoning === undefined
+                    ? { state: "omitted" }
+                    : diagnosticShape(body.reasoning),
+                tool_choice: observedEnum(body.tool_choice, ["auto", "none", "required"]),
+                stream: observedPrimitive(body.stream, "boolean"),
+                parallel_tool_calls: observedPrimitive(body.parallel_tool_calls, "boolean"),
+              },
+              ...(tools.length === 0 ? { auxiliaryInput: auxiliaryInput(body) } : {}),
               inputHash: hash(JSON.stringify(body)),
               tools,
               input: body,
@@ -796,6 +975,10 @@ else process.stdout.write(a[4]==='a@fixture.test'?${JSON.stringify("User,threadI
                 },
               }),
             );
+          } finally {
+            if (entry) {
+              entry.proxyCompletedAtMs = Date.now();
+            }
           }
         })();
       });
