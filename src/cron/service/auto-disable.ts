@@ -25,6 +25,8 @@ export function autoDisableCronJob(params: {
   atMs: number;
   consecutiveErrors: number;
   deferredNotifications: DeferredCronNotifications;
+  /** The run's creator lost Fi access; the stored reason stays the closest existing one. */
+  requesterAccessLost?: true;
 }): boolean {
   const { job } = params;
   // Gateway convergence owns these jobs; clients cannot re-enable them, so failures stay visible while they retry on schedule.
@@ -46,11 +48,16 @@ export function autoDisableCronJob(params: {
   const name = truncateUtf16Safe((job.name || job.id).replace(/\s+/g, " ").trim(), 120);
   const errorReason =
     params.reason === "consecutive-failures" ? job.state.lastErrorReason : undefined;
-  const text = [
-    `⚠️ Automation "${name}" was auto-disabled after ${params.consecutiveErrors} consecutive ${autoDisableReasonLabel(params.reason)}.`,
-    ...cronFailureDetailLines(errorReason),
-    `Fix the underlying cause, then run \`openclaw automations enable ${job.id}\` to re-enable it.`,
-  ].join("\n");
+  const text = params.requesterAccessLost
+    ? [
+        `⚠️ Automation "${name}" was disabled because the person who created it no longer has access.`,
+        `A scheduled run acts only as its creator. Once they have access again, or another member recreates it, run \`openclaw automations enable ${job.id}\` to re-enable it.`,
+      ].join("\n")
+    : [
+        `⚠️ Automation "${name}" was auto-disabled after ${params.consecutiveErrors} consecutive ${autoDisableReasonLabel(params.reason)}.`,
+        ...cronFailureDetailLines(errorReason),
+        `Fix the underlying cause, then run \`openclaw automations enable ${job.id}\` to re-enable it.`,
+      ].join("\n");
   params.deferredNotifications.push({ kind: "auto-disabled", job: cronNotificationJob(job), text });
   return true;
 }

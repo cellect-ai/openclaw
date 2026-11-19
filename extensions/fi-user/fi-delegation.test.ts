@@ -1,9 +1,15 @@
 import type { OpenClawPluginApi, OpenClawPluginToolContext } from "openclaw/plugin-sdk/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  consumeScheduledRequesterLoss,
+  registerScheduledRequester,
+} from "../../src/infra/scheduled-requester.js";
+import {
   exchange,
+  isFiUserTurn,
   lookupDelegation,
   lookupRequesterEmail,
+  requesterIdentity,
   resetResolveRouteAvailability,
 } from "./fi-delegation.js";
 import { mailWakeCredential } from "./mail-wake-fixture.test-support.js";
@@ -477,5 +483,113 @@ describe("a hook run answers to the Fi it named", () => {
     const { api, context } = hookContext(undefined);
     const { config } = await exchange(api, context);
     expect(config.baseUrl).toBe("https://fi.example.test");
+  });
+});
+
+describe("a scheduled run acts as its job's verified creator", () => {
+  const scheduledContext = (extra: Record<string, unknown> = {}) =>
+    ({
+      agentId: "cellect-fi-user",
+      messageChannel: "slack",
+      runId: "cron-run-1",
+      sessionKey: "agent:cellect-fi-user:cron:job-1",
+      scheduledRequester: { channel: "slack", accountId: "default", senderId: "U0CREATOR1" },
+      scheduledJobId: "job-1",
+      ...extra,
+    }) as unknown as OpenClawPluginToolContext;
+  const apiFor = () => {
+    const config = {
+      plugins: {
+        entries: { "fi-user": { config: { ...connection, tenantOrgId: "org-a" } } },
+      },
+    };
+    return {
+      config,
+      runtime: { config: { current: () => config } },
+    } as unknown as OpenClawPluginApi;
+  };
+
+  it("uses the stored creator as a verified Slack requester and names the job", async () => {
+    fetchMock.mockResolvedValue(member({ orgId: "org-a" }));
+    const context = scheduledContext({ messageChannel: undefined });
+    expect(isFiUserTurn(context)).toBe(true);
+    expect(requesterIdentity(context)).toEqual({
+      channel: "slack",
+      requesterSenderId: "U0CREATOR1",
+    });
+    const result = await exchange(apiFor(), context);
+    expect(result.identity).toEqual({ channel: "slack", requesterSenderId: "U0CREATOR1" });
+    expect(JSON.parse(fetchMock.mock.calls[0]![1].body)).toEqual({
+      requesterSenderId: "U0CREATOR1",
+      scheduledJobId: "job-1",
+      agentId: "cellect-fi-user",
+    });
+  });
+
+  it("uses a Matrix creator the same way a live Matrix sender would be", () => {
+    const context = scheduledContext({
+      scheduledRequester: {
+        channel: "matrix",
+        accountId: "default",
+        senderId: "@creator:matrix.example",
+      },
+    });
+    expect(requesterIdentity(context)).toEqual({
+      channel: "matrix",
+      requesterMatrixUserId: "@creator:matrix.example",
+    });
+  });
+
+  it("offers no Fi tools to a cron run without a stored creator", () => {
+    const context = scheduledContext({ scheduledRequester: undefined, messageChannel: "slack" });
+    expect(isFiUserTurn(context)).toBe(false);
+    expect(requesterIdentity(context)).toBeNull();
+  });
+
+  it("does not trust a creator that is not a well-formed Slack or Matrix identity", () => {
+    for (const senderId of ["", "someone@example.com", "u0lower", "not an id"]) {
+      const context = scheduledContext({
+        scheduledRequester: { channel: "slack", accountId: "default", senderId },
+      });
+      expect(requesterIdentity(context), senderId).toBeNull();
+    }
+    expect(
+      requesterIdentity(
+        scheduledContext({
+          scheduledRequester: { channel: "webchat", accountId: "default", senderId: "U0CREATOR1" },
+        }),
+      ),
+    ).toBeNull();
+  });
+
+  it("is ignored without the host's job id, and never outranks a live sender", () => {
+    expect(requesterIdentity(scheduledContext({ scheduledJobId: undefined }))).toBeNull();
+    expect(
+      requesterIdentity(
+        scheduledContext({ requesterSenderId: "U0LIVE0001", messageChannel: "slack" }),
+      ),
+    ).toEqual({ channel: "slack", requesterSenderId: "U0LIVE0001" });
+  });
+
+  it("flags the job when Fi no longer links the creator to an active member", async () => {
+    const releaseRun = registerScheduledRequester({
+      runId: "cron-run-1",
+      sessionKey: "agent:cellect-fi-user:cron:job-1",
+      jobId: "job-1",
+      requester: { channel: "slack", accountId: "default", senderId: "U0CREATOR1" },
+    });
+    try {
+      fetchMock.mockResolvedValue(new Response("Not found", { status: 404 }));
+      await expect(exchange(apiFor(), scheduledContext())).rejects.toThrow(/not linked/);
+      expect(consumeScheduledRequesterLoss("job-1")).toBe(true);
+      fetchMock.mockResolvedValue(new Response("Forbidden", { status: 403 }));
+      await expect(exchange(apiFor(), scheduledContext())).rejects.toThrow(/\(403\)/);
+      expect(consumeScheduledRequesterLoss("job-1")).toBe(true);
+      fetchMock.mockResolvedValue(new Response("down", { status: 503 }));
+      await expect(exchange(apiFor(), scheduledContext())).rejects.toThrow(/\(503\)/);
+      expect(consumeScheduledRequesterLoss("job-1")).toBe(false);
+    } finally {
+      releaseRun();
+    }
   });
 });

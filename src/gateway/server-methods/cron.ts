@@ -78,6 +78,7 @@ import {
 } from "./cron-input-validation.js";
 import {
   assertCronReadCurrent,
+  cronJobRequesterRefusal,
   isLegacyCreatorPromptUpdate,
   resolveCronJobId,
   respondInvalidCronParams,
@@ -625,6 +626,11 @@ export const cronHandlers: GatewayRequestHandlers = {
       respondCronJobNotFound(respond, jobId);
       return;
     }
+    const requesterRefusal = cronJobRequesterRefusal(currentJob, callerScope);
+    if (requesterRefusal) {
+      respondInvalidCronParams(respond, "cron.update", requesterRefusal);
+      return;
+    }
     if (callerScope && !callerScope.manageAll && "agentId" in patch) {
       respondInvalidCronParams(respond, "cron.update", "agentId cannot be changed by caller scope");
       return;
@@ -845,6 +851,11 @@ export const cronHandlers: GatewayRequestHandlers = {
         p.expectedProcessInstanceId !== getGatewayProcessInstanceId()
       ) {
         respondInvalidCronParams(respond, "cron.run", "Gateway process changed after preflight");
+        return;
+      }
+      const requesterRefusal = cronJobRequesterRefusal(job, callerScope);
+      if (requesterRefusal) {
+        respondInvalidCronParams(respond, "cron.run", requesterRefusal);
         return;
       }
       let result: Awaited<ReturnType<typeof context.cron.enqueueRun>>;

@@ -571,7 +571,9 @@ describe("the admin agent's delegated user token", () => {
       requester: { channel: "last", senderId: "alex@cellect.ai" },
     });
     expect(mints()).toHaveLength(0);
-    expect(result?.params.env?.FI_DELEGATED_USER_TOKEN).toBeUndefined();
+    // A scheduled run with no verified creator runs no command at all, rather
+    // than falling through to the sandbox's own login.
+    expect(result).toMatchObject({ block: true });
   });
 
   it("withholds the token from a call that names another Fi, and leaves its env alone", async () => {

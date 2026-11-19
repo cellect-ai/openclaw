@@ -14,6 +14,7 @@ import {
   lookupMailWakeSessionKey,
   lookupMailWakeEnvironment,
 } from "../infra/mail-wake-source-lock.js";
+import { lookupScheduledRequester } from "../infra/scheduled-requester.js";
 import { getGlobalHookRunnerRegistry } from "../plugins/hook-runner-global-state.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { deriveToolParams } from "../plugins/host-tool-param-parsers.js";
@@ -284,6 +285,7 @@ export async function runBeforeToolCallHook(args: {
       hookMailWakeSessionKey: lookupMailWakeSessionKey(args.ctx?.runId, args.ctx?.sessionKey),
       hostMailWakeEnvironment: lookupMailWakeEnvironment(args.ctx?.runId, args.ctx?.sessionKey),
       hostHookFiEnvironment: lookupHookFiEnvironment(args.ctx?.runId, args.ctx?.sessionKey),
+      ...lookupScheduledRequester(args.ctx?.runId, args.ctx?.sessionKey),
       ...(args.ctx?.agentId && { agentId: args.ctx.agentId }),
       ...(args.ctx?.sessionKey && { sessionKey: args.ctx.sessionKey }),
       ...(args.ctx?.sessionId && { sessionId: args.ctx.sessionId }),

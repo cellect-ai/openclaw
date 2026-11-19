@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { OpenClawConfig, OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import { isDiagnosticFlagEnabled } from "openclaw/plugin-sdk/diagnostic-flags";
+import { reportScheduledRequesterLost } from "openclaw/plugin-sdk/session-key-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { PluginHookToolContext } from "openclaw/plugin-sdk/types";
 import { adminActionSessions } from "./admin-action.js";
@@ -120,6 +121,7 @@ type DelegationDiagnosticReason =
   | "mint-ineligible"
   | "mint-run-unproven"
   | "mint-unsupported-requester"
+  | "mint-scheduled-no-requester"
   | "mint-connection-unavailable"
   | "mint-budget-exhausted"
   | "mint-reply-invalid"
@@ -164,6 +166,16 @@ type Custody = {
   subject?: string;
 };
 type Held = { block: true; blockReason: string };
+const SCHEDULED_WITHOUT_REQUESTER: Held = {
+  block: true,
+  blockReason:
+    "This scheduled run has no verified creator, so it cannot run Fi commands. Recreate the automation yourself from your own Fi chat.",
+};
+const SCHEDULED_REQUESTER_REFUSED: Held = {
+  block: true,
+  blockReason:
+    "Fi did not confirm that the person who created this automation still has access, so this scheduled run cannot run Fi commands.",
+};
 type NoticeRoute = {
   channel: string;
   to: string;
@@ -222,9 +234,23 @@ type Run = {
   continuation?: PluginHookToolContext["requesterContinuation"];
   voice?: ReturnType<MatrixEntitlements["admittedVoiceTurn"]>;
   matrixOrigin?: MatrixOrigin;
+  /**
+   * An ordinary scheduled run (cron, not a hook wake): it acts only as the
+   * verified creator of its job, or it runs no command at all.
+   */
+  scheduledRun?: true;
   /** Where to tell the first person whose input was written into this run. */
   notice?: NoticeRoute;
 };
+/** The verified creator the host bound to a scheduled run, in the shape of a live sender. */
+function scheduledOnBehalfOf(context: {
+  scheduledRequester?: { channel: string; senderId: string };
+  scheduledJobId?: string;
+}): OnBehalfOfRequester | undefined {
+  return context.scheduledRequester && context.scheduledJobId
+    ? onBehalfOfRequester(context.scheduledRequester)
+    : undefined;
+}
 /**
  * The Matrix requester of a run admitted from a verified source-session reply,
  * when the host names that run's sender but reports the session's own channel.
@@ -805,6 +831,16 @@ export function registerAdminDelegation(
         );
         if (mail) {
           run.sender = JSON.stringify(mail);
+          return undefined;
+        }
+        // Any other hook wake keeps its own path; an ordinary scheduled run
+        // acts as its job's verified creator or, without one, runs no command.
+        if (!/(?:^|:)hook:/i.test(sessionKey)) {
+          run.scheduledRun = true;
+          const scheduled = scheduledOnBehalfOf(context);
+          if (scheduled) {
+            run.sender = JSON.stringify(scheduled);
+          }
         }
         return undefined;
       }
@@ -1403,6 +1439,19 @@ export function registerAdminDelegation(
     if (config.operatorAgentId === "cellect-main" && !operatorRequested) {
       return undefined;
     }
+    // A scheduled run answers to the person who created its job. With no such
+    // person it must not fall through to this sandbox's own database login.
+    const scheduledRun = ctx.runId ? runs.get(ctx.runId) : undefined;
+    if (
+      scheduledRun?.scheduledRun &&
+      !scheduledOnBehalfOf(ctx) &&
+      config.tenantOrgId &&
+      isAdminAgent(config, agentId) &&
+      ON_BEHALF_OF_TOOLS.has(event.toolName)
+    ) {
+      diagnose(ctx, "mint-scheduled-no-requester");
+      return Promise.resolve(SCHEDULED_WITHOUT_REQUESTER);
+    }
     if (
       !agentId ||
       (!config.tenantOrgId && !operatorProof) ||
@@ -1439,7 +1488,8 @@ export function registerAdminDelegation(
     const requester =
       mail ??
       onBehalfOfRequester(run?.continuation ?? ctx.requester) ??
-      matrixOriginRequester(run, ctx.requester?.senderId);
+      matrixOriginRequester(run, ctx.requester?.senderId) ??
+      (run?.scheduledRun ? scheduledOnBehalfOf(ctx) : undefined);
     const suppliedRequester = onBehalfOfRequester(ctx.requester);
     const sender = requester && JSON.stringify(requester);
     if (
@@ -1483,13 +1533,22 @@ export function registerAdminDelegation(
         ? originAccount && toolMatrixAccount !== undefined && toolMatrixAccount !== originAccount
           ? undefined
           : matrixConnection(config, originAccount ?? toolMatrixAccount)
-        : matrixConnection(config, run.continuation?.accountId ?? ctx.requester?.accountId);
+        : matrixConnection(
+            config,
+            run.continuation?.accountId ??
+              ctx.requester?.accountId ??
+              (run.scheduledRun ? ctx.scheduledRequester?.accountId : undefined),
+          );
     } else if (mail && "requester_email" in requester) {
       body = { requesterEmail: requester.requester_email };
       connection = config;
     } else {
       diagnose(ctx, "mint-unsupported-requester");
       return undefined;
+    }
+    // Fi's own record of which job asked; it decides nothing.
+    if (run.scheduledRun && ctx.scheduledJobId) {
+      body.scheduledJobId = ctx.scheduledJobId;
     }
     if (mail) {
       try {
@@ -1608,11 +1667,16 @@ export function registerAdminDelegation(
             ? { token: delegation.fi?.token, expiresAt: delegation.fi?.expiresAt }
             : undefined,
         );
-    return issued.then(
+    const scheduledCommand = run.scheduledRun && !mail && !operatorProof;
+    const settled = issued.then(
       (credential) => {
         // Other operator commands retain their existing execution path.
         if (operatorProof && !credential) {
           return undefined;
+        }
+        // Fi knows no active member for the job's creator any more.
+        if (scheduledCommand && !credential) {
+          reportScheduledRequesterLost(ctx.runId, ctx.sessionKey);
         }
         const token: unknown = credential?.token;
         const expiresAt: unknown = credential?.expiresAt;
@@ -1689,12 +1753,20 @@ export function registerAdminDelegation(
           httpUnauthorized: status === "401",
           httpForbidden: status === "403",
         }));
+        if (scheduledCommand && (status === "403" || status === "404")) {
+          reportScheduledRequesterLost(ctx.runId, ctx.sessionKey);
+        }
         api.logger.warn(
           `fi-user: admin delegation not issued (${status ? `status ${status}` : "unavailable"})`,
         );
         return operatorProof ? operationCommandFailure() : crossEnvironmentFailure;
       },
     );
+    // A scheduled command that got no credential must not run under the
+    // sandbox's own login: no answer from Fi is a refusal.
+    return scheduledCommand
+      ? settled.then((value) => value ?? SCHEDULED_REQUESTER_REFUSED)
+      : settled;
   };
 
   /**

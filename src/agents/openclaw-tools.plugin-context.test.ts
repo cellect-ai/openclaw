@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
  */
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { registerScheduledRequester } from "../infra/scheduled-requester.js";
 import { resolveMemoryAudienceFromEntry } from "../plugins/memory-audience.js";
 import { fakeSessionOwner } from "../plugins/memory-audience.test-support.js";
 import {
@@ -68,6 +69,34 @@ describe("openclaw plugin tool context", () => {
     });
 
     expect(result.context.requesterSenderId).toBe("trusted-sender");
+  });
+
+  it("hands a scheduled run its job's verified creator without making it a sender", () => {
+    const requester = { channel: "slack", accountId: "default", senderId: "U0CREATOR1" };
+    const release = registerScheduledRequester({
+      runId: "cron-run",
+      sessionKey: "agent:main:cron:job-1",
+      jobId: "job-1",
+      requester,
+    });
+    try {
+      const result = resolve({ runId: "cron-run", agentSessionKey: "agent:main:cron:job-1" });
+      expect(result.context.scheduledRequester).toEqual(requester);
+      expect(result.context.scheduledJobId).toBe("job-1");
+      expect(result.context.requesterSenderId).toBeUndefined();
+      // Another run, or the same run id under another session, gets nothing.
+      expect(
+        resolve({ runId: "other-run", agentSessionKey: "agent:main:cron:job-1" }).context,
+      ).not.toHaveProperty("scheduledRequester");
+      expect(
+        resolve({ runId: "cron-run", agentSessionKey: "agent:main:direct:owner" }).context,
+      ).not.toHaveProperty("scheduledRequester");
+    } finally {
+      release();
+    }
+    expect(
+      resolve({ runId: "cron-run", agentSessionKey: "agent:main:cron:job-1" }).context,
+    ).not.toHaveProperty("scheduledRequester");
   });
 
   it("forwards the trusted owner bit", () => {

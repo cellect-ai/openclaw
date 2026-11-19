@@ -84,6 +84,13 @@ export type PluginHookAgentContext = PluginHookContextWindow & {
   hostMailWakeEnvironment?: "dev" | "staging" | "prod";
   /** The Fi environment the authenticated hook of this run named; host context only. */
   hostHookFiEnvironment?: "dev" | "staging" | "prod";
+  /**
+   * The verified creator of the scheduled job this run executes. Host-owned and
+   * present only on a cron run whose job stored one; never a live sender.
+   */
+  scheduledRequester?: { channel: string; accountId: string; senderId: string };
+  /** The scheduled job this run executes; host context only. */
+  scheduledJobId?: string;
   /** @deprecated Use `channelContext.sender` for channel-specific identities. */
   senderExternalId?: string;
   /** Channel-owned sender/chat details. Plugins may augment the nested interfaces. */

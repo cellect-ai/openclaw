@@ -1,5 +1,8 @@
 import type { OpenClawPluginApi, OpenClawPluginToolContext } from "openclaw/plugin-sdk/core";
-import { registerShadowRequesterIdentity } from "openclaw/plugin-sdk/session-key-runtime";
+import {
+  registerShadowRequesterIdentity,
+  reportScheduledRequesterLost,
+} from "openclaw/plugin-sdk/session-key-runtime";
 import { mailWakeDelegationContext } from "./mail-wake-context.js";
 import { projectedMatrixRun } from "./projected-matrix-runs.js";
 import { RECONCILE_FULL_REFRESH_BUDGET } from "./reconciliation-batch.js";
@@ -337,6 +340,26 @@ function webchatContextToken(sessionKey: string | undefined): string | undefined
   return entry.token;
 }
 
+/**
+ * The verified creator of the scheduled job this cron run executes, as the host
+ * bound it to the run. A live sender always outranks it (a mail wake carries
+ * one), and a person who is no active member is never inferred from the job.
+ */
+export function scheduledRequesterOf(
+  context: Pick<
+    OpenClawPluginToolContext,
+    "scheduledRequester" | "scheduledJobId" | "requesterSenderId"
+  >,
+): { channel: string; senderId: string } | undefined {
+  const requester = context.scheduledRequester;
+  return requester &&
+    context.scheduledJobId &&
+    !context.requesterSenderId?.trim() &&
+    requester.senderId.trim()
+    ? { channel: requester.channel, senderId: requester.senderId }
+    : undefined;
+}
+
 export type RequesterIdentity =
   | { channel: "slack"; requesterSenderId: string }
   | { channel: "matrix"; requesterMatrixUserId: string }
@@ -358,20 +381,22 @@ export function requesterIdentity(context: OpenClawPluginToolContext): Requester
   if (context.agentId !== FI_USER_AGENT_ID) {
     return null;
   }
-  const sender = context.requesterSenderId?.trim() ?? "";
-  if (context.messageChannel === "slack" && SLACK_USER_ID.test(sender)) {
+  const scheduled = scheduledRequesterOf(context);
+  const sender = (scheduled ? scheduled.senderId : context.requesterSenderId)?.trim() ?? "";
+  const messageChannel = scheduled ? scheduled.channel : context.messageChannel;
+  if (messageChannel === "slack" && SLACK_USER_ID.test(sender)) {
     return { channel: "slack", requesterSenderId: sender.toUpperCase() };
   }
   if (
     MATRIX_USER_ID.test(sender) &&
-    (context.messageChannel === "matrix" ||
+    (messageChannel === "matrix" ||
       // The host can report the Slack session's channel for a run its Matrix
       // projection started; only the recorded verified reply of this run counts.
       projectedMatrixRun(context.runId, context.sessionKey, sender) !== undefined)
   ) {
     return { channel: "matrix", requesterMatrixUserId: sender };
   }
-  if (context.messageChannel === "webchat") {
+  if (!scheduled && context.messageChannel === "webchat") {
     const token = webchatContextToken(context.sessionKey);
     return token ? { channel: "webchat", appContextToken: token } : null;
   }
@@ -387,10 +412,12 @@ export function isFiUserTurn(context: OpenClawPluginToolContext): boolean {
   if (isFiUserShadowTurn(context)) {
     return true;
   }
-  if (context.agentId !== FI_USER_AGENT_ID || !FI_USER_CHANNELS.has(context.messageChannel ?? "")) {
+  const scheduled = scheduledRequesterOf(context);
+  const channel = scheduled ? scheduled.channel : context.messageChannel;
+  if (context.agentId !== FI_USER_AGENT_ID || !FI_USER_CHANNELS.has(channel ?? "")) {
     return false;
   }
-  return context.messageChannel === "webchat" || requesterIdentity(context) !== null;
+  return (!scheduled && channel === "webchat") || requesterIdentity(context) !== null;
 }
 
 /** A Fi-user shadow-hook run whose host context carries Fi's attestation. */
@@ -471,12 +498,29 @@ export async function exchange(
     );
   }
   const { channel: _channel, ...requester } = identity;
-  const delegation = await lookupDelegation(
-    config,
-    { ...requester, ...wakeContext },
-    { ...options, mailWakeEnvironment: context.hostMailWakeEnvironment },
-  );
+  const scheduled = scheduledRequesterOf(context);
+  let delegation: Delegation | null;
+  try {
+    delegation = await lookupDelegation(
+      config,
+      {
+        ...requester,
+        ...wakeContext,
+        ...(scheduled && context.scheduledJobId ? { scheduledJobId: context.scheduledJobId } : {}),
+      },
+      { ...options, mailWakeEnvironment: context.hostMailWakeEnvironment },
+    );
+  } catch (error) {
+    // Fi refused the job's creator: they are no longer an active member.
+    if (scheduled && /\((?:403|404)\)$/.test(error instanceof Error ? error.message : "")) {
+      reportScheduledRequesterLost(context.runId, context.sessionKey);
+    }
+    throw error;
+  }
   if (!delegation) {
+    if (scheduled) {
+      reportScheduledRequesterLost(context.runId, context.sessionKey);
+    }
     throw new Error("The current requester is not linked to an active Fi member");
   }
   return { delegation, config, identity };

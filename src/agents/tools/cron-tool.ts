@@ -270,7 +270,7 @@ export function createCronTool(opts?: CronToolOptions, deps?: CronToolDeps): Any
         const requesterGrant =
           !grant &&
           !identity?.cronCreatorAuthorityGrant &&
-          (request[0] === "cron.add" || request[0] === "cron.update")
+          (request[0] === "cron.add" || request[0] === "cron.update" || request[0] === "cron.run")
             ? (requesterAuthority ?? identity?.mintCronRequesterGrant)?.(operationSignal)
             : undefined;
         if ((grant || requesterGrant) && !identity) {

@@ -22,4 +22,5 @@ export {
   lookupShadowRequesterIdentity,
   registerShadowRequesterIdentity,
 } from "../infra/shadow-requester-identity.js";
+export { reportScheduledRequesterLost } from "../infra/scheduled-requester.js";
 export { parseUsageCountedSessionIdFromFileName } from "../config/sessions/artifacts.js";

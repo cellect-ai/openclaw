@@ -4,6 +4,7 @@ import {
   errorShape,
   GatewayErrorDetailCodes,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { resolveCronAuthenticatedChannelRequester } from "../../cron/tools-allow-provenance.js";
 import type { CronJob, CronJobPatch } from "../../cron/types.js";
 import {
   createAgentDatabaseAdmissionErrorShape,
@@ -43,6 +44,30 @@ export function isLegacyCreatorPromptUpdate(
     Object.keys(patch).every((key) => key === "payload") &&
     Object.keys(patch.payload).every((key) => key === "kind" || key === "message")
   );
+}
+
+/**
+ * A job acts as the person who created it. Running or editing it from another
+ * verified sender would borrow that person's Fi access, so an agent turn that
+ * holds no management authority must be that same sender. Operator and Control
+ * UI callers carry no agent identity and are not asked. Jobs with no stored
+ * creator have nothing to protect and are unchanged.
+ */
+export function cronJobRequesterRefusal(
+  job: CronJob,
+  callerScope: CronCallerScope | undefined,
+): string | undefined {
+  const creator = resolveCronAuthenticatedChannelRequester(job);
+  if (!creator || !callerScope || callerScope.manageAll) {
+    return undefined;
+  }
+  const caller = callerScope.toolsAllowProvenance?.channelRequester;
+  return caller &&
+    caller.channel === creator.channel &&
+    caller.accountId === creator.accountId &&
+    caller.senderId === creator.senderId
+    ? undefined
+    : "this automation acts as the person who created it; only they can run or change it from a chat. Ask an administrator to use the Automations page, or create your own.";
 }
 
 export function respondRefusedCronAgent(agentId: string | undefined, respond: RespondFn): boolean {

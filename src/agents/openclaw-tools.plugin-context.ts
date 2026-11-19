@@ -18,6 +18,7 @@ import {
   lookupMailWakeSessionKey,
   lookupMailWakeEnvironment,
 } from "../infra/mail-wake-source-lock.js";
+import { lookupScheduledRequester } from "../infra/scheduled-requester.js";
 import {
   assertMemoryAudienceCurrent,
   assertMemoryAudienceSession,
@@ -153,6 +154,7 @@ export function resolveOpenClawPluginToolInputs(params: {
       hookMailWakeSessionKey: lookupMailWakeSessionKey(options?.runId, sessionKey),
       hostMailWakeEnvironment: lookupMailWakeEnvironment(options?.runId, sessionKey),
       hostHookFiEnvironment: lookupHookFiEnvironment(options?.runId, sessionKey),
+      ...lookupScheduledRequester(options?.runId, sessionKey),
       ...(hookRequesterAttestation
         ? {
             hookRequesterAttestation,

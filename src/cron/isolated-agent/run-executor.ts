@@ -42,6 +42,7 @@ import { registerCronRunExecSource } from "../../infra/cron-run-exec-source.js";
 import { registerHookFiEnvironment } from "../../infra/hook-fi-environment.js";
 import { registerHookRequesterAttestation } from "../../infra/hook-requester-attestation.js";
 import { registerMailWakeSourceLock } from "../../infra/mail-wake-source-lock.js";
+import { registerScheduledRequester } from "../../infra/scheduled-requester.js";
 import {
   createUserTurnTranscriptRecorder,
   type UserTurnTranscriptRecorder,
@@ -295,6 +296,13 @@ function createCronPromptExecutor(
       attestation: isRestrictedBackgroundHookRun(params.agentSessionKey, params.runSessionKey)
         ? params.hookRequesterAttestation
         : undefined,
+    });
+    // The job's verified creator is the person this scheduled run acts for.
+    const releaseScheduledRequester = registerScheduledRequester({
+      runId,
+      sessionKey: params.runSessionKey,
+      jobId: params.job.id,
+      requester: resolveCronAuthenticatedChannelRequester(params.job),
     });
     const fallbackResult = await runEmbeddedAgentEntry({
       preparedRunAdmission,
@@ -710,6 +718,7 @@ function createCronPromptExecutor(
         releaseHookRequesterAttestation();
         releaseMailWakeSourceLock();
         releaseHookFiEnvironment();
+        releaseScheduledRequester();
         closePromptAdmission();
       });
     const executionError =

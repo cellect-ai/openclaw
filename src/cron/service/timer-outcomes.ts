@@ -1,4 +1,5 @@
 import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
+import { consumeScheduledRequesterLoss } from "../../infra/scheduled-requester.js";
 import type { CronActiveJobMarker } from "../active-jobs.js";
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
@@ -8,7 +9,7 @@ import { resolveCronRunErrorReason } from "../run-error-reason.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import { computeNextRunAtMs } from "../schedule.js";
 import type { CronJob, CronRunStatus } from "../types.js";
-import { maybeAutoDisableCronJobAfterRunFailure } from "./auto-disable.js";
+import { autoDisableCronJob, maybeAutoDisableCronJobAfterRunFailure } from "./auto-disable.js";
 import {
   finalizeCronFailureNotifications,
   maybeEmitFailureAlert,
@@ -240,7 +241,28 @@ export function applyJobResult(
     const nextRunAtMs = job.state.autoDisabled ? undefined : opts.replaySchedule?.nextRunAtMs;
     job.state.nextRunAtMs = nextRunAtMs === undefined ? undefined : scheduleNextRun(nextRunAtMs);
   };
+  // Fi no longer recognises the person this run acted for: stop the job now
+  // rather than failing every tick. The disable notice is the failure alert.
+  const requesterAccessLost = !opts.replay && consumeScheduledRequesterLoss(job.id);
   const finish = () => {
+    if (
+      requesterAccessLost &&
+      isJobEnabled(job) &&
+      autoDisableCronJob({
+        job,
+        reason: "consecutive-failures",
+        atMs: result.endedAt,
+        consecutiveErrors: Math.max(1, job.state.consecutiveErrors ?? 0),
+        deferredNotifications: opts.deferredNotifications,
+        requesterAccessLost: true,
+      })
+    ) {
+      autoDisableNotificationOwnsFailure = true;
+      state.deps.log.warn(
+        { jobId: job.id, name: job.name },
+        "cron: disabled job because its creator no longer has Fi access",
+      );
+    }
     if (opts.replaySchedule && job.schedule.kind !== "at") {
       applyReplaySchedule();
     }

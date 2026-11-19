@@ -4,6 +4,7 @@ import {
   lookupMailWakeSessionKey,
   lookupMailWakeEnvironment,
 } from "../../../infra/mail-wake-source-lock.js";
+import { lookupScheduledRequester } from "../../../infra/scheduled-requester.js";
 import {
   buildAgentHookContextChannelFields,
   buildAgentHookContextIdentityFields,
@@ -45,6 +46,7 @@ export function buildEmbeddedPreReplyHookContext(
     hookMailWakeSessionKey: lookupMailWakeSessionKey(run.runId, input.sessionKey),
     hostMailWakeEnvironment: lookupMailWakeEnvironment(run.runId, input.sessionKey),
     hostHookFiEnvironment: lookupHookFiEnvironment(run.runId, input.sessionKey),
+    ...lookupScheduledRequester(run.runId, input.sessionKey),
     ...buildAgentHookContextChannelFields(run),
     ...buildAgentHookContextIdentityFields(run),
   };
