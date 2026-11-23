@@ -6,6 +6,7 @@ import {
 } from "openclaw/plugin-sdk/gateway-runtime";
 import { deliverWiringReceipt, publishAdminActionCard } from "./admin-action-card.js";
 import { approvedRoomFiling, executeApprovedRoomFiling } from "./admin-action-filing.js";
+import { isSlackOrigin } from "./admin-action-origin.js";
 import { executeApprovedWiringRequest } from "./admin-action-wiring.js";
 import {
   loadAdminAction,
@@ -19,6 +20,7 @@ import {
   matrixConnection,
   lookupDelegation,
   FI_ADMIN_DELEGATION_AGENT_ID,
+  type ResolvedPluginConfig,
 } from "./fi-delegation.js";
 
 export type AdminActionTarget = {
@@ -30,7 +32,6 @@ export type AdminActionTarget = {
   agentMxid: string;
   requesterMatrixUserId: string;
 };
-type Decision = "approve" | "hold" | "decline" | "resume";
 
 function targetFromParams(params: Record<string, unknown>): AdminActionTarget {
   const keys = [
@@ -68,6 +69,7 @@ function targetFromParams(params: Record<string, unknown>): AdminActionTarget {
 function matches(record: AdminActionRecord, target: AdminActionTarget) {
   return (
     record.id === target.requestId &&
+    !isSlackOrigin(record.origin) &&
     record.origin?.orgId === target.tenantOrgId &&
     record.origin.roomId === target.roomId &&
     record.origin.threadRootEventId === target.threadRootEventId &&
@@ -87,6 +89,161 @@ export function adminActionView(record: AdminActionRecord) {
           ? "unknown"
           : (record.execution?.state ?? (record.status === "failed" ? "unknown" : record.status)),
   };
+}
+
+type Decision = "approve" | "hold" | "decline" | "resume";
+export const isDecision = (value: unknown): value is Decision =>
+  ["approve", "hold", "decline", "resume"].includes(value as string);
+
+/**
+ * The one decision path. The Matrix RPC and the Slack button handler each
+ * authenticate their own reviewer, then both come here, so transition, TTL,
+ * execution and receipt rules exist once. Throws when the card is stale or the
+ * approver cannot be confirmed; resolves `applied: false` for a decision the
+ * record's current state does not allow.
+ */
+export async function applyAdminDecision(
+  api: OpenClawPluginApi,
+  input: {
+    record: AdminActionRecord;
+    revision: number;
+    decision: Decision;
+    /** Who decided: a Matrix user id, or `slack:<id>`. */
+    decidedBy: string;
+    /** The administrator's Fi email as the channel's Fi authorization reported it. */
+    email: string | undefined;
+    config: ResolvedPluginConfig;
+    /** Fi delegation selector naming the reviewer on their own channel. */
+    requester: Record<string, string>;
+    /** Re-runs the channel's Fi authorization; must name the same administrator. */
+    reauthorize: () => Promise<{ email?: string }>;
+    assertCurrent: () => void;
+    signal?: AbortSignal;
+  },
+): Promise<{ record: AdminActionRecord; applied: boolean }> {
+  const { record, revision, decision, decidedBy, email, config, requester, assertCurrent, signal } =
+    input;
+  const reauthorize = input.reauthorize;
+  if (
+    decision === "approve" &&
+    record.execution?.wiringReceipt &&
+    [record.revision, (record.revision ?? 1) - 1].includes(revision)
+  ) {
+    const recovered = await deliverWiringReceipt(api, record, assertCurrent);
+    return { record: recovered, applied: false };
+  }
+  if (revision !== (record.revision ?? 1) || record.createdAt + RECORD_TTL_MS <= Date.now()) {
+    throw new Error("This approval card changed or expired. Refresh the conversation.");
+  }
+  const allowed =
+    record.status === "pending"
+      ? ["approve", "hold", "decline"]
+      : record.status === "held"
+        ? ["resume", "decline"]
+        : [];
+  if (!allowed.includes(decision)) {
+    return { record, applied: false };
+  }
+  const filing = decision === "approve" && email ? approvedRoomFiling(record, email) : undefined;
+  const wiring =
+    decision === "approve" && email && record.task === "company_wiring_share"
+      ? record.preparedWiring
+      : undefined;
+  const delegation =
+    filing || wiring
+      ? await lookupDelegation(config, requester, { agentId: FI_ADMIN_DELEGATION_AGENT_ID, signal })
+      : undefined;
+  if (filing || wiring) {
+    if (
+      !delegation ||
+      !["admin", "owner"].includes(delegation.user.role) ||
+      delegation.user.email !== email
+    ) {
+      throw new Error("The approver's current administrator delegation is unavailable.");
+    }
+    // Refresh tenant membership and the exact session/device binding after
+    // awaiting delegation, before admitting a durable decision or effect.
+    const refreshed = await reauthorize();
+    if (refreshed.email !== email || refreshed.email !== delegation.user.email) {
+      throw new Error(
+        "The current approver identity changed. Refresh the conversation before deciding.",
+      );
+    }
+  }
+  let next: AdminActionRecord = {
+    ...record,
+    revision: (record.revision ?? 1) + 1,
+    status:
+      decision === "hold"
+        ? "held"
+        : decision === "resume"
+          ? "pending"
+          : decision === "decline"
+            ? "denied"
+            : "approved",
+    ...(decision === "approve" || decision === "decline" ? { decidedBy } : {}),
+    ...(decision === "approve"
+      ? {
+          execution: {
+            state: filing || wiring ? ("unknown" as const) : ("not_executed" as const),
+            operationId: `fi-admin-action-${record.id}`,
+            message:
+              filing || wiring
+                ? "Approval recorded. The requested operation has not yet been authoritatively verified."
+                : "Approval recorded. Not executed: this request requires a supported exact-target operation in Fi.",
+          },
+        }
+      : {}),
+  };
+  if (!(await transitionAdminAction(api, record, next, assertCurrent))) {
+    throw new Error("Another decision changed this request. Refresh the conversation.");
+  }
+  if ((filing || wiring) && delegation) {
+    const execution = wiring
+      ? await executeApprovedWiringRequest(
+          config,
+          delegation,
+          wiring,
+          `fi-admin-action-${record.id}`,
+          assertCurrent,
+        )
+      : await executeApprovedRoomFiling(
+          config,
+          delegation,
+          filing!,
+          `fi-admin-action-${record.id}`,
+          assertCurrent,
+          {
+            expectedRoomVersion: record.preparedFiling!.expectedRoomVersion,
+            sourceSha256: record.preparedFiling!.sourceSha256,
+            sourceUpdatedAt: record.preparedFiling!.sourceUpdatedAt,
+          },
+        );
+    const completed = { ...next, execution };
+    // If receipt persistence becomes uncertain, the committed owner stays
+    // unknown. Neither a repeat decision nor restart repeats the effect.
+    try {
+      if (await transitionAdminAction(api, next, completed, assertCurrent)) {
+        next = completed;
+      }
+    } catch {
+      api.logger.warn(
+        "fi-user: operation receipt could not be recorded; outcome remains unconfirmed",
+      );
+    }
+  }
+  // The durable decision wins even if publication fails. Retrying an old
+  // card cannot repeat a business effect or reset the original expiry.
+  try {
+    if (next.execution?.wiringReceipt) {
+      next = await deliverWiringReceipt(api, next, assertCurrent);
+    } else {
+      next = await publishAdminActionCard(api, next, assertCurrent, { announce: true });
+    }
+  } catch {
+    api.logger.warn("fi-user: approval committed; card publication unavailable");
+  }
+  return { record: next, applied: true };
 }
 
 /** Only the exact authenticated Fi server device may carry its session reviewer. */
@@ -168,141 +325,22 @@ export function registerAdminActionRpc(api: OpenClawPluginApi) {
             return;
           }
           const decision = options.params.decision as Decision;
-          if (!["approve", "hold", "decline", "resume"].includes(decision)) {
+          if (!isDecision(decision)) {
             throw new Error("Invalid decision.");
           }
-          if (
-            decision === "approve" &&
-            record.execution?.wiringReceipt &&
-            [record.revision, (record.revision ?? 1) - 1].includes(target.revision)
-          ) {
-            const recovered = await deliverWiringReceipt(api, record, assertCurrent);
-            options.respond(true, { ...adminActionView(recovered), applied: false });
-            return;
-          }
-          if (
-            target.revision !== (record.revision ?? 1) ||
-            record.createdAt + RECORD_TTL_MS <= Date.now()
-          ) {
-            throw new Error("This approval card changed or expired. Refresh the conversation.");
-          }
-          const allowed =
-            record.status === "pending"
-              ? ["approve", "hold", "decline"]
-              : record.status === "held"
-                ? ["resume", "decline"]
-                : [];
-          if (!allowed.includes(decision)) {
-            options.respond(true, { ...adminActionView(record), applied: false });
-            return;
-          }
-          const filing =
-            decision === "approve" && email ? approvedRoomFiling(record, email) : undefined;
-          const wiring =
-            decision === "approve" && email && record.task === "company_wiring_share"
-              ? record.preparedWiring
-              : undefined;
-          const delegation =
-            filing || wiring
-              ? await lookupDelegation(
-                  config,
-                  { requesterMatrixUserId: target.requesterMatrixUserId },
-                  { agentId: FI_ADMIN_DELEGATION_AGENT_ID, signal: options.signal },
-                )
-              : undefined;
-          if (filing || wiring) {
-            if (
-              !delegation ||
-              !["admin", "owner"].includes(delegation.user.role) ||
-              delegation.user.email !== email
-            ) {
-              throw new Error("The approver's current administrator delegation is unavailable.");
-            }
-            // Refresh tenant membership and the exact session/device binding after
-            // awaiting delegation, before admitting a durable decision or effect.
-            const refreshed = await authorize(api, options, record, target);
-            if (refreshed.email !== email || refreshed.email !== delegation.user.email) {
-              throw new Error(
-                "The current approver identity changed. Refresh the conversation before deciding.",
-              );
-            }
-          }
-          let next: AdminActionRecord = {
-            ...record,
-            revision: (record.revision ?? 1) + 1,
-            status:
-              decision === "hold"
-                ? "held"
-                : decision === "resume"
-                  ? "pending"
-                  : decision === "decline"
-                    ? "denied"
-                    : "approved",
-            ...(decision === "approve" || decision === "decline"
-              ? { decidedBy: target.requesterMatrixUserId }
-              : {}),
-            ...(decision === "approve"
-              ? {
-                  execution: {
-                    state: filing || wiring ? ("unknown" as const) : ("not_executed" as const),
-                    operationId: `fi-admin-action-${record.id}`,
-                    message:
-                      filing || wiring
-                        ? "Approval recorded. The requested operation has not yet been authoritatively verified."
-                        : "Approval recorded. Not executed: this request requires a supported exact-target operation in Fi.",
-                  },
-                }
-              : {}),
-          };
-          if (!(await transitionAdminAction(api, record, next, assertCurrent))) {
-            throw new Error("Another decision changed this request. Refresh the conversation.");
-          }
-          if ((filing || wiring) && delegation) {
-            const execution = wiring
-              ? await executeApprovedWiringRequest(
-                  config,
-                  delegation,
-                  wiring,
-                  `fi-admin-action-${record.id}`,
-                  assertCurrent,
-                )
-              : await executeApprovedRoomFiling(
-                  config,
-                  delegation,
-                  filing!,
-                  `fi-admin-action-${record.id}`,
-                  assertCurrent,
-                  {
-                    expectedRoomVersion: record.preparedFiling!.expectedRoomVersion,
-                    sourceSha256: record.preparedFiling!.sourceSha256,
-                    sourceUpdatedAt: record.preparedFiling!.sourceUpdatedAt,
-                  },
-                );
-            const completed = { ...next, execution };
-            // If receipt persistence becomes uncertain, the committed owner stays
-            // unknown. Neither a repeat decision nor restart repeats the effect.
-            try {
-              if (await transitionAdminAction(api, next, completed, assertCurrent)) {
-                next = completed;
-              }
-            } catch {
-              api.logger.warn(
-                "fi-user: operation receipt could not be recorded; outcome remains unconfirmed",
-              );
-            }
-          }
-          // The durable decision wins even if publication fails. Retrying an old
-          // card cannot repeat a business effect or reset the original expiry.
-          try {
-            if (next.execution?.wiringReceipt) {
-              next = await deliverWiringReceipt(api, next, assertCurrent);
-            } else {
-              await publishAdminActionCard(api, next, assertCurrent);
-            }
-          } catch {
-            api.logger.warn("fi-user: approval committed; card publication unavailable");
-          }
-          options.respond(true, { ...adminActionView(next), applied: true });
+          const outcome = await applyAdminDecision(api, {
+            record,
+            revision: target.revision,
+            decision,
+            decidedBy: target.requesterMatrixUserId,
+            email,
+            config,
+            requester: { requesterMatrixUserId: target.requesterMatrixUserId },
+            reauthorize: async () => await authorize(api, options, record, target),
+            assertCurrent,
+            signal: options.signal,
+          });
+          options.respond(true, { ...adminActionView(outcome.record), applied: outcome.applied });
         } catch (error) {
           const message =
             error instanceof Error ? error.message : "Approval unavailable; nothing was executed.";

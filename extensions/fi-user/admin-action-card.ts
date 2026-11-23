@@ -4,6 +4,16 @@ import type {
   OpenClawPluginToolContext,
 } from "openclaw/plugin-sdk/core";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isSlackOrigin, type SlackReviewerPublication } from "./admin-action-origin.js";
+import {
+  fetchSlackReviewers,
+  isSlackUserId,
+  postSlackText,
+  sendSlackReviewerCard,
+  slackReviewerMessage,
+  slackStateLabel,
+  updateSlackMessage,
+} from "./admin-action-slack.js";
 import { wiringSummary } from "./admin-action-wiring.js";
 import {
   ADMIN_TASKS,
@@ -11,15 +21,24 @@ import {
   transitionAdminAction,
   type AdminActionRecord,
 } from "./admin-action.js";
-import type { ResolvedPluginConfig } from "./fi-delegation.js";
+import {
+  configFromRuntime,
+  type RequesterIdentity,
+  type ResolvedPluginConfig,
+} from "./fi-delegation.js";
+import { slackConversation } from "./slack-files.js";
 
 /** Only host-selected routing and explicit account identity bind a business request. */
 export function prepareAdminActionOrigin(
   api: OpenClawPluginApi,
   context: OpenClawPluginToolContext,
   config: ResolvedPluginConfig,
+  identity?: RequesterIdentity,
 ): NonNullable<AdminActionRecord["origin"]> {
   const route = context.deliveryContext;
+  if (route?.channel === "slack" || identity?.channel === "slack") {
+    return prepareSlackOrigin(context, config, identity);
+  }
   const accountId = context.agentAccountId ?? route?.accountId;
   const cfg = context.getRuntimeConfig?.() ?? context.runtimeConfig ?? api.runtime.config.current();
   const matrix = asOptionalRecord(cfg.channels?.matrix);
@@ -43,7 +62,47 @@ export function prepareAdminActionOrigin(
   ) {
     throw new Error("Cannot bind this approval to a verified Fi conversation and account.");
   }
-  return { orgId: config.tenantOrgId, roomId, threadRootEventId, agentMxid };
+  return { channel: "matrix", orgId: config.tenantOrgId, roomId, threadRootEventId, agentMxid };
+}
+
+/**
+ * A Slack origin is bound only from host-selected routing: the delivery route,
+ * the agent's account, the host's session conversation and the sender Slack
+ * verified for this turn. No model-supplied parameter reaches it.
+ */
+function prepareSlackOrigin(
+  context: OpenClawPluginToolContext,
+  config: ResolvedPluginConfig,
+  identity: RequesterIdentity | undefined,
+): NonNullable<AdminActionRecord["origin"]> {
+  const route = context.deliveryContext;
+  const accountId = context.agentAccountId ?? route?.accountId;
+  const conversation = slackConversation(context);
+  const requester = identity?.channel === "slack" ? identity.requesterSenderId : undefined;
+  const routeThread = route?.threadId === undefined ? undefined : String(route.threadId);
+  if (
+    !config.tenantOrgId ||
+    config.tenantOrgConflict ||
+    route?.channel !== "slack" ||
+    !accountId ||
+    (route.accountId && route.accountId !== accountId) ||
+    !conversation ||
+    !isSlackUserId(requester) ||
+    (routeThread && conversation.threadTs && routeThread !== conversation.threadTs)
+  ) {
+    throw new Error("Cannot bind this approval to a verified Fi conversation and account.");
+  }
+  const threadTs =
+    conversation.threadTs ??
+    (routeThread && /^\d+\.\d+$/.test(routeThread) ? routeThread : undefined);
+  return {
+    channel: "slack",
+    orgId: config.tenantOrgId,
+    accountId,
+    channelId: conversation.channelId,
+    ...(threadTs ? { threadTs } : {}),
+    requesterSlackUserId: requester,
+  };
 }
 
 const singleLine = (value: string, max: number) =>
@@ -122,11 +181,117 @@ export function adminActionCard(record: AdminActionRecord) {
   };
 }
 
+/**
+ * Slack: every administrator's private copy shows the current state and keeps
+ * its buttons only while a decision is open. A copy that has not been sent yet
+ * is sent (an open request only), so a retry reaches whoever missed it. With
+ * `announce`, the requester also gets one plain-text outcome in their own
+ * conversation, including a released wire link, which never goes to the DMs.
+ */
+/** The card a Slack reviewer sees: the neutral card plus who decided, from the stored record. */
+export function slackCardView(record: AdminActionRecord) {
+  return {
+    ...adminActionCard(record),
+    ...(record.decidedBy ? { decidedBy: record.decidedBy } : {}),
+  };
+}
+
+async function publishSlackAdminAction(
+  api: OpenClawPluginApi,
+  record: AdminActionRecord,
+  assertCurrent: () => void,
+  announce: boolean,
+): Promise<AdminActionRecord> {
+  const origin = record.origin;
+  if (!isSlackOrigin(origin)) {
+    throw new Error("Missing approval origin.");
+  }
+  const card = slackCardView(record);
+  const message = slackReviewerMessage(card, origin.requesterSlackUserId);
+  const open = ["pending", "held"].includes(card.status);
+  let current = record;
+  const known = new Map(
+    (record.slackPublications ?? []).map((entry) => [entry.slackUserId, entry]),
+  );
+  let failures = 0;
+  if (open && !record.execution) {
+    const config = configFromRuntime(api);
+    for (const reviewer of await fetchSlackReviewers(config)) {
+      if (known.has(reviewer)) {
+        continue;
+      }
+      try {
+        const sent = await sendSlackReviewerCard(api, {
+          accountId: origin.accountId,
+          reviewerSlackUserId: reviewer,
+          ...message,
+          assertCurrent,
+        });
+        const entry: SlackReviewerPublication = { slackUserId: reviewer, ...sent };
+        const next = {
+          ...current,
+          slackPublications: [...(current.slackPublications ?? []), entry],
+        };
+        if (!(await transitionAdminAction(api, current, next, assertCurrent))) {
+          throw new Error("Approval publication could not be recorded; nothing was executed.");
+        }
+        current = next;
+        known.set(reviewer, entry);
+      } catch {
+        failures += 1;
+      }
+    }
+  }
+  for (const entry of current.slackPublications ?? []) {
+    if (record.slackPublications?.some((old) => old.slackUserId === entry.slackUserId)) {
+      try {
+        assertCurrent();
+        await updateSlackMessage(api, { accountId: origin.accountId, ...entry, ...message });
+      } catch {
+        failures += 1;
+      }
+    }
+  }
+  if (failures) {
+    api.logger.warn(`fi-user: ${failures} Slack approval card delivery or update(s) failed`);
+  }
+  if (!current.slackPublications?.length) {
+    throw new Error("Approval publication has no native receipt; nothing can be approved.");
+  }
+  if (announce) {
+    const wiring = current.execution?.wiringReceipt;
+    const lines = [
+      `<@${origin.requesterSlackUserId}> ${slackStateLabel(card).toLowerCase()}: ${card.title}`,
+      card.summary,
+      ...(wiring
+        ? [
+            `${wiring.companyName}`,
+            `Recipient: ${wiring.recipientEmail}`,
+            wiring.url,
+            `Expires: ${wiring.expiresAt}`,
+          ]
+        : []),
+    ];
+    assertCurrent();
+    await postSlackText(api, {
+      accountId: origin.accountId,
+      channelId: origin.channelId,
+      ...(origin.threadTs ? { threadTs: origin.threadTs } : {}),
+      text: lines.join("\n"),
+    });
+  }
+  return current;
+}
+
 export async function publishAdminActionCard(
   api: OpenClawPluginApi,
   record: AdminActionRecord,
   assertCurrent: () => void = () => {},
-): Promise<void> {
+  options: { announce?: boolean } = {},
+): Promise<AdminActionRecord> {
+  if (isSlackOrigin(record.origin)) {
+    return await publishSlackAdminAction(api, record, assertCurrent, options.announce === true);
+  }
   if (!record.origin || !record.delivery?.accountId) {
     throw new Error("Missing approval origin.");
   }
@@ -173,6 +338,7 @@ export async function publishAdminActionCard(
       throw new Error("Approval publication could not be recorded; nothing was executed.");
     }
   }
+  return record;
 }
 
 /** Publication can be retried from durable custody without creating another bank share. */
@@ -189,9 +355,9 @@ export async function deliverWiringReceipt(
       "This recipient link expired. A new release needs a new administrator approval.",
     );
   }
-  await publishAdminActionCard(api, record, assertCurrent);
-  const delivered = { ...record, execution: { ...record.execution, wiringDelivered: true } };
-  if (!(await transitionAdminAction(api, record, delivered, assertCurrent))) {
+  const published = await publishAdminActionCard(api, record, assertCurrent, { announce: true });
+  const delivered = { ...published, execution: { ...record.execution, wiringDelivered: true } };
+  if (!(await transitionAdminAction(api, published, delivered, assertCurrent))) {
     throw new Error(
       "The wire-link delivery receipt could not be recorded. Retry delivery with the same requestId; do not create another share.",
     );

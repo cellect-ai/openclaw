@@ -1,0 +1,112 @@
+import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
+import { slackCardView } from "./admin-action-card.js";
+import { isSlackOrigin } from "./admin-action-origin.js";
+import { applyAdminDecision } from "./admin-action-rpc.js";
+import {
+  authorizeSlackReviewer,
+  parseSlackActionPayload,
+  SLACK_ADMIN_ACTION_NAMESPACE,
+  slackReviewerMessage,
+} from "./admin-action-slack.js";
+import { loadAdminAction } from "./admin-action.js";
+import { configFromRuntime } from "./fi-delegation.js";
+
+/** The slice of the Slack plugin's interactive context this handler relies on. */
+type SlackClick = {
+  accountId?: string;
+  senderId?: string;
+  conversationId?: string;
+  interaction?: { kind?: string; payload?: string; messageTs?: string };
+  respond: {
+    reply: (params: { text: string; responseType?: "ephemeral" | "in_channel" }) => Promise<void>;
+    editMessage: (params: { text?: string; blocks?: unknown[] }) => Promise<void>;
+  };
+};
+
+/**
+ * A button click on an administrator's private card. Slack names the clicker;
+ * Fi, not this handler, decides whether that person may decide. The same
+ * `applyAdminDecision` the Matrix RPC uses then applies the transition.
+ */
+export async function handleSlackAdminActionClick(
+  api: OpenClawPluginApi,
+  ctx: SlackClick,
+): Promise<{ handled: true }> {
+  const say = async (text: string) => {
+    try {
+      await ctx.respond.reply({ text, responseType: "ephemeral" });
+    } catch {
+      api.logger.warn("fi-user: Slack approval reply could not be delivered");
+    }
+  };
+  const action =
+    ctx.interaction?.kind === "button"
+      ? parseSlackActionPayload(ctx.interaction.payload)
+      : undefined;
+  const sender = ctx.senderId?.trim().toUpperCase() ?? "";
+  if (!action || !sender) {
+    await say("This approval action is invalid or expired.");
+    return { handled: true };
+  }
+  try {
+    const record = await loadAdminAction(api, action.requestId);
+    const origin = record?.origin;
+    // Only a card this request sent to this person, in their own DM, can decide it.
+    const published = record?.slackPublications?.some(
+      (entry) =>
+        entry.slackUserId === sender &&
+        entry.channelId === ctx.conversationId &&
+        entry.ts === ctx.interaction?.messageTs,
+    );
+    if (!record || !isSlackOrigin(origin) || !published || origin.accountId !== ctx.accountId) {
+      await say("This approval request is unavailable here. Nothing was executed.");
+      return { handled: true };
+    }
+    const config = configFromRuntime(api);
+    if (!config.tenantOrgId || config.tenantOrgConflict || config.tenantOrgId !== origin.orgId) {
+      throw new Error("Approval environment or tenant mismatch.");
+    }
+    const authorization = {
+      requestId: action.requestId,
+      revision: action.revision,
+      reviewerSlackUserId: sender,
+      requesterSlackUserId: origin.requesterSlackUserId,
+    };
+    const { email } = await authorizeSlackReviewer(config, authorization);
+    const outcome = await applyAdminDecision(api, {
+      record,
+      revision: action.revision,
+      decision: action.decision,
+      decidedBy: `slack:${sender}`,
+      email,
+      config,
+      requester: { requesterSenderId: sender },
+      reauthorize: async () => await authorizeSlackReviewer(config, authorization),
+      assertCurrent: () => {},
+    });
+    if (!outcome.applied) {
+      await say("This request was already decided or is no longer open. Nothing was changed.");
+    }
+    // Keep the clicker's own copy truthful even when a message edit by token is unavailable.
+    try {
+      const latest = (await loadAdminAction(api, action.requestId)) ?? outcome.record;
+      const message = slackReviewerMessage(slackCardView(latest), origin.requesterSlackUserId);
+      await ctx.respond.editMessage(message);
+    } catch {
+      api.logger.warn("fi-user: Slack approval card could not be refreshed");
+    }
+  } catch (error) {
+    await say(
+      error instanceof Error ? error.message : "Approval unavailable; nothing was executed.",
+    );
+  }
+  return { handled: true };
+}
+
+export function registerAdminActionSlackHandler(api: OpenClawPluginApi) {
+  api.registerInteractiveHandler({
+    channel: "slack",
+    namespace: SLACK_ADMIN_ACTION_NAMESPACE,
+    handler: async (ctx) => await handleSlackAdminActionClick(api, ctx as SlackClick),
+  });
+}

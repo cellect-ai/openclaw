@@ -478,6 +478,14 @@ describe("restricted filing destination", () => {
       agentId: "cellect-fi-user",
       messageChannel: "slack",
       requesterSenderId: "ULORENZO01",
+      agentAccountId: "fi-user",
+      nativeChannelId: "C0CHANNEL1",
+      deliveryContext: {
+        channel: "slack",
+        to: "C0CHANNEL1",
+        accountId: "fi-user",
+        threadId: "1710000000.000100",
+      },
       sessionKey: "agent:cellect-fi-user:slack:channel:C0CHANNEL1:thread:1710000000.000100",
       getRuntimeConfig: () => runtimeConfig,
       delivery: { send },
@@ -485,22 +493,19 @@ describe("restricted filing destination", () => {
     return { actions, tool: actions.createRequestAdminActionTool(api, context), send };
   }
 
-  it("records the project library destination without redirecting it to a data room", async () => {
+  it("asks a Slack requester for exact filing targets before any card is sent", async () => {
     const { tool, send } = await requestTool();
-    const result = await tool.execute("r1", {
-      task: "restricted_filing",
-      project: "24-bright",
-      category: "construction",
-      section: "Permits",
-      slackFileId: "F0FILE0001",
-      description: "24 Bright St_MEP Permit Set_04.14.26.pdf into construction documents",
-    });
-    expect(result.details).toMatchObject({ status: "pending_approval", cardPosted: true });
-    const card = String(send.mock.calls[0]![0].text);
-    expect(card).toContain("Destination: the project's document library (not a data room)");
-    expect(card).toContain("category construction, section Permits");
-    expect(card).toContain("Slack file: F0FILE0001");
-    expect(card).not.toContain("Data room:");
+    await expect(
+      tool.execute("r1", {
+        task: "restricted_filing",
+        project: "24-bright",
+        category: "construction",
+        section: "Permits",
+        slackFileId: "F0FILE0001",
+        description: "24 Bright St_MEP Permit Set_04.14.26.pdf into construction documents",
+      }),
+    ).rejects.toThrow(/Resolve the exact document/);
+    expect(send).not.toHaveBeenCalled();
   });
 
   it("keeps data-room filings and refuses a destination that contradicts its fields", async () => {
@@ -514,7 +519,7 @@ describe("restricted filing destination", () => {
         roomId: "room-1",
         description: "Draw 2 waiver",
       }),
-    ).resolves.toMatchObject({ details: { status: "pending_approval" } });
+    ).rejects.toThrow(/Resolve the exact document/);
     await expect(
       tool.execute("r3", {
         task: "restricted_filing",

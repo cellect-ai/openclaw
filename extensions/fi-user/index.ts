@@ -13,6 +13,7 @@ import { isGuestHookSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { jsonResult, type AgentToolResult } from "openclaw/plugin-sdk/tool-results";
 import { Type } from "typebox";
 import { registerAdminActionRpc } from "./admin-action-rpc.js";
+import { registerAdminActionSlackHandler } from "./admin-action-slack-handler.js";
 import {
   adminActionSessions,
   adminHandoffBlock,
@@ -334,6 +335,7 @@ export default definePluginEntry({
   description: "Requester-bound Gmail, Google Drive, and Fi operations",
   register(api) {
     registerAdminActionRpc(api);
+    registerAdminActionSlackHandler(api);
     registerGuestTurnReporting(api);
     registerGeneratedArtifactCompletion(api);
     api.on("reply_payload_sending", (event, context) => {

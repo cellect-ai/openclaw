@@ -115,12 +115,14 @@ export async function prepareRoomFiling(
   assertCurrent: () => void,
 ): Promise<PreparedRoomFiling> {
   const identity = record.requester.identity;
-  if (identity.channel !== "matrix") {
+  if (identity.channel !== "matrix" && identity.channel !== "slack") {
     throw new Error("Fi conversation preparation is required.");
   }
   const delegation = await lookupDelegation(
     config,
-    { requesterMatrixUserId: identity.requesterMatrixUserId },
+    identity.channel === "matrix"
+      ? { requesterMatrixUserId: identity.requesterMatrixUserId }
+      : { requesterSenderId: identity.requesterSenderId },
     { agentId: FI_ADMIN_DELEGATION_AGENT_ID },
   );
   if (

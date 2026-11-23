@@ -13,11 +13,19 @@ import {
 } from "./admin-action-card.js";
 import { prepareRoomFiling, type PreparedRoomFiling } from "./admin-action-filing.js";
 import {
+  existingRequestNote,
+  isSlackOrigin,
+  sameAdminOrigin,
+  type AdminActionOrigin,
+  type SlackReviewerPublication,
+} from "./admin-action-origin.js";
+import {
   assertRoomAdminNotice,
   roomAdminNotice,
   type RoomAdminChange,
 } from "./admin-action-room.js";
 import { ADMIN_ACTION_TEXT_LIMIT, createAdminActionRequestSchema } from "./admin-action-schema.js";
+import { requireSlackReviewers, SLACK_PENDING_NOTE } from "./admin-action-slack.js";
 import {
   prepareWiringRequest,
   type PreparedWiringRequest,
@@ -141,8 +149,9 @@ export type AdminActionRecord = {
   status: "pending" | "held" | "approved" | "denied" | "done" | "failed";
   decidedBy?: string;
   revision?: number;
-  origin?: { orgId: string; roomId: string; threadRootEventId: string; agentMxid: string };
+  origin?: AdminActionOrigin;
   publicationEventId?: string;
+  slackPublications?: SlackReviewerPublication[];
   preparedFiling?: PreparedRoomFiling;
   preparedWiring?: PreparedWiringRequest;
   execution?: {
@@ -600,8 +609,8 @@ export function createRequestAdminActionTool(
         createdAt: Date.now(),
         status: "pending",
         revision: 1,
-        ...(identity.channel === "matrix"
-          ? { origin: prepareAdminActionOrigin(api, context, config) }
+        ...(identity.channel === "matrix" || identity.channel === "slack"
+          ? { origin: prepareAdminActionOrigin(api, context, config, identity) }
           : {}),
       };
       if (requestId) {
@@ -612,7 +621,7 @@ export function createRequestAdminActionTool(
           !existing.preparedWiring ||
           existing.task !== "company_wiring_share" ||
           existing.requester.email !== delegation.user.email ||
-          JSON.stringify(existing.origin) !== JSON.stringify(record.origin) ||
+          !sameAdminOrigin(existing.origin, record.origin) ||
           existing.preparedWiring?.companyId !== fields.companyId?.trim() ||
           existing.preparedWiring.recipientEmail !== fields.recipientEmail?.trim().toLowerCase()
         ) {
@@ -629,8 +638,7 @@ export function createRequestAdminActionTool(
             requestId,
             status: "pending_approval",
             cardPosted: true,
-            tellRequester:
-              "The existing approval card is posted in this conversation. No link or payment was created.",
+            tellRequester: existingRequestNote(existing.origin),
           });
         }
         const recovered = await deliverWiringReceipt(
@@ -678,6 +686,9 @@ export function createRequestAdminActionTool(
         );
       }
       context.assertInvocationCurrent?.();
+      if (isSlackOrigin(record.origin)) {
+        await requireSlackReviewers(config);
+      }
       const owner = adminActionStore(api);
       const durable = context.assertInvocationCurrent
         ? owner.withCurrent?.({ assertCurrent: context.assertInvocationCurrent })
@@ -708,6 +719,14 @@ export function createRequestAdminActionTool(
         }
       } else if (context.delivery) {
         await context.delivery.send({ text });
+      }
+      if (isSlackOrigin(record.origin)) {
+        return jsonResult({
+          requestId: record.id,
+          status: "pending_approval",
+          cardPosted: true,
+          tellRequester: SLACK_PENDING_NOTE,
+        });
       }
       return jsonResult({
         requestId: record.id,

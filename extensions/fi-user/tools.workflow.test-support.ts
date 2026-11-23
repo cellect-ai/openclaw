@@ -204,6 +204,34 @@ export function registerFiUserWorkflowTests(harness: WorkflowHarness) {
     });
   });
 
+  /** Requests stored before Slack cards existed: no origin, decided by a reply in the thread. */
+  function seedLegacySlackRequest(
+    instance: ReturnType<typeof plugin>,
+    id: string,
+    task: string,
+    sessionKey: string | undefined,
+  ) {
+    instance.stores.namespaces.get("admin-actions")!.set(id, {
+      id,
+      task,
+      fields: {},
+      requester: {
+        email: "member@example.com",
+        identity: { channel: "slack", requesterSenderId: "U12345678" },
+      },
+      sessionKey,
+      delivery: {
+        channel: "slack",
+        to: "C0CHANNEL1",
+        accountId: "fi-user",
+        threadId: "1710000000.000100",
+      },
+      createdAt: Date.now(),
+      status: "pending",
+      revision: 1,
+    });
+  }
+
   describe("request_admin_action", () => {
     it("never redirects an explicit unknown code or lets another Slack thread decide", async () => {
       const instance = plugin();
@@ -216,13 +244,8 @@ export function registerFiUserWorkflowTests(harness: WorkflowHarness) {
           threadId: "1710000000.000100",
         },
       });
-      const result = await instance.tool("request_admin_action", ctx).execute("request", {
-        task: "external_share_link",
-        project: "project",
-        documentId: "doc",
-        recipientEmail: "recipient@example.test",
-      });
-      const requestId = (result.details as { requestId: string }).requestId;
+      const requestId = "LEG234";
+      seedLegacySlackRequest(instance, requestId, "external_share_link", ctx.sessionKey);
       const hook = instance.hook("before_dispatch");
       await expect(
         hook(
@@ -286,21 +309,8 @@ export function registerFiUserWorkflowTests(harness: WorkflowHarness) {
           threadId: "1710000000.000100",
         },
       });
-      const result = await instance.tool("request_admin_action", ctx).execute("a1", {
-        task: "esign_change_recipient",
-        project: "559-first",
-        submissionId: 124,
-        currentSignerEmail: "old@example.com",
-        newSignerEmail: "asorc@example.com",
-        reason: "Signer asked for a different address",
-      });
-      const requestId = (result.details as { requestId: string }).requestId;
-      expect(requestId).toMatch(/^[A-Z0-9]{6}$/);
-      const card = send.mock.calls[0]![0].text as string;
-      expect(card).toContain("<@UALEX00001> <@ULORENZO01>");
-      expect(card).toContain(`approve ${requestId}`);
-      expect(card).toContain("<@U12345678>");
-
+      const requestId = "LEG456";
+      seedLegacySlackRequest(instance, requestId, "esign_change_recipient", ctx.sessionKey);
       mocks.subagentRun.mockResolvedValue({ runId: "run-1" });
       mocks.waitForRun.mockResolvedValue({ status: "ok" });
       mocks.getSessionMessages.mockResolvedValue({
@@ -408,13 +418,8 @@ export function registerFiUserWorkflowTests(harness: WorkflowHarness) {
           threadId: "1710000000.000100",
         },
       });
-      const result = await instance.tool("request_admin_action", ctx).execute("a4", {
-        task: "external_share_link",
-        project: "90-bright",
-        documentId: "doc-geo",
-        recipientEmail: "federico@example.com",
-      });
-      const requestId = (result.details as { requestId: string }).requestId;
+      const requestId = "LEG345";
+      seedLegacySlackRequest(instance, requestId, "external_share_link", ctx.sessionKey);
       await expect(
         instance.hook("before_dispatch")(
           {
