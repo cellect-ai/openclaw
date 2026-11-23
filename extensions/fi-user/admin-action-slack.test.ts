@@ -19,7 +19,15 @@ const ADMIN_A = "UADM00001";
 const ADMIN_B = "UADM00002";
 const THREAD = "1710000000.000100";
 const cfg = {
-  channels: { slack: { botToken: "xoxb-test" } },
+  bindings: [
+    { agentId: "cellect-fi-user", match: { channel: "slack", accountId: "fi-user" } },
+    { agentId: "cellect-fi-admin", match: { channel: "slack", accountId: "fi-admin" } },
+  ],
+  channels: {
+    slack: {
+      accounts: { "fi-user": { botToken: "xoxb-user" }, "fi-admin": { botToken: "xoxb-admin" } },
+    },
+  },
   plugins: {
     entries: {
       "fi-user": {
@@ -68,6 +76,7 @@ const record = (overrides: Partial<AdminActionRecord> = {}): AdminActionRecord =
     email: "member@example.test",
     identity: { channel: "slack", requesterSenderId: REQUESTER },
   },
+  slackReviewAccountId: "fi-admin",
   slackPublications: [
     { slackUserId: ADMIN_A, channelId: dm(ADMIN_A), ts: "100.1" },
     { slackUserId: ADMIN_B, channelId: dm(ADMIN_B), ts: "100.2" },
@@ -122,7 +131,7 @@ function harness(initial: AdminActionRecord | null = record(), fi: Partial<Fi> =
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
       if (url === "https://slack.com/api/chat.update") {
-        updates.push(body);
+        updates.push({ ...body, token: new Headers(init?.headers).get("authorization") });
         return state.failUpdates.includes(body.channel)
           ? Response.json({ ok: false, error: "cant_update_message" })
           : Response.json({ ok: true });
@@ -178,10 +187,11 @@ function click(
   who: string,
   payload: string,
   ts = who === ADMIN_A ? "100.1" : "100.2",
+  onAccount = "fi-admin",
 ) {
   const spies: Click = { reply: vi.fn(async () => {}), edit: vi.fn(async () => {}) };
   const result = handleSlackAdminActionClick(h.api, {
-    accountId: "fi-user",
+    accountId: onAccount,
     senderId: who,
     conversationId: dm(who),
     interaction: { kind: "button", payload, messageTs: ts },
@@ -287,6 +297,9 @@ describe("Slack publication", () => {
       payload: { channelData: { slack: { blocks: Array<Record<string, unknown>> } } };
     };
     expect(first.to).toBe(`user:${ADMIN_A}`);
+    for (const call of h.sendPayload.mock.calls) {
+      expect((call[0] as unknown as { accountId: string }).accountId).toBe("fi-admin");
+    }
     const actions = first.payload.channelData.slack.blocks.find(
       (block) => block.type === "actions",
     ) as {
@@ -304,6 +317,7 @@ describe("Slack publication", () => {
       { slackUserId: ADMIN_B, channelId: dm(ADMIN_B), ts: "200.2" },
     ]);
     expect(saved.origin).toEqual(origin);
+    expect(saved.slackReviewAccountId).toBe("fi-admin");
   });
 
   it("retries without repeating a card a reviewer already has", async () => {
@@ -563,6 +577,11 @@ describe("Slack decision handler", () => {
     const [privately] = textsTo(h, `user:${REQUESTER}`);
     expect(privately!.text).toContain("https://fi.example.test/fi/s/code");
     expect(privately!.text).toContain("other@example.test");
+    // Requester-facing messages stay on the requester's own bot; cards edit with the admin bot.
+    for (const call of h.sendText.mock.calls) {
+      expect((call[0] as unknown as { accountId: string }).accountId).toBe("fi-user");
+    }
+    expect(h.updates.every((update) => update.token === "Bearer xoxb-admin")).toBe(true);
     const [thread] = textsTo(h, "channel:C0CHANNEL1");
     expect(thread!.text).toContain("I sent the details to");
     for (const hidden of ["fi/s/code", "other@example.test", "Company A"]) {
@@ -775,6 +794,9 @@ describe("Slack notices for requests nobody can approve", () => {
       (call) => call[0] as unknown as { to: string; text: string },
     );
     expect(sent.map((input) => input.to)).toEqual([`user:${ADMIN_A}`, `user:${ADMIN_B}`]);
+    for (const input of sent) {
+      expect((input as unknown as { accountId: string }).accountId).toBe("fi-admin");
+    }
     expect(sent[0]!.text).toContain(`<@${REQUESTER}>`);
     expect(sent[0]!.text).toContain("Change an e-sign recipient");
     expect(sent[0]!.text).toContain("559-first");
@@ -812,11 +834,15 @@ describe("Slack notice limits and rendering", () => {
     expect(h.sendText).not.toHaveBeenCalled();
     const different = await tool.execute("n3", request("A different document entirely"));
     expect(different.details).toMatchObject({ administratorsNotified: 2 });
-    for (const n of [4, 5, 6]) {
-      await tool.execute(`n${n}`, request(`Another document ${n}`));
+    for (const n of [4, 5]) {
+      const more = await tool.execute(`n${n}`, request(`Another document ${n}`));
+      expect(more.details).toMatchObject({ administratorsNotified: 2 });
     }
+    // Five distinct notices have gone out; the sixth is suppressed.
+    const fifth = await tool.execute("n6", request("Fifth distinct document"));
+    expect(fifth.details).toMatchObject({ administratorsNotified: 2 });
     h.sendText.mockClear();
-    const sixth = await tool.execute("n7", request("One more document"));
+    const sixth = await tool.execute("n7", request("A sixth distinct document"));
     expect(sixth.details).toMatchObject({
       administratorsNotified: 0,
       tellRequester: expect.stringContaining("already notified"),
@@ -874,5 +900,64 @@ describe("Slack publication supersession", () => {
     );
     expect(String(edited?.text)).toContain("superseded");
     expect(JSON.stringify(edited?.blocks)).not.toContain('"actions"');
+  });
+});
+
+describe("Slack reviewer account", () => {
+  it("accepts a click that arrives on the admin account and refuses the same click on the user account", async () => {
+    const h = harness();
+    const wrong = click(h, ADMIN_A, "approve:ABC234:1", "100.1", "fi-user");
+    await wrong.result;
+    expect(wrong.reply).toHaveBeenCalledWith(
+      expect.objectContaining({ text: expect.stringContaining("unavailable") }),
+    );
+    expect((await stored(h)).status).toBe("pending");
+    expect(h.authorizeBodies).toHaveLength(0);
+    await click(h, ADMIN_A, "approve:ABC234:1").result;
+    expect(await stored(h)).toMatchObject({ status: "approved", decidedBy: `slack:${ADMIN_A}` });
+  });
+
+  it("treats a record stored without a reviewer account as the origin's", async () => {
+    const legacy = record();
+    delete legacy.slackReviewAccountId;
+    const h = harness(legacy);
+    await click(h, ADMIN_A, "approve:ABC234:1", "100.1", "fi-user").result;
+    expect((await stored(h)).status).toBe("approved");
+  });
+
+  it("fails closed, sending nothing, without a usable admin Slack account", async () => {
+    const slack = cfg.channels.slack as {
+      accounts: Record<string, { botToken?: string; enabled?: boolean }>;
+    };
+    const admin = slack.accounts["fi-admin"]!;
+    const bindings = cfg.bindings.slice();
+    const wiring = {
+      task: "company_wiring_share",
+      companyId: "company-a",
+      recipientEmail: "other@example.test",
+    };
+    const broken: Array<[string, () => void]> = [
+      ["unbound", () => cfg.bindings.splice(1, 1)],
+      ["tokenless", () => delete admin.botToken],
+      ["disabled", () => (admin.enabled = false)],
+    ];
+    for (const [, breakIt] of broken) {
+      const h = harness(null);
+      breakIt();
+      try {
+        const tool = createRequestAdminActionTool(h.api, toolContext());
+        await expect(tool.execute("r", wiring)).rejects.toThrow(/administrators' Slack account/);
+        await expect(
+          tool.execute("n", { task: "document_outside_grants", project: "p", description: "d" }),
+        ).rejects.toThrow(/administrators' Slack account/);
+        expect(h.sendPayload).not.toHaveBeenCalled();
+        expect(h.sendText).not.toHaveBeenCalled();
+        expect([...h.durable.namespaces.get("admin-actions")!.values()]).toHaveLength(0);
+      } finally {
+        cfg.bindings.splice(0, cfg.bindings.length, ...bindings);
+        admin.botToken = "xoxb-admin";
+        delete admin.enabled;
+      }
+    }
   });
 });

@@ -1,5 +1,5 @@
 import type { OpenClawConfig, OpenClawPluginApi } from "openclaw/plugin-sdk/core";
-import { brokerToken, type ResolvedPluginConfig } from "./fi-delegation.js";
+import { brokerToken, configFromRuntime, type ResolvedPluginConfig } from "./fi-delegation.js";
 
 /**
  * Slack transport for administrator approval cards. Nothing here decides
@@ -159,18 +159,76 @@ export async function fetchSlackReviewers(
   return [...new Set(ids)].slice(0, MAX_REVIEWERS);
 }
 
+/**
+ * The Slack account administrators are reached through: the one the admin
+ * agent is bound to, so a click passes that account's DM allowlist. It comes
+ * only from host config; an absent, ambiguous, disabled or tokenless account
+ * fails closed, never falling back to the requester's bot.
+ */
+export function resolveReviewAccountId(api: OpenClawPluginApi): string {
+  const cfg = api.runtime.config.current() as unknown as {
+    bindings?: Array<{
+      type?: string;
+      agentId?: string;
+      match?: Record<string, unknown> & { channel?: string; accountId?: string };
+    }>;
+    channels?: {
+      slack?: {
+        enabled?: boolean;
+        botToken?: unknown;
+        accounts?: Record<string, { enabled?: boolean; botToken?: unknown }>;
+      };
+    };
+  };
+  const agent = configFromRuntime(api).adminAgentId.toLowerCase();
+  const accounts = new Set(
+    (cfg.bindings ?? [])
+      .filter(
+        (binding) =>
+          (binding.type ?? "route") === "route" &&
+          binding.agentId?.trim().toLowerCase() === agent &&
+          binding.match?.channel === "slack" &&
+          typeof binding.match.accountId === "string" &&
+          binding.match.accountId !== "*" &&
+          !binding.match.peer &&
+          !binding.match.guildId &&
+          !binding.match.teamId,
+      )
+      .map((binding) => binding.match!.accountId as string),
+  );
+  const slack = cfg.channels?.slack;
+  const [accountId] = accounts;
+  const account = accountId ? slack?.accounts?.[accountId] : undefined;
+  const token = account?.botToken;
+  if (
+    accounts.size !== 1 ||
+    !accountId ||
+    !account ||
+    slack?.enabled === false ||
+    account.enabled === false ||
+    typeof token !== "string" ||
+    !token.trim()
+  ) {
+    throw new Error(
+      "The administrators' Slack account is not available, so nothing was sent. Ask an administrator directly.",
+    );
+  }
+  return accountId;
+}
+
 /** Files nothing when no administrator can be told: the requester must ask them directly. */
 export async function requireSlackReviewers(
+  api: OpenClawPluginApi,
   config: SlackFiConfig,
-  warn?: (message: string) => void,
-): Promise<string[]> {
-  const reviewers = await fetchSlackReviewers(config, warn);
+): Promise<{ reviewers: string[]; accountId: string }> {
+  const accountId = resolveReviewAccountId(api);
+  const reviewers = await fetchSlackReviewers(config, api.logger.warn);
   if (reviewers.length === 0) {
     throw new Error(
       "No administrator can receive this request in Slack; ask them directly. Nothing was filed.",
     );
   }
-  return reviewers;
+  return { reviewers, accountId };
 }
 
 /** Fi must name the clicker as a current administrator of this tenant. */

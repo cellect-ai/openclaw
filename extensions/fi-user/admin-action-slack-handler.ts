@@ -72,7 +72,12 @@ export async function handleSlackAdminActionClick(
         entry.channelId === ctx.conversationId &&
         entry.ts === ctx.interaction?.messageTs,
     );
-    if (!record || !isSlackOrigin(origin) || !published || origin.accountId !== ctx.accountId) {
+    if (
+      !record ||
+      !isSlackOrigin(origin) ||
+      !published ||
+      (record.slackReviewAccountId ?? origin.accountId) !== ctx.accountId
+    ) {
       await say("This approval request is unavailable here. Nothing was executed.");
       return { handled: true };
     }

@@ -10,6 +10,7 @@ import {
   fetchSlackReviewers,
   postSlackText,
   requireSlackReviewers,
+  resolveReviewAccountId,
   sendSlackDm,
   sendSlackReviewerCard,
   slackReviewerMessage,
@@ -65,8 +66,11 @@ export async function publishSlackAdminAction(
   }
   const message = (r: AdminActionRecord) =>
     slackReviewerMessage(view(r), origin.requesterSlackUserId);
-  const add = (r: AdminActionRecord, entry: SlackReviewerPublication) => ({
+  // Reviewer copies live on the admin agent's account; the requester stays on origin.accountId.
+  const reviewAccountId = record.slackReviewAccountId ?? origin.accountId;
+  const add = (r: AdminActionRecord, entry: SlackReviewerPublication, account: string) => ({
     ...r,
+    slackReviewAccountId: account,
     slackPublications: [...(r.slackPublications ?? []), entry],
   });
   let current = record;
@@ -74,29 +78,30 @@ export async function publishSlackAdminAction(
   const justSent = new Set<string>();
   let failures = 0;
   if (isOpen(view, record)) {
+    const sendAccount = record.slackReviewAccountId ?? resolveReviewAccountId(api);
     for (const reviewer of await fetchSlackReviewers(configFromRuntime(api), api.logger.warn)) {
       if (known.has(reviewer)) {
         continue;
       }
       try {
         const sent = await sendSlackReviewerCard(api, {
-          accountId: origin.accountId,
+          accountId: sendAccount,
           reviewerSlackUserId: reviewer,
           ...message(current),
           assertCurrent,
         });
         const entry: SlackReviewerPublication = { slackUserId: reviewer, ...sent };
-        let next = add(current, entry);
+        let next = add(current, entry, sendAccount);
         if (!(await transitionAdminAction(api, current, next, assertCurrent))) {
           // Someone changed the request while cards were going out: look again.
           const latest = await loadAdminAction(api, record.id);
           if (latest && isOpen(view, latest)) {
-            next = add(latest, entry);
+            next = add(latest, entry, sendAccount);
             if (!(await transitionAdminAction(api, latest, next, assertCurrent))) {
               // Never leave a live card that nothing recorded.
               const superseded = "This card was superseded; see the newer card.";
               await updateSlackMessage(api, {
-                accountId: origin.accountId,
+                accountId: sendAccount,
                 ...sent,
                 text: superseded,
                 blocks: [{ type: "section", text: { type: "plain_text", text: superseded } }],
@@ -106,7 +111,7 @@ export async function publishSlackAdminAction(
           } else {
             // Decided meanwhile: stop sending and bring this copy to the decided state.
             await updateSlackMessage(api, {
-              accountId: origin.accountId,
+              accountId: sendAccount,
               ...sent,
               ...message(latest ?? current),
             }).catch(() => undefined);
@@ -128,7 +133,7 @@ export async function publishSlackAdminAction(
       try {
         assertCurrent();
         await updateSlackMessage(api, {
-          accountId: origin.accountId,
+          accountId: current.slackReviewAccountId ?? reviewAccountId,
           ...entry,
           ...message(current),
         });
@@ -238,7 +243,7 @@ export async function sendSlackNotice(
   notice: { label: string; description: string },
   assertCurrent: () => void,
 ) {
-  const reviewers = await requireSlackReviewers(config, api.logger.warn);
+  const { reviewers, accountId: reviewAccountId } = await requireSlackReviewers(api, config);
   const description = notice.description
     .replace(/[\p{Cc}\p{Cf}]+/gu, " ")
     .trim()
@@ -262,7 +267,7 @@ export async function sendSlackNotice(
   let notified = 0;
   for (const userId of reviewers) {
     try {
-      await sendSlackDm(api, { accountId: origin.accountId, userId, text, assertCurrent });
+      await sendSlackDm(api, { accountId: reviewAccountId, userId, text, assertCurrent });
       notified += 1;
     } catch {
       api.logger.warn("fi-user: an administrator notice could not be delivered");

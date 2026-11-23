@@ -156,6 +156,7 @@ export type AdminActionRecord = {
   origin?: AdminActionOrigin;
   publicationEventId?: string;
   slackPublications?: SlackReviewerPublication[];
+  slackReviewAccountId?: string;
   preparedFiling?: PreparedRoomFiling;
   preparedWiring?: PreparedWiringRequest;
   execution?: {
@@ -661,7 +662,7 @@ export function createRequestAdminActionTool(
       }
       context.assertInvocationCurrent?.();
       if (isSlackOrigin(record.origin)) {
-        await requireSlackReviewers(config, api.logger.warn);
+        await requireSlackReviewers(api, config);
       }
       const owner = adminActionStore(api);
       const durable = context.assertInvocationCurrent
