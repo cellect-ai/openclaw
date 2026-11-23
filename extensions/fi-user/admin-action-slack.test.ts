@@ -849,18 +849,36 @@ describe("Slack notice limits and rendering", () => {
     const sixth = await tool.execute("n7", request("A sixth distinct document"));
     expect(sixth.details).toMatchObject({
       administratorsNotified: 0,
-      tellRequester: expect.stringContaining("already notified"),
+      tellRequester: expect.stringContaining("Too many administrator notices"),
     });
     expect(h.sendText).not.toHaveBeenCalled();
+  });
+
+  it("does not count or remember a notice nobody received, so a retry sends again", async () => {
+    const h = harness(null);
+    const tool = createRequestAdminActionTool(h.api, toolContext());
+    const normal = h.sendText.getMockImplementation()!;
+    h.sendText.mockRejectedValue(new Error("slack down"));
+    await expect(tool.execute("n1", request("Need the lender package"))).rejects.toThrow(
+      /could not be notified/,
+    );
+    h.sendText.mockImplementation(normal);
+    const retry = await tool.execute("n2", request("Need the lender package"));
+    expect(retry.details).toMatchObject({ administratorsNotified: 2 });
   });
 
   it("renders the requester's description in a code block, so Slack links and formats nothing", async () => {
     const h = harness(null);
     const tool = createRequestAdminActionTool(h.api, toolContext());
-    await tool.execute("n", request("see https://evil.example/x and *bold* ``` <!here>"));
+    await tool.execute(
+      "n",
+      request(
+        "see https://evil.example/x and *bold* ``` <!here> ````` *bold* https://evil.example/y",
+      ),
+    );
     const [first] = h.sendText.mock.calls.map((call) => call[0] as unknown as { text: string });
-    expect(first!.text).toMatch(
-      /```\nProject: 559-first What: see https:\/\/evil\.example\/x and \*bold\* ` ` ` &lt;!here&gt;\n```/,
+    expect(first!.text).toContain(
+      "```\nProject: 559-first What: see https://evil.example/x and *bold* ''' &lt;!here&gt; ''''' *bold* https://evil.example/y\n```",
     );
     expect(first!.text.match(/```/g)).toHaveLength(2);
   });
@@ -902,7 +920,7 @@ describe("Slack publication supersession", () => {
     const edited = h.updates.find(
       (update) => update.channel === dm(ADMIN_B) && update.ts === "200.2",
     );
-    expect(String(edited?.text)).toContain("superseded");
+    expect(String(edited?.text)).toContain("out of date");
     expect(JSON.stringify(edited?.blocks)).not.toContain('"actions"');
   });
 });
@@ -977,6 +995,11 @@ describe("Slack reviewer account by workspace", () => {
     },
     { agentId: "cellect-fi-user", match: { channel: "slack", accountId: "*" } },
   ];
+  it("matches a lower-cased team id", () => {
+    expect(resolveReviewAccountId(apiFor(prodBindings), team.toLowerCase())).toBe("fi-admin");
+    expect(() => resolveReviewAccountId(apiFor(prodBindings), "tother0001")).toThrow();
+  });
+
   const apiFor = (bindings: unknown[]) => {
     const config = {
       bindings,

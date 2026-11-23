@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import {
   isSlackOrigin,
@@ -99,7 +99,7 @@ export async function publishSlackAdminAction(
             next = add(latest, entry, sendAccount);
             if (!(await transitionAdminAction(api, latest, next, assertCurrent))) {
               // Never leave a live card that nothing recorded.
-              const superseded = "This card was superseded; see the newer card.";
+              const superseded = "This copy is out of date; nothing can be decided from it.";
               await updateSlackMessage(api, {
                 accountId: sendAccount,
                 ...sent,
@@ -206,7 +206,9 @@ async function claimNotice(
   origin: SlackAdminOrigin,
   label: string,
   description: string,
-): Promise<boolean> {
+): Promise<
+  { ok: true; release: () => Promise<void> } | { ok: false; reason: "duplicate" | "cap" }
+> {
   const store = api.runtime.state.openKeyedStore<{ at: number }>({
     namespace: "admin-action-notices",
     maxEntries: 1_000,
@@ -220,16 +222,25 @@ async function claimNotice(
     .slice(0, 32);
   const recent = (await store.entries()).filter((entry) => entry.key.startsWith(`count:${who}:`));
   if (recent.length >= NOTICE_WINDOW_CAP) {
-    return false;
+    return { ok: false, reason: "cap" };
   }
   const at = { at: Date.now() };
-  if (
-    !(await store.registerIfAbsent(`dedupe:${who}:${digest}`, at, { ttlMs: NOTICE_COOLDOWN_MS }))
-  ) {
-    return false;
+  const dedupeKey = `dedupe:${who}:${digest}`;
+  const countKey = `count:${who}:${Date.now()}:${randomUUID()}`;
+  if (!(await store.registerIfAbsent(dedupeKey, at, { ttlMs: NOTICE_COOLDOWN_MS }))) {
+    return { ok: false, reason: "duplicate" };
   }
-  await store.registerIfAbsent(`count:${who}:${digest}`, at, { ttlMs: NOTICE_WINDOW_MS });
-  return true;
+  const release = async () => {
+    await store.delete(dedupeKey).catch(() => undefined);
+    await store.delete(countKey).catch(() => undefined);
+  };
+  try {
+    await store.registerIfAbsent(countKey, at, { ttlMs: NOTICE_WINDOW_MS });
+  } catch (error) {
+    await release();
+    throw error;
+  }
+  return { ok: true, release };
 }
 
 /**
@@ -250,22 +261,26 @@ export async function sendSlackNotice(
   );
   const description = notice.description
     .replace(/[\p{Cc}\p{Cf}]+/gu, " ")
+    .replaceAll("`", "'")
     .trim()
     .slice(0, 500);
-  if (!(await claimNotice(api, config, origin, notice.label, description))) {
+  const claim = await claimNotice(api, config, origin, notice.label, description);
+  if (!claim.ok) {
     return {
       status: "not_executable",
       cardPosted: false,
       administratorsNotified: 0,
       tellRequester:
-        "The administrators were already notified of this request recently. Nothing was executed and nothing more was sent.",
+        claim.reason === "cap"
+          ? "Too many administrator notices were sent for this person in the last hour. Nothing was sent; try again later or ask an administrator directly."
+          : "The administrators were already notified of this request recently. Nothing was executed and nothing more was sent.",
     };
   }
   // A code block keeps Slack from linking or formatting what the requester wrote.
   const fence = "```";
   const text = [
     `<@${origin.requesterSlackUserId}> asked for: ${escapeSlack(notice.label)}`,
-    `${fence}\n${escapeSlack(description).replaceAll(fence, "` ` `")}\n${fence}`,
+    `${fence}\n${escapeSlack(description)}\n${fence}`,
     "This needs an administrator to do it (for example with the Admin agent). Nothing has been executed and there is nothing to approve here.",
   ].join("\n");
   let notified = 0;
@@ -278,6 +293,7 @@ export async function sendSlackNotice(
     }
   }
   if (!notified) {
+    await claim.release();
     throw new Error("The administrators could not be notified in Slack. Nothing was executed.");
   }
   return {

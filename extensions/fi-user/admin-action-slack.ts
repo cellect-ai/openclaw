@@ -194,7 +194,9 @@ export function resolveReviewAccountId(api: OpenClawPluginApi, teamId?: string):
           !binding.match.peer &&
           !binding.match.guildId &&
           // A workspace-scoped binding must be the request's own workspace, when that is known.
-          (!teamId || !binding.match.teamId || binding.match.teamId === teamId),
+          (!teamId ||
+            !binding.match.teamId ||
+            String(binding.match.teamId).toUpperCase() === teamId.toUpperCase()),
       )
       .map((binding) => binding.match!.accountId as string),
   );

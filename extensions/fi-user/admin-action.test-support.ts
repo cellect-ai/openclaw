@@ -13,6 +13,7 @@ export function approvalStores(initial: Record<string, unknown> = {}) {
     function bound(assertCurrent: () => void = () => {}) {
       const owner = {
         lookup: async (key: string) => structuredClone(values.get(key)) as T | undefined,
+        delete: async (key: string) => values.delete(key),
         entries: async () => [...values].map(([key, value]) => ({ key, value, createdAt: 1 })),
         register: async (key: string, value: T) => {
           assertCurrent();
