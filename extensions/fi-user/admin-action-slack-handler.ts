@@ -48,6 +48,20 @@ export async function handleSlackAdminActionClick(
     await say("This approval action is invalid or expired.");
     return { handled: true };
   }
+  let ownCard = false;
+  /** Keep the clicker's own copy truthful, even when a message edit by token is unavailable. */
+  const refresh = async () => {
+    try {
+      const latest = await loadAdminAction(api, action.requestId);
+      if (ownCard && latest && isSlackOrigin(latest.origin)) {
+        await ctx.respond.editMessage(
+          slackReviewerMessage(slackCardView(latest), latest.origin.requesterSlackUserId),
+        );
+      }
+    } catch {
+      api.logger.warn("fi-user: Slack approval card could not be refreshed");
+    }
+  };
   try {
     const record = await loadAdminAction(api, action.requestId);
     const origin = record?.origin;
@@ -62,6 +76,7 @@ export async function handleSlackAdminActionClick(
       await say("This approval request is unavailable here. Nothing was executed.");
       return { handled: true };
     }
+    ownCard = true;
     const config = configFromRuntime(api);
     if (!config.tenantOrgId || config.tenantOrgConflict || config.tenantOrgId !== origin.orgId) {
       throw new Error("Approval environment or tenant mismatch.");
@@ -83,22 +98,17 @@ export async function handleSlackAdminActionClick(
       requester: { requesterSenderId: sender },
       reauthorize: async () => await authorizeSlackReviewer(config, authorization),
       assertCurrent: () => {},
+      refreshHint: "Check the updated card",
     });
     if (!outcome.applied) {
       await say("This request was already decided or is no longer open. Nothing was changed.");
     }
-    // Keep the clicker's own copy truthful even when a message edit by token is unavailable.
-    try {
-      const latest = (await loadAdminAction(api, action.requestId)) ?? outcome.record;
-      const message = slackReviewerMessage(slackCardView(latest), origin.requesterSlackUserId);
-      await ctx.respond.editMessage(message);
-    } catch {
-      api.logger.warn("fi-user: Slack approval card could not be refreshed");
-    }
+    await refresh();
   } catch (error) {
     await say(
       error instanceof Error ? error.message : "Approval unavailable; nothing was executed.",
     );
+    await refresh();
   }
   return { handled: true };
 }

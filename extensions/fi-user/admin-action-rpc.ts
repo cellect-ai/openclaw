@@ -119,8 +119,11 @@ export async function applyAdminDecision(
     reauthorize: () => Promise<{ email?: string }>;
     assertCurrent: () => void;
     signal?: AbortSignal;
+    /** What a refused approver is told to do next; wording differs per channel. */
+    refreshHint?: string;
   },
 ): Promise<{ record: AdminActionRecord; applied: boolean }> {
+  const refresh = input.refreshHint ?? "Refresh the conversation";
   const { record, revision, decision, decidedBy, email, config, requester, assertCurrent, signal } =
     input;
   const reauthorize = input.reauthorize;
@@ -133,7 +136,7 @@ export async function applyAdminDecision(
     return { record: recovered, applied: false };
   }
   if (revision !== (record.revision ?? 1) || record.createdAt + RECORD_TTL_MS <= Date.now()) {
-    throw new Error("This approval card changed or expired. Refresh the conversation.");
+    throw new Error(`This approval card changed or expired. ${refresh}.`);
   }
   const allowed =
     record.status === "pending"
@@ -165,9 +168,7 @@ export async function applyAdminDecision(
     // awaiting delegation, before admitting a durable decision or effect.
     const refreshed = await reauthorize();
     if (refreshed.email !== email || refreshed.email !== delegation.user.email) {
-      throw new Error(
-        "The current approver identity changed. Refresh the conversation before deciding.",
-      );
+      throw new Error(`The current approver identity changed. ${refresh} before deciding.`);
     }
   }
   let next: AdminActionRecord = {
@@ -196,7 +197,7 @@ export async function applyAdminDecision(
       : {}),
   };
   if (!(await transitionAdminAction(api, record, next, assertCurrent))) {
-    throw new Error("Another decision changed this request. Refresh the conversation.");
+    throw new Error(`Another decision changed this request. ${refresh}.`);
   }
   if ((filing || wiring) && delegation) {
     const execution = wiring

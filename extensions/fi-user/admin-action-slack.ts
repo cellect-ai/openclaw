@@ -10,8 +10,6 @@ import { brokerToken, type ResolvedPluginConfig } from "./fi-delegation.js";
 /** Interactive namespace. Button action id: `fi-admin-action:<decision>`; value: `<requestId>:<revision>`. */
 export const SLACK_ADMIN_ACTION_NAMESPACE = "fi-admin-action";
 export type SlackDecision = "approve" | "hold" | "decline" | "resume";
-export const SLACK_PENDING_NOTE =
-  "Sent privately to the organization's administrators in Slack and waiting for the first decision. You will be told here when one decides. Approval and verified execution are separate outcomes.";
 const DECISION_LABEL: Record<SlackDecision, string> = {
   approve: "Approve",
   hold: "Hold",
@@ -48,7 +46,7 @@ export type SlackCardView = {
   decidedBy?: string;
 };
 
-const escapeSlack = (text: string) =>
+export const escapeSlack = (text: string) =>
   text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 const STATE_LABEL: Record<string, string> = {
@@ -139,15 +137,13 @@ function requireTenant(config: SlackFiConfig): string {
 /** Slack ids of the organization's current owners and admins; may be empty. */
 export async function fetchSlackReviewers(
   config: SlackFiConfig,
-  signal?: AbortSignal,
+  warn?: (message: string) => void,
 ): Promise<string[]> {
   const tenantOrgId = requireTenant(config);
-  const response = await fiPost(
-    config,
-    "/api/threads/admin-action-reviewers",
-    { tenantOrgId, channel: "slack" },
-    signal,
-  );
+  const response = await fiPost(config, "/api/threads/admin-action-reviewers", {
+    tenantOrgId,
+    channel: "slack",
+  });
   if (!response.ok) {
     throw new Error("The organization's administrators could not be looked up. Nothing was filed.");
   }
@@ -155,16 +151,26 @@ export async function fetchSlackReviewers(
   const ids = (Array.isArray(body.reviewers) ? body.reviewers : [])
     .map((entry) => (typeof entry?.slackUserId === "string" ? entry.slackUserId.toUpperCase() : ""))
     .filter(isSlackUserId);
+  if (ids.length >= MAX_REVIEWERS) {
+    warn?.(
+      `fi-user: Slack reviewer list reached its cap of ${MAX_REVIEWERS}; some may not be notified`,
+    );
+  }
   return [...new Set(ids)].slice(0, MAX_REVIEWERS);
 }
 
 /** Files nothing when no administrator can be told: the requester must ask them directly. */
-export async function requireSlackReviewers(config: SlackFiConfig): Promise<void> {
-  if ((await fetchSlackReviewers(config)).length === 0) {
+export async function requireSlackReviewers(
+  config: SlackFiConfig,
+  warn?: (message: string) => void,
+): Promise<string[]> {
+  const reviewers = await fetchSlackReviewers(config, warn);
+  if (reviewers.length === 0) {
     throw new Error(
       "No administrator can receive this request in Slack; ask them directly. Nothing was filed.",
     );
   }
+  return reviewers;
 }
 
 /** Fi must name the clicker as a current administrator of this tenant. */
@@ -297,4 +303,27 @@ export async function postSlackText(
     accountId: params.accountId,
     ...(params.threadTs ? { threadId: params.threadTs } : {}),
   });
+}
+
+/** Plain text into one person's DM with the bot; the receipt must be a real DM channel. */
+export async function sendSlackDm(
+  api: OpenClawPluginApi,
+  params: { accountId: string; userId: string; text: string; assertCurrent: () => void },
+): Promise<{ channelId: string }> {
+  const adapter = await api.runtime.channel.outbound.loadAdapter("slack");
+  if (!adapter?.sendText) {
+    throw new Error("Slack delivery is unavailable.");
+  }
+  params.assertCurrent();
+  const result = await adapter.sendText({
+    cfg: api.runtime.config.current() as OpenClawConfig,
+    to: `user:${params.userId}`,
+    text: params.text,
+    accountId: params.accountId,
+  });
+  const channelId = result.target?.id;
+  if (!channelId || !/^D[A-Z0-9]{6,}$/.test(channelId)) {
+    throw new Error("Slack did not confirm a private delivery.");
+  }
+  return { channelId };
 }

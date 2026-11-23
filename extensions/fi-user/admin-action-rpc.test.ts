@@ -719,6 +719,24 @@ describe("registered native business approval boundary", () => {
     ).toMatchObject({ block: true });
   });
 
+  it("refuses a Slack-origin request: only its private Slack card can decide it", async () => {
+    const h = harness({
+      ...record(),
+      origin: {
+        channel: "slack",
+        orgId: origin.orgId,
+        accountId: "fi-user",
+        channelId: "C0CHANNEL1",
+        requesterSlackUserId: "UREQ00001",
+      },
+    });
+    expect((await h.invoke("decide", { ...target, decision: "approve" }))[0]).toBe(false);
+    expect((await h.invoke("describe", target))[0]).toBe(false);
+    expect((h.namespaces.get("admin-actions")!.get("ABC234") as AdminActionRecord).status).toBe(
+      "pending",
+    );
+  });
+
   it("refuses an ordinary member, revoked membership, or verifier outage", async () => {
     for (const response of [
       Response.json({

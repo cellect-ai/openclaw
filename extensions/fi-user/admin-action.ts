@@ -25,7 +25,9 @@ import {
   type RoomAdminChange,
 } from "./admin-action-room.js";
 import { ADMIN_ACTION_TEXT_LIMIT, createAdminActionRequestSchema } from "./admin-action-schema.js";
-import { requireSlackReviewers, SLACK_PENDING_NOTE } from "./admin-action-slack.js";
+import { sendSlackNotice, slackToolResult } from "./admin-action-slack-publish.js";
+import { requireSlackReviewers } from "./admin-action-slack.js";
+import { approvalCardText, describe } from "./admin-action-text.js";
 import {
   prepareWiringRequest,
   type PreparedWiringRequest,
@@ -39,6 +41,8 @@ import {
   type RequesterIdentity,
   type ResolvedPluginConfig,
 } from "./fi-delegation.js";
+
+export { approvalCardText };
 
 /**
  * The fixed menu of things fi-user may ask an administrator to do. Anything a
@@ -272,51 +276,6 @@ async function pendingInSession(api: OpenClawPluginApi, sessionKey: string) {
  */
 export const adminActionSessions = new Map<string, AdminActionRecord>();
 
-function describe(record: AdminActionRecord): string {
-  const f = record.fields;
-  const lines = [
-    f.project ? `Project: ${f.project}` : undefined,
-    f.submissionId ? `E-sign envelope: ${f.submissionId}` : undefined,
-    f.currentSignerEmail ? `Current signer: ${f.currentSignerEmail}` : undefined,
-    f.newSignerEmail ? `New signer: ${f.newSignerEmail}` : undefined,
-    f.documentId ? `Document: ${f.documentId}` : undefined,
-    f.recipientEmail ? `Share with: ${f.recipientEmail}` : undefined,
-    f.roomId ? `Data room: ${f.roomId}` : undefined,
-    record.task === "restricted_filing" && f.destination === "project_library"
-      ? `Destination: the project's document library (not a data room)${f.category ? `, category ${f.category}` : ""}${f.section ? `, section ${f.section}` : ""}`
-      : undefined,
-    f.slackFileId ? `Slack file: ${f.slackFileId}` : undefined,
-    f.targetType ? `Access to: ${f.targetType}${f.targetId ? ` ${f.targetId}` : ""}` : undefined,
-    f.description ? `What: ${f.description}` : undefined,
-    f.reason ? `Why: ${f.reason}` : undefined,
-  ];
-  return lines.filter(Boolean).join("\n");
-}
-
-function requesterMention(record: AdminActionRecord): string {
-  const identity = record.requester.identity;
-  return identity.channel === "slack" ? `<@${identity.requesterSenderId}>` : record.requester.email;
-}
-
-export function approvalCardText(record: AdminActionRecord, config: ResolvedPluginConfig): string {
-  if (record.origin) {
-    return `${ADMIN_TASKS[record.task].label}\n${describe(record)}\nUse the decision card to Approve, Hold, or Decline. Approval does not itself mean the action completed.`;
-  }
-  const principals = config.adminPrincipals.map((id) =>
-    /^U[A-Z0-9]+$/i.test(id) ? `<@${id}>` : id,
-  );
-  // Only a reply Slack verified decides a request, so a card posted anywhere
-  // else must send the approver to Slack rather than invite a reply in place.
-  const where = record.requester.identity.channel === "slack" ? "in this thread" : "in Slack";
-  return [
-    `Admin action ${record.id} requested by ${requesterMention(record)} (${record.requester.email}): ${ADMIN_TASKS[record.task].label}`,
-    describe(record),
-    `${principals.join(" ")}${principals.length ? " — " : ""}reply \`approve ${record.id}\` or \`deny ${record.id}\` ${where}. Approval is recorded separately from execution; unsupported actions are not executed.`,
-  ]
-    .filter(Boolean)
-    .join("\n");
-}
-
 async function post(api: OpenClawPluginApi, record: AdminActionRecord, text: string) {
   const delivery = record.delivery;
   if (!delivery?.channel || !delivery.to) {
@@ -430,7 +389,9 @@ export async function decideAdminApproval(
   }
   if (found.origin) {
     await note(
-      "Use this request's decision card in its originating Fi conversation; a Slack reply cannot decide it.",
+      isSlackOrigin(found.origin)
+        ? "This request is decided on the private card sent to administrators in Slack; a reply cannot decide it."
+        : "Use this request's decision card in its originating Fi conversation; a Slack reply cannot decide it.",
     );
     return refused;
   }
@@ -667,6 +628,19 @@ export function createRequestAdminActionTool(
             record.task !== "restricted_filing" ||
             !["admin", "owner"].includes(delegation.user.role)
           ) {
+            if (isSlackOrigin(record.origin)) {
+              const label = ADMIN_TASKS[record.task].label;
+              const notice = { label, description: describe(record) };
+              return jsonResult(
+                await sendSlackNotice(
+                  api,
+                  config,
+                  record.origin,
+                  notice,
+                  context.assertInvocationCurrent ?? (() => {}),
+                ),
+              );
+            }
             return jsonResult({
               status: "not_executable",
               cardPosted: false,
@@ -687,7 +661,7 @@ export function createRequestAdminActionTool(
       }
       context.assertInvocationCurrent?.();
       if (isSlackOrigin(record.origin)) {
-        await requireSlackReviewers(config);
+        await requireSlackReviewers(config, api.logger.warn);
       }
       const owner = adminActionStore(api);
       const durable = context.assertInvocationCurrent
@@ -702,9 +676,10 @@ export function createRequestAdminActionTool(
         throw new Error("The approval request could not be recorded; nothing was executed.");
       }
       const text = approvalCardText(record, config);
+      let published = record;
       if (record.origin) {
         try {
-          await publishAdminActionCard(api, record, context.assertInvocationCurrent);
+          published = await publishAdminActionCard(api, record, context.assertInvocationCurrent);
         } catch (error) {
           if (record.task !== "company_wiring_share") {
             throw error;
@@ -721,12 +696,7 @@ export function createRequestAdminActionTool(
         await context.delivery.send({ text });
       }
       if (isSlackOrigin(record.origin)) {
-        return jsonResult({
-          requestId: record.id,
-          status: "pending_approval",
-          cardPosted: true,
-          tellRequester: SLACK_PENDING_NOTE,
-        });
+        return jsonResult(slackToolResult(published));
       }
       return jsonResult({
         requestId: record.id,

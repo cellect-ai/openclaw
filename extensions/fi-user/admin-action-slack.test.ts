@@ -3,9 +3,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareAdminActionOrigin, publishAdminActionCard } from "./admin-action-card.js";
 import type { SlackAdminOrigin } from "./admin-action-origin.js";
 import { handleSlackAdminActionClick } from "./admin-action-slack-handler.js";
-import { parseSlackActionPayload } from "./admin-action-slack.js";
+import { fetchSlackReviewers, parseSlackActionPayload } from "./admin-action-slack.js";
 import {
   createRequestAdminActionTool,
+  decideAdminApproval,
   loadAdminAction,
   type AdminActionRecord,
 } from "./admin-action.js";
@@ -78,6 +79,8 @@ type Fi = {
   reviewers: string[];
   /** Administrators Fi recognizes, by Slack id. */
   admins: Record<string, { email: string; role: string }>;
+  /** Slack channels whose chat.update fails. */
+  failUpdates: string[];
 };
 
 function harness(initial: AdminActionRecord | null = record(), fi: Partial<Fi> = {}) {
@@ -87,6 +90,7 @@ function harness(initial: AdminActionRecord | null = record(), fi: Partial<Fi> =
       [ADMIN_A]: { email: "a@example.test", role: "admin" },
       [ADMIN_B]: { email: "b@example.test", role: "owner" },
     },
+    failUpdates: [],
     ...fi,
   };
   const durable = approvalStores(initial ? { [initial.id]: initial } : {});
@@ -95,7 +99,12 @@ function harness(initial: AdminActionRecord | null = record(), fi: Partial<Fi> =
     counter += 1;
     return { messageId: `200.${counter}`, target: { kind: "channel", id: dm(input.to.slice(5)) } };
   });
-  const sendText = vi.fn(async (_input: unknown) => ({ messageId: "300.1" }));
+  const sendText = vi.fn(async (input: { to: string }) => ({
+    messageId: "300.1",
+    ...(input.to.startsWith("user:")
+      ? { target: { kind: "channel", id: dm(input.to.slice(5)) } }
+      : {}),
+  }));
   const api = {
     config: cfg,
     logger: { warn: vi.fn() },
@@ -114,7 +123,9 @@ function harness(initial: AdminActionRecord | null = record(), fi: Partial<Fi> =
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
       if (url === "https://slack.com/api/chat.update") {
         updates.push(body);
-        return Response.json({ ok: true });
+        return state.failUpdates.includes(body.channel)
+          ? Response.json({ ok: false, error: "cant_update_message" })
+          : Response.json({ ok: true });
       }
       if (url.endsWith("/admin-action-reviewers")) {
         return Response.json({
@@ -383,7 +394,7 @@ describe("Slack decision handler", () => {
       expect.objectContaining({
         to: "channel:C0CHANNEL1",
         threadId: THREAD,
-        text: expect.stringContaining("approved"),
+        text: expect.stringContaining("Approved"),
       }),
     );
     expect(c.reply).not.toHaveBeenCalled();
@@ -465,7 +476,7 @@ describe("Slack decision handler", () => {
     expect(JSON.stringify(held.blocks)).toContain("fi-admin-action:resume");
     expect(JSON.stringify(held.blocks)).not.toContain("fi-admin-action:approve");
     expect(h.sendText).toHaveBeenLastCalledWith(
-      expect.objectContaining({ text: expect.stringContaining("on hold") }),
+      expect.objectContaining({ text: expect.stringContaining("On hold") }),
     );
     // A held request cannot be approved directly.
     const direct = click(h, ADMIN_B, "approve:ABC234:2");
@@ -482,15 +493,17 @@ describe("Slack decision handler", () => {
     });
   });
 
-  it("releases an approved wire link only to the requester's conversation, matching the reviewer's own identity", async () => {
-    const preparedWiring = {
-      companyId: "company-a",
-      companyName: "Company A",
-      recipientEmail: "other@example.test",
-    };
-    const h = harness(record({ task: "company_wiring_share", preparedWiring }));
+  const preparedWiring = {
+    companyId: "company-a",
+    companyName: "Company A",
+    recipientEmail: "other@example.test",
+  };
+  /** Fi's wire-instruction routes, layered over the harness's. */
+  function wiringFi(
+    h: ReturnType<typeof harness>,
+    delegationBodies: Array<Record<string, unknown>> = [],
+  ) {
     const base = vi.mocked(fetch).getMockImplementation()!;
-    const delegationBodies: Array<Record<string, unknown>> = [];
     vi.mocked(fetch).mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       if (url.endsWith("/openclaw-user-delegation") && typeof init?.body === "string") {
@@ -528,15 +541,238 @@ describe("Slack decision handler", () => {
       }
       return base(input, init);
     });
+    return h;
+  }
+  const textsTo = (h: ReturnType<typeof harness>, to: string) =>
+    h.sendText.mock.calls
+      .map((call) => call[0] as unknown as { to: string; text: string })
+      .filter((input) => input.to === to);
+
+  it("sends an approved wire link only to the requester's own DM, with a bare note in a channel thread", async () => {
+    const delegationBodies: Array<Record<string, unknown>> = [];
+    const h = wiringFi(
+      harness(record({ task: "company_wiring_share", preparedWiring })),
+      delegationBodies,
+    );
     await click(h, ADMIN_A, "approve:ABC234:1").result;
     expect(delegationBodies[0]).toMatchObject({
       requesterSenderId: ADMIN_A,
       agentId: "cellect-fi-admin",
     });
-    const after = await stored(h);
-    expect(after.execution).toMatchObject({ state: "done", wiringDelivered: true });
-    const requesterText = h.sendText.mock.calls.map((call) => JSON.stringify(call[0])).join("");
-    expect(requesterText).toContain("https://fi.example.test/fi/s/code");
+    expect((await stored(h)).execution).toMatchObject({ state: "done", wiringDelivered: true });
+    const [privately] = textsTo(h, `user:${REQUESTER}`);
+    expect(privately!.text).toContain("https://fi.example.test/fi/s/code");
+    expect(privately!.text).toContain("other@example.test");
+    const [thread] = textsTo(h, "channel:C0CHANNEL1");
+    expect(thread!.text).toContain("I sent the details to");
+    for (const hidden of ["fi/s/code", "other@example.test", "Company A"]) {
+      expect(thread!.text).not.toContain(hidden);
+    }
     expect(JSON.stringify(h.updates)).not.toContain("fi/s/code");
+  });
+
+  it("posts the details once in the requester's own DM when that is where they asked", async () => {
+    const dmOrigin = { ...origin, channelId: dm(REQUESTER) } as SlackAdminOrigin;
+    delete (dmOrigin as { threadTs?: string }).threadTs;
+    const h = wiringFi(
+      harness(record({ task: "company_wiring_share", preparedWiring, origin: dmOrigin })),
+    );
+    await click(h, ADMIN_A, "approve:ABC234:1").result;
+    expect(textsTo(h, `user:${REQUESTER}`)).toHaveLength(0);
+    const posted = textsTo(h, `channel:${dm(REQUESTER)}`);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]!.text).toContain("https://fi.example.test/fi/s/code");
+  });
+
+  it("does not mark the link delivered when the private DM fails, and retries it by requestId", async () => {
+    const h = wiringFi(harness(record({ task: "company_wiring_share", preparedWiring })));
+    const normal = h.sendText.getMockImplementation()!;
+    h.sendText.mockImplementation(async (input: { to: string }) => {
+      if (input.to.startsWith("user:")) {
+        throw new Error("slack down");
+      }
+      return normal(input);
+    });
+    await click(h, ADMIN_A, "approve:ABC234:1").result;
+    const failed = await stored(h);
+    expect(failed.status).toBe("approved");
+    expect(failed.execution?.wiringDelivered).toBeFalsy();
+    expect(JSON.stringify(textsTo(h, "channel:C0CHANNEL1"))).not.toContain("fi/s/code");
+    h.sendText.mockImplementation(normal);
+    const tool = createRequestAdminActionTool(h.api, toolContext());
+    const again = await tool.execute("recover", {
+      task: "company_wiring_share",
+      companyId: "company-a",
+      recipientEmail: "other@example.test",
+      requestId: "ABC234",
+    });
+    expect(again.details).toMatchObject({ status: "done" });
+    expect((await stored(h)).execution?.wiringDelivered).toBe(true);
+    expect(textsTo(h, `user:${REQUESTER}`)[0]!.text).toContain("fi/s/code");
+  });
+});
+
+describe("Slack publication races and refusals", () => {
+  const wiring = {
+    task: "company_wiring_share",
+    companyId: "company-a",
+    recipientEmail: "other@example.test",
+  };
+
+  it("stops sending and reports the real state when a reviewer decides during publication", async () => {
+    const h = harness(null, { reviewers: [ADMIN_A, ADMIN_B, "UADM00003"] });
+    const store = h.durable.namespaces.get("admin-actions")!;
+    let sends = 0;
+    h.sendPayload.mockImplementation(async (input: { to: string }) => {
+      sends += 1;
+      if (sends === 2) {
+        const [saved] = [...store.values()] as AdminActionRecord[];
+        store.set(saved!.id, {
+          ...saved!,
+          status: "denied",
+          revision: 2,
+          decidedBy: `slack:${ADMIN_A}`,
+        });
+      }
+      return { messageId: `200.${sends}`, target: { kind: "channel", id: dm(input.to.slice(5)) } };
+    });
+    const tool = createRequestAdminActionTool(h.api, toolContext());
+    const result = await tool.execute("r", wiring);
+    expect(h.sendPayload).toHaveBeenCalledTimes(2);
+    expect(result.details).toMatchObject({
+      status: "declined",
+      tellRequester: expect.stringContaining("decided this request while it was being sent"),
+    });
+    const edited = h.updates.find((update) => update.channel === dm(ADMIN_B));
+    expect(edited?.ts).toBe("200.2");
+    expect(JSON.stringify(edited?.blocks)).not.toContain('"actions"');
+    expect(String(edited?.text)).toContain("Declined");
+  });
+
+  it("refreshes a stale click's card to its real state and words the refusal for Slack", async () => {
+    const decided = harness(
+      record({ status: "denied", revision: 2, decidedBy: `slack:${ADMIN_B}` }),
+    );
+    const stale = click(decided, ADMIN_A, "approve:ABC234:1");
+    await stale.result;
+    expect(stale.reply).toHaveBeenCalledWith(
+      expect.objectContaining({ text: expect.stringContaining("Check the updated card") }),
+    );
+    expect(JSON.stringify(stale.reply.mock.calls)).not.toContain("Refresh the conversation");
+    const refreshed = stale.edit.mock.calls[0]![0] as { text: string; blocks: unknown[] };
+    expect(refreshed.text).toContain("Declined");
+    expect(JSON.stringify(refreshed.blocks)).not.toContain('"actions"');
+    const expired = harness(record({ createdAt: Date.now() - 8 * 24 * 60 * 60 * 1000 }));
+    const late = click(expired, ADMIN_A, "approve:ABC234:1");
+    await late.result;
+    expect(String((late.edit.mock.calls[0]![0] as { text: string }).text)).toContain("Expired");
+    expect(
+      JSON.stringify((late.edit.mock.calls[0]![0] as { blocks: unknown[] }).blocks),
+    ).not.toContain('"actions"');
+  });
+
+  it("refuses a live button whose copy could not be updated, then refreshes that card", async () => {
+    const h = harness(record(), { failUpdates: [dm(ADMIN_B)] });
+    await click(h, ADMIN_A, "decline:ABC234:1").result;
+    expect(h.updates.some((update) => update.channel === dm(ADMIN_B))).toBe(true);
+    const second = click(h, ADMIN_B, "approve:ABC234:1");
+    await second.result;
+    expect(second.reply).toHaveBeenCalled();
+    expect((await stored(h)).status).toBe("denied");
+    expect(String((second.edit.mock.calls[0]![0] as { text: string }).text)).toContain("Declined");
+  });
+
+  it("escapes requester-controlled text in the outcome posted to the requester", async () => {
+    const h = harness(
+      record({
+        fields: { displayName: "<!channel> <https://x|y>", roomName: "Room" },
+      }),
+    );
+    await click(h, ADMIN_A, "hold:ABC234:1").result;
+    const [post] = h.sendText.mock.calls.map((call) => call[0] as unknown as { text: string });
+    expect(post!.text).toContain(`<@${REQUESTER}>`);
+    expect(post!.text).toContain("&lt;!channel&gt; &lt;https://x|y&gt;");
+    expect(post!.text).not.toContain("<!channel>");
+    expect(post!.text).not.toContain("<https://x|y>");
+  });
+
+  it("warns, without ids, when Fi's reviewer list reaches the cap", async () => {
+    const reviewers = Array.from({ length: 25 }, (_, i) => `U${String(i).padStart(8, "0")}`);
+    const h = harness(null, { reviewers });
+    const warn = vi.fn();
+    const config = resolveFiUserPluginConfig(cfg.plugins.entries["fi-user"].config);
+    expect(await fetchSlackReviewers(config, warn)).toHaveLength(25);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]![0])).toMatch(/cap of 25/);
+    expect(String(warn.mock.calls[0]![0])).not.toContain("U00000000");
+    expect(h.api).toBeDefined();
+  });
+
+  it("points a typed legacy approval at the private card without public detail", async () => {
+    const h = harness(
+      record({
+        sessionKey: toolContext().sessionKey,
+        delivery: { channel: "slack", to: "C0CHANNEL1" },
+      }),
+    );
+    const config = cfg.plugins.entries["fi-user"].config as Record<string, unknown>;
+    config.adminApprovers = [ADMIN_A];
+    try {
+      await decideAdminApproval(
+        h.api,
+        {
+          content: "approve ABC234",
+          senderId: ADMIN_A,
+          senderAuthentication: "verified",
+          sessionKey: toolContext().sessionKey,
+        },
+        { channelId: "slack" },
+      );
+    } finally {
+      delete config.adminApprovers;
+    }
+    const [note] = h.sendText.mock.calls.map((call) => call[0] as unknown as { text: string });
+    expect(note!.text).toContain("private card sent to administrators in Slack");
+    expect(note!.text).not.toContain("Fi conversation");
+    expect((await stored(h)).status).toBe("pending");
+  });
+});
+
+describe("Slack notices for requests nobody can approve", () => {
+  const request = {
+    task: "esign_change_recipient",
+    project: "559-first",
+    submissionId: 124,
+    currentSignerEmail: "old@example.com",
+    newSignerEmail: "new@example.com",
+    reason: "Signer asked for a different address",
+  };
+
+  it("tells each administrator privately, without buttons, and stores nothing", async () => {
+    const h = harness(null);
+    const tool = createRequestAdminActionTool(h.api, toolContext());
+    const result = await tool.execute("n", request);
+    expect(result.details).toMatchObject({
+      status: "not_executable",
+      administratorsNotified: 2,
+      tellRequester: expect.stringContaining("Nothing was executed"),
+    });
+    const sent = h.sendText.mock.calls.map(
+      (call) => call[0] as unknown as { to: string; text: string },
+    );
+    expect(sent.map((input) => input.to)).toEqual([`user:${ADMIN_A}`, `user:${ADMIN_B}`]);
+    expect(sent[0]!.text).toContain(`<@${REQUESTER}>`);
+    expect(sent[0]!.text).toContain("Change an e-sign recipient");
+    expect(sent[0]!.text).toContain("559-first");
+    expect(sent[0]!.text).toContain("Admin agent");
+    expect(h.sendPayload).not.toHaveBeenCalled();
+    expect([...h.durable.namespaces.get("admin-actions")!.values()]).toHaveLength(0);
+  });
+
+  it("says so when there is no administrator to tell", async () => {
+    const h = harness(null, { reviewers: [] });
+    const tool = createRequestAdminActionTool(h.api, toolContext());
+    await expect(tool.execute("n", request)).rejects.toThrow(/No administrator can receive/);
+    expect(h.sendText).not.toHaveBeenCalled();
   });
 });

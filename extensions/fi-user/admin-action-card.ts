@@ -4,16 +4,9 @@ import type {
   OpenClawPluginToolContext,
 } from "openclaw/plugin-sdk/core";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { isSlackOrigin, type SlackReviewerPublication } from "./admin-action-origin.js";
-import {
-  fetchSlackReviewers,
-  isSlackUserId,
-  postSlackText,
-  sendSlackReviewerCard,
-  slackReviewerMessage,
-  slackStateLabel,
-  updateSlackMessage,
-} from "./admin-action-slack.js";
+import { isSlackOrigin } from "./admin-action-origin.js";
+import { publishSlackAdminAction } from "./admin-action-slack-publish.js";
+import { isSlackUserId } from "./admin-action-slack.js";
 import { wiringSummary } from "./admin-action-wiring.js";
 import {
   ADMIN_TASKS,
@@ -21,11 +14,7 @@ import {
   transitionAdminAction,
   type AdminActionRecord,
 } from "./admin-action.js";
-import {
-  configFromRuntime,
-  type RequesterIdentity,
-  type ResolvedPluginConfig,
-} from "./fi-delegation.js";
+import type { RequesterIdentity, ResolvedPluginConfig } from "./fi-delegation.js";
 import { slackConversation } from "./slack-files.js";
 
 /** Only host-selected routing and explicit account identity bind a business request. */
@@ -181,106 +170,12 @@ export function adminActionCard(record: AdminActionRecord) {
   };
 }
 
-/**
- * Slack: every administrator's private copy shows the current state and keeps
- * its buttons only while a decision is open. A copy that has not been sent yet
- * is sent (an open request only), so a retry reaches whoever missed it. With
- * `announce`, the requester also gets one plain-text outcome in their own
- * conversation, including a released wire link, which never goes to the DMs.
- */
 /** The card a Slack reviewer sees: the neutral card plus who decided, from the stored record. */
 export function slackCardView(record: AdminActionRecord) {
   return {
     ...adminActionCard(record),
     ...(record.decidedBy ? { decidedBy: record.decidedBy } : {}),
   };
-}
-
-async function publishSlackAdminAction(
-  api: OpenClawPluginApi,
-  record: AdminActionRecord,
-  assertCurrent: () => void,
-  announce: boolean,
-): Promise<AdminActionRecord> {
-  const origin = record.origin;
-  if (!isSlackOrigin(origin)) {
-    throw new Error("Missing approval origin.");
-  }
-  const card = slackCardView(record);
-  const message = slackReviewerMessage(card, origin.requesterSlackUserId);
-  const open = ["pending", "held"].includes(card.status);
-  let current = record;
-  const known = new Map(
-    (record.slackPublications ?? []).map((entry) => [entry.slackUserId, entry]),
-  );
-  let failures = 0;
-  if (open && !record.execution) {
-    const config = configFromRuntime(api);
-    for (const reviewer of await fetchSlackReviewers(config)) {
-      if (known.has(reviewer)) {
-        continue;
-      }
-      try {
-        const sent = await sendSlackReviewerCard(api, {
-          accountId: origin.accountId,
-          reviewerSlackUserId: reviewer,
-          ...message,
-          assertCurrent,
-        });
-        const entry: SlackReviewerPublication = { slackUserId: reviewer, ...sent };
-        const next = {
-          ...current,
-          slackPublications: [...(current.slackPublications ?? []), entry],
-        };
-        if (!(await transitionAdminAction(api, current, next, assertCurrent))) {
-          throw new Error("Approval publication could not be recorded; nothing was executed.");
-        }
-        current = next;
-        known.set(reviewer, entry);
-      } catch {
-        failures += 1;
-      }
-    }
-  }
-  for (const entry of current.slackPublications ?? []) {
-    if (record.slackPublications?.some((old) => old.slackUserId === entry.slackUserId)) {
-      try {
-        assertCurrent();
-        await updateSlackMessage(api, { accountId: origin.accountId, ...entry, ...message });
-      } catch {
-        failures += 1;
-      }
-    }
-  }
-  if (failures) {
-    api.logger.warn(`fi-user: ${failures} Slack approval card delivery or update(s) failed`);
-  }
-  if (!current.slackPublications?.length) {
-    throw new Error("Approval publication has no native receipt; nothing can be approved.");
-  }
-  if (announce) {
-    const wiring = current.execution?.wiringReceipt;
-    const lines = [
-      `<@${origin.requesterSlackUserId}> ${slackStateLabel(card).toLowerCase()}: ${card.title}`,
-      card.summary,
-      ...(wiring
-        ? [
-            `${wiring.companyName}`,
-            `Recipient: ${wiring.recipientEmail}`,
-            wiring.url,
-            `Expires: ${wiring.expiresAt}`,
-          ]
-        : []),
-    ];
-    assertCurrent();
-    await postSlackText(api, {
-      accountId: origin.accountId,
-      channelId: origin.channelId,
-      ...(origin.threadTs ? { threadTs: origin.threadTs } : {}),
-      text: lines.join("\n"),
-    });
-  }
-  return current;
 }
 
 export async function publishAdminActionCard(
@@ -290,7 +185,13 @@ export async function publishAdminActionCard(
   options: { announce?: boolean } = {},
 ): Promise<AdminActionRecord> {
   if (isSlackOrigin(record.origin)) {
-    return await publishSlackAdminAction(api, record, assertCurrent, options.announce === true);
+    return await publishSlackAdminAction(
+      api,
+      record,
+      slackCardView,
+      assertCurrent,
+      options.announce === true,
+    );
   }
   if (!record.origin || !record.delivery?.accountId) {
     throw new Error("Missing approval origin.");
