@@ -68,6 +68,7 @@ function prepareSlackOrigin(
   const accountId = context.agentAccountId ?? route?.accountId;
   const conversation = slackConversation(context);
   const requester = identity?.channel === "slack" ? identity.requesterSenderId : undefined;
+  const teamId = /^team:([A-Z0-9]+):/.exec(route?.to ?? "")?.[1];
   const routeThread = route?.threadId === undefined ? undefined : String(route.threadId);
   if (
     !config.tenantOrgId ||
@@ -89,6 +90,7 @@ function prepareSlackOrigin(
     orgId: config.tenantOrgId,
     accountId,
     channelId: conversation.channelId,
+    ...(teamId ? { teamId } : {}),
     ...(threadTs ? { threadTs } : {}),
     requesterSlackUserId: requester,
   };

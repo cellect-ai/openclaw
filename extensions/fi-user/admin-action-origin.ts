@@ -15,6 +15,8 @@ export type SlackAdminOrigin = {
   orgId: string;
   accountId: string;
   channelId: string;
+  /** Workspace of the verified Slack route, when the host names it. */
+  teamId?: string;
   threadTs?: string;
   requesterSlackUserId: string;
 };

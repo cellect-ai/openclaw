@@ -3,7 +3,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareAdminActionOrigin, publishAdminActionCard } from "./admin-action-card.js";
 import type { SlackAdminOrigin } from "./admin-action-origin.js";
 import { handleSlackAdminActionClick } from "./admin-action-slack-handler.js";
-import { fetchSlackReviewers, parseSlackActionPayload } from "./admin-action-slack.js";
+import {
+  fetchSlackReviewers,
+  parseSlackActionPayload,
+  resolveReviewAccountId,
+} from "./admin-action-slack.js";
 import {
   createRequestAdminActionTool,
   decideAdminApproval,
@@ -959,5 +963,74 @@ describe("Slack reviewer account", () => {
         delete admin.enabled;
       }
     }
+  });
+});
+
+describe("Slack reviewer account by workspace", () => {
+  const team = "T09JRQ3FS91";
+  const account = { botToken: "xoxb-x" };
+  const prodBindings = [
+    { agentId: "cellect-fi-user", match: { channel: "slack", accountId: "fi-user", teamId: team } },
+    {
+      agentId: "cellect-fi-admin",
+      match: { channel: "slack", accountId: "fi-admin", teamId: team },
+    },
+    { agentId: "cellect-fi-user", match: { channel: "slack", accountId: "*" } },
+  ];
+  const apiFor = (bindings: unknown[]) => {
+    const config = {
+      bindings,
+      plugins: { entries: { "fi-user": { config: { adminAgentId: "cellect-fi-admin" } } } },
+      channels: {
+        slack: {
+          accounts: {
+            "fi-user": account,
+            "fi-admin": account,
+            "fi-admin-2": account,
+            "cellect-main": { ...account, enabled: false },
+            default: {},
+          },
+        },
+      },
+    };
+    return {
+      runtime: { config: { current: () => config } },
+      config,
+    } as unknown as OpenClawPluginApi;
+  };
+
+  it("accepts the production shape: team-scoped entries with no type field", () => {
+    const api = apiFor(prodBindings);
+    expect(resolveReviewAccountId(api, team)).toBe("fi-admin");
+    expect(resolveReviewAccountId(api)).toBe("fi-admin");
+  });
+
+  it("picks the binding for the request's own workspace among several", () => {
+    const api = apiFor([
+      ...prodBindings,
+      {
+        agentId: "cellect-fi-admin",
+        match: { channel: "slack", accountId: "fi-admin-2", teamId: "T2SECOND01" },
+      },
+    ]);
+    expect(resolveReviewAccountId(api, team)).toBe("fi-admin");
+    expect(resolveReviewAccountId(api, "T2SECOND01")).toBe("fi-admin-2");
+    expect(() => resolveReviewAccountId(api)).toThrow(/administrators' Slack account/);
+  });
+
+  it("fails closed when no admin binding belongs to the request's workspace", () => {
+    expect(() => resolveReviewAccountId(apiFor(prodBindings), "TOTHER0001")).toThrow(
+      /administrators' Slack account/,
+    );
+  });
+
+  it("still ignores a peer- or guild-scoped admin binding", () => {
+    const api = apiFor([
+      {
+        agentId: "cellect-fi-admin",
+        match: { channel: "slack", accountId: "fi-admin", peer: { kind: "direct", id: "U1" } },
+      },
+    ]);
+    expect(() => resolveReviewAccountId(api, team)).toThrow(/administrators' Slack account/);
   });
 });

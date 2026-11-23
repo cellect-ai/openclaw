@@ -162,10 +162,11 @@ export async function fetchSlackReviewers(
 /**
  * The Slack account administrators are reached through: the one the admin
  * agent is bound to, so a click passes that account's DM allowlist. It comes
- * only from host config; an absent, ambiguous, disabled or tokenless account
+ * only from host config (the binding for the request's workspace when it is
+ * known); an absent, ambiguous, disabled or tokenless account
  * fails closed, never falling back to the requester's bot.
  */
-export function resolveReviewAccountId(api: OpenClawPluginApi): string {
+export function resolveReviewAccountId(api: OpenClawPluginApi, teamId?: string): string {
   const cfg = api.runtime.config.current() as unknown as {
     bindings?: Array<{
       type?: string;
@@ -192,7 +193,8 @@ export function resolveReviewAccountId(api: OpenClawPluginApi): string {
           binding.match.accountId !== "*" &&
           !binding.match.peer &&
           !binding.match.guildId &&
-          !binding.match.teamId,
+          // A workspace-scoped binding must be the request's own workspace, when that is known.
+          (!teamId || !binding.match.teamId || binding.match.teamId === teamId),
       )
       .map((binding) => binding.match!.accountId as string),
   );
@@ -220,8 +222,9 @@ export function resolveReviewAccountId(api: OpenClawPluginApi): string {
 export async function requireSlackReviewers(
   api: OpenClawPluginApi,
   config: SlackFiConfig,
+  teamId?: string,
 ): Promise<{ reviewers: string[]; accountId: string }> {
-  const accountId = resolveReviewAccountId(api);
+  const accountId = resolveReviewAccountId(api, teamId);
   const reviewers = await fetchSlackReviewers(config, api.logger.warn);
   if (reviewers.length === 0) {
     throw new Error(

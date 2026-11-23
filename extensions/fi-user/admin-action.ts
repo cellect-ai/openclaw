@@ -662,7 +662,7 @@ export function createRequestAdminActionTool(
       }
       context.assertInvocationCurrent?.();
       if (isSlackOrigin(record.origin)) {
-        await requireSlackReviewers(api, config);
+        await requireSlackReviewers(api, config, record.origin.teamId);
       }
       const owner = adminActionStore(api);
       const durable = context.assertInvocationCurrent

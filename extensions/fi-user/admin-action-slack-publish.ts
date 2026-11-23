@@ -78,7 +78,7 @@ export async function publishSlackAdminAction(
   const justSent = new Set<string>();
   let failures = 0;
   if (isOpen(view, record)) {
-    const sendAccount = record.slackReviewAccountId ?? resolveReviewAccountId(api);
+    const sendAccount = record.slackReviewAccountId ?? resolveReviewAccountId(api, origin.teamId);
     for (const reviewer of await fetchSlackReviewers(configFromRuntime(api), api.logger.warn)) {
       if (known.has(reviewer)) {
         continue;
@@ -243,7 +243,11 @@ export async function sendSlackNotice(
   notice: { label: string; description: string },
   assertCurrent: () => void,
 ) {
-  const { reviewers, accountId: reviewAccountId } = await requireSlackReviewers(api, config);
+  const { reviewers, accountId: reviewAccountId } = await requireSlackReviewers(
+    api,
+    config,
+    origin.teamId,
+  );
   const description = notice.description
     .replace(/[\p{Cc}\p{Cf}]+/gu, " ")
     .trim()
