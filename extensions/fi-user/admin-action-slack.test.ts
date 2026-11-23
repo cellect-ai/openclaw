@@ -571,17 +571,31 @@ describe("Slack decision handler", () => {
     expect(JSON.stringify(h.updates)).not.toContain("fi/s/code");
   });
 
-  it("posts the details once in the requester's own DM when that is where they asked", async () => {
+  it("still sends the details through the private DM when the request came from that DM", async () => {
     const dmOrigin = { ...origin, channelId: dm(REQUESTER) } as SlackAdminOrigin;
     delete (dmOrigin as { threadTs?: string }).threadTs;
     const h = wiringFi(
       harness(record({ task: "company_wiring_share", preparedWiring, origin: dmOrigin })),
     );
     await click(h, ADMIN_A, "approve:ABC234:1").result;
-    expect(textsTo(h, `user:${REQUESTER}`)).toHaveLength(0);
-    const posted = textsTo(h, `channel:${dm(REQUESTER)}`);
-    expect(posted).toHaveLength(1);
-    expect(posted[0]!.text).toContain("https://fi.example.test/fi/s/code");
+    const [privately] = textsTo(h, `user:${REQUESTER}`);
+    expect(privately!.text).toContain("https://fi.example.test/fi/s/code");
+    expect(JSON.stringify(textsTo(h, `channel:${dm(REQUESTER)}`))).not.toContain("fi/s/code");
+  });
+
+  it("names neither company nor recipient in a channel thread when a wiring request is held or declined", async () => {
+    const h = harness(record({ task: "company_wiring_share", preparedWiring }));
+    await click(h, ADMIN_A, "hold:ABC234:1").result;
+    await click(h, ADMIN_B, "decline:ABC234:2").result;
+    const posts = textsTo(h, "channel:C0CHANNEL1");
+    expect(posts).toHaveLength(2);
+    expect(posts[0]!.text).toContain("On hold");
+    expect(posts[1]!.text).toContain("Declined");
+    for (const post of posts) {
+      for (const hidden of ["Company A", "other@example.test", "company-a"]) {
+        expect(post.text).not.toContain(hidden);
+      }
+    }
   });
 
   it("does not mark the link delivered when the private DM fails, and retries it by requestId", async () => {
@@ -774,5 +788,91 @@ describe("Slack notices for requests nobody can approve", () => {
     const tool = createRequestAdminActionTool(h.api, toolContext());
     await expect(tool.execute("n", request)).rejects.toThrow(/No administrator can receive/);
     expect(h.sendText).not.toHaveBeenCalled();
+  });
+});
+
+describe("Slack notice limits and rendering", () => {
+  const request = (description: string) => ({
+    task: "document_outside_grants",
+    project: "559-first",
+    description,
+  });
+
+  it("sends the same notice once, lets a different one through, and caps a requester at five an hour", async () => {
+    const h = harness(null);
+    const tool = createRequestAdminActionTool(h.api, toolContext());
+    const first = await tool.execute("n1", request("Need the Q3 lender package"));
+    expect(first.details).toMatchObject({ administratorsNotified: 2 });
+    h.sendText.mockClear();
+    const repeat = await tool.execute("n2", request("need the  Q3 lender package"));
+    expect(repeat.details).toMatchObject({
+      administratorsNotified: 0,
+      tellRequester: expect.stringContaining("already notified"),
+    });
+    expect(h.sendText).not.toHaveBeenCalled();
+    const different = await tool.execute("n3", request("A different document entirely"));
+    expect(different.details).toMatchObject({ administratorsNotified: 2 });
+    for (const n of [4, 5, 6]) {
+      await tool.execute(`n${n}`, request(`Another document ${n}`));
+    }
+    h.sendText.mockClear();
+    const sixth = await tool.execute("n7", request("One more document"));
+    expect(sixth.details).toMatchObject({
+      administratorsNotified: 0,
+      tellRequester: expect.stringContaining("already notified"),
+    });
+    expect(h.sendText).not.toHaveBeenCalled();
+  });
+
+  it("renders the requester's description in a code block, so Slack links and formats nothing", async () => {
+    const h = harness(null);
+    const tool = createRequestAdminActionTool(h.api, toolContext());
+    await tool.execute("n", request("see https://evil.example/x and *bold* ``` <!here>"));
+    const [first] = h.sendText.mock.calls.map((call) => call[0] as unknown as { text: string });
+    expect(first!.text).toMatch(
+      /```\nProject: 559-first What: see https:\/\/evil\.example\/x and \*bold\* ` ` ` &lt;!here&gt;\n```/,
+    );
+    expect(first!.text.match(/```/g)).toHaveLength(2);
+  });
+});
+
+describe("Slack publication supersession", () => {
+  it("edits a just-sent card to a neutral state when it cannot be recorded", async () => {
+    const h = harness(null, { reviewers: [ADMIN_A, ADMIN_B] });
+    const store = h.durable.namespaces.get("admin-actions")!;
+    const realGet = store.get.bind(store);
+    let sends = 0;
+    let gets = -1;
+    // The reload after a failed record update reads twice per observe, once per lookup.
+    store.get = (key: string) => {
+      const value = realGet(key) as AdminActionRecord | undefined;
+      if (gets >= 0 && value) {
+        gets += 1;
+        if (gets === 6) {
+          return { ...value, revision: (value.revision ?? 1) + 5 };
+        }
+      }
+      return value;
+    };
+    h.sendPayload.mockImplementation(async (input: { to: string }) => {
+      sends += 1;
+      if (sends === 2) {
+        const [saved] = [...store.values()] as AdminActionRecord[];
+        store.set(saved!.id, { ...saved!, status: "held", revision: 2 });
+        gets = 0;
+      }
+      return { messageId: `200.${sends}`, target: { kind: "channel", id: dm(input.to.slice(5)) } };
+    });
+    const tool = createRequestAdminActionTool(h.api, toolContext());
+    await tool.execute("r", {
+      task: "company_wiring_share",
+      companyId: "company-a",
+      recipientEmail: "other@example.test",
+    });
+    const edited = h.updates.find(
+      (update) => update.channel === dm(ADMIN_B) && update.ts === "200.2",
+    );
+    expect(String(edited?.text)).toContain("superseded");
+    expect(JSON.stringify(edited?.blocks)).not.toContain('"actions"');
   });
 });

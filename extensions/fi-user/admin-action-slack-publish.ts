@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import {
   isSlackOrigin,
@@ -92,6 +93,14 @@ export async function publishSlackAdminAction(
           if (latest && isOpen(view, latest)) {
             next = add(latest, entry);
             if (!(await transitionAdminAction(api, latest, next, assertCurrent))) {
+              // Never leave a live card that nothing recorded.
+              const superseded = "This card was superseded; see the newer card.";
+              await updateSlackMessage(api, {
+                accountId: origin.accountId,
+                ...sent,
+                text: superseded,
+                blocks: [{ type: "section", text: { type: "plain_text", text: superseded } }],
+              }).catch(() => undefined);
               throw new Error("Approval publication could not be recorded.");
             }
           } else {
@@ -160,14 +169,14 @@ async function announceOutcome(
   };
   const wiring = record.execution?.wiringReceipt;
   if (!wiring) {
-    await post(`${headline}\n${escapeSlack(card.summary)}`);
+    // A wiring request names a company and recipient: never in a channel thread.
+    const inPrivate = origin.channelId.startsWith("D");
+    await post(
+      record.preparedWiring && !inPrivate ? headline : `${headline}\n${escapeSlack(card.summary)}`,
+    );
     return;
   }
   const details = `${headline}\n${escapeSlack(wiring.companyName)}\nRecipient: ${escapeSlack(wiring.recipientEmail)}\n${wiring.url}\nExpires: ${escapeSlack(wiring.expiresAt)}`;
-  if (origin.channelId.startsWith("D")) {
-    await post(details);
-    return;
-  }
   await sendSlackDm(api, {
     accountId: origin.accountId,
     userId: origin.requesterSlackUserId,
@@ -179,6 +188,43 @@ async function announceOutcome(
   } catch {
     api.logger.warn("fi-user: wire-link delivered privately; thread note could not be posted");
   }
+}
+
+const NOTICE_COOLDOWN_MS = 30 * 60 * 1000;
+const NOTICE_WINDOW_MS = 60 * 60 * 1000;
+const NOTICE_WINDOW_CAP = 5;
+
+/** A repeat of the same notice within 30 minutes, or a sixth in an hour, sends nothing. */
+async function claimNotice(
+  api: OpenClawPluginApi,
+  config: ResolvedPluginConfig,
+  origin: SlackAdminOrigin,
+  label: string,
+  description: string,
+): Promise<boolean> {
+  const store = api.runtime.state.openKeyedStore<{ at: number }>({
+    namespace: "admin-action-notices",
+    maxEntries: 1_000,
+    defaultTtlMs: NOTICE_WINDOW_MS,
+    overflowPolicy: "reject-new",
+  });
+  const who = `${config.tenantOrgId}:${origin.requesterSlackUserId}`;
+  const digest = createHash("sha256")
+    .update(`${label}\n${description.toLowerCase().replace(/\s+/g, " ")}`)
+    .digest("hex")
+    .slice(0, 32);
+  const recent = (await store.entries()).filter((entry) => entry.key.startsWith(`count:${who}:`));
+  if (recent.length >= NOTICE_WINDOW_CAP) {
+    return false;
+  }
+  const at = { at: Date.now() };
+  if (
+    !(await store.registerIfAbsent(`dedupe:${who}:${digest}`, at, { ttlMs: NOTICE_COOLDOWN_MS }))
+  ) {
+    return false;
+  }
+  await store.registerIfAbsent(`count:${who}:${digest}`, at, { ttlMs: NOTICE_WINDOW_MS });
+  return true;
 }
 
 /**
@@ -193,14 +239,24 @@ export async function sendSlackNotice(
   assertCurrent: () => void,
 ) {
   const reviewers = await requireSlackReviewers(config, api.logger.warn);
+  const description = notice.description
+    .replace(/[\p{Cc}\p{Cf}]+/gu, " ")
+    .trim()
+    .slice(0, 500);
+  if (!(await claimNotice(api, config, origin, notice.label, description))) {
+    return {
+      status: "not_executable",
+      cardPosted: false,
+      administratorsNotified: 0,
+      tellRequester:
+        "The administrators were already notified of this request recently. Nothing was executed and nothing more was sent.",
+    };
+  }
+  // A code block keeps Slack from linking or formatting what the requester wrote.
+  const fence = "```";
   const text = [
     `<@${origin.requesterSlackUserId}> asked for: ${escapeSlack(notice.label)}`,
-    escapeSlack(
-      notice.description
-        .replace(/[\p{Cc}\p{Cf}]+/gu, " ")
-        .trim()
-        .slice(0, 500),
-    ),
+    `${fence}\n${escapeSlack(description).replaceAll(fence, "` ` `")}\n${fence}`,
     "This needs an administrator to do it (for example with the Admin agent). Nothing has been executed and there is nothing to approve here.",
   ].join("\n");
   let notified = 0;

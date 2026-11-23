@@ -611,7 +611,7 @@ export function createRequestAdminActionTool(
           requestId,
           status: recovered.execution?.wiringDelivered ? "done" : "pending_or_unconfirmed",
           tellRequester: recovered.execution?.wiringDelivered
-            ? "The approved recipient-verified link is posted in this conversation. No email or payment was sent."
+            ? `The approved recipient-verified link was ${isSlackOrigin(recovered.origin) ? "sent to the requester privately" : "posted in this conversation"}. No email or payment was sent.`
             : "No new share was created. This request is still awaiting approval or its outcome must be reconciled.",
         });
       }
