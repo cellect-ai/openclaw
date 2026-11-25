@@ -36,7 +36,10 @@ import { buildRealtimeTalkSessionContextInstructions } from "../../talk/session-
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import type { GatewayRequestContext } from "../server-methods/shared-types.js";
-import { createTalkClientAgentConsultAdmission } from "./client-agent-consult-admission.js";
+import {
+  createTalkClientAgentConsultAdmission,
+  retainDetachedLiveCallRoot,
+} from "./client-agent-consult-admission.js";
 import type {
   TalkAgentConsultRequest,
   TalkAgentConsultSource,
@@ -101,6 +104,8 @@ export function createTalkClientAgentConsultRunner(params: {
   getVoiceSessionSource?: () => ClientVoiceSessionSource | undefined;
   initialItems: Array<{ role: "user" | "assistant"; text: string }>;
   sessionCapsule?: string;
+  /** Browser calls detach custody from the creating RPC so that request can settle. */
+  detachLiveRoot?: boolean;
   runIdPrefix?: string;
   surface?: string;
   registerRun?: (params: { runId: string; assertCurrent: () => void }) => Promise<{
@@ -108,7 +113,12 @@ export function createTalkClientAgentConsultRunner(params: {
     isCurrent: (phase?: "active" | "completion") => boolean;
   }>;
 }) {
-  const runAdmitted = createTalkClientAgentConsultAdmission();
+  const liveRoot = params.detachLiveRoot
+    ? retainDetachedLiveCallRoot("talk-client-live-call")
+    : null;
+  const runAdmitted =
+    liveRoot?.runSync(() => createTalkClientAgentConsultAdmission()) ??
+    createTalkClientAgentConsultAdmission();
   const { agentId, sessionKey, canonicalKey, storePath } = params.sessionTarget;
   const getConfig = () => params.context.getRuntimeConfig?.() ?? params.config;
   const authority: TalkAgentConsultAuthority = {
@@ -699,6 +709,7 @@ export function createTalkClientAgentConsultRunner(params: {
         source,
         agentRuntime: getAgentRuntime(),
       }),
+    liveRoot,
     runArgs: (
       args: unknown,
       signal?: AbortSignal,

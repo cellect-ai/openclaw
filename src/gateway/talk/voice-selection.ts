@@ -10,12 +10,10 @@ import {
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
 import { beginLifecycleWriteCustody } from "../../infra/lifecycle-write-custody.js";
-import {
-  retainGatewayRootWorkAdmissionContinuationScope,
-  type GatewayRootWorkAdmissionContinuationScope,
-} from "../../process/gateway-work-admission.js";
+import { type GatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveGlobalMap } from "../../shared/global-singleton.js";
+import { retainDetachedLiveCallRoot } from "./client-agent-consult-admission.js";
 import { registerTalkConnectionCleanup } from "./session-registry.js";
 import type { PreparedTalkSessionTarget } from "./session-target.types.js";
 
@@ -203,7 +201,7 @@ export function registerTalkVoiceSession(
   releaseVoiceSession(sessions.get(key));
   const ownedSession: VoiceSession = {
     ...session,
-    admission: retainGatewayRootWorkAdmissionContinuationScope() ?? undefined,
+    admission: retainDetachedLiveCallRoot("talk-voice-session") ?? undefined,
     releaseCallCustody: beginLifecycleWriteCustody("talk-call"),
   };
   // Replacement tracking and the registry must retain the same exact identity.
