@@ -616,6 +616,29 @@ describe("realtime voice agent consult runtime", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
+  it("refuses a revoked caller instead of speaking a retry", async () => {
+    const { runtime, runEmbeddedAgent } = createAgentRuntime();
+    runEmbeddedAgent.mockRejectedValueOnce(
+      new Error("Talk caller source authority is no longer active"),
+    );
+
+    await expect(
+      consultRealtimeVoiceAgent({
+        cfg: {} as never,
+        agentRuntime: runtime as never,
+        logger: { warn: vi.fn() },
+        sessionKey: "agent:main:main",
+        messageProvider: "matrix",
+        lane: "talk",
+        runIdPrefix: "talk-realtime-consult:revoked",
+        args: { question: "Check the current status." },
+        transcript: [],
+        surface: "a Matrix Talk session",
+        userLabel: "Alex",
+      }),
+    ).rejects.toThrow("Talk caller source authority is no longer active");
+  });
+
   it("returns a speakable failure when an embedded consult rejects", async () => {
     const warn = vi.fn();
     const { runtime, runEmbeddedAgent } = createAgentRuntime();

@@ -181,6 +181,22 @@ export function buildRealtimeVoiceAgentToolAuthorityOverlay(params: {
   };
 }
 
+/** A dead caller is a refusal, not a speakable model failure. */
+function isCallerAuthorityRefusal(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : "";
+  return (
+    message.startsWith("Talk caller source ") ||
+    message.startsWith("Talk consultation source ") ||
+    message.startsWith("Gateway caller authority ") ||
+    message.startsWith("Gateway device source ") ||
+    message.startsWith("operator execution authority ") ||
+    message.startsWith("operator source authority ") ||
+    message.startsWith("operator source identity changed") ||
+    message.startsWith("operator profile is unavailable") ||
+    message.startsWith("Your operator role changed")
+  );
+}
+
 function resolveRealtimeVoiceConsultInterruption(params: {
   abortSignal: AbortSignal;
   fallbackText?: string;
@@ -602,7 +618,7 @@ export async function consultRealtimeVoiceAgent(params: {
       let result: Awaited<typeof runPromise>;
       try {
         result = await runPromise;
-      } catch {
+      } catch (error) {
         const interruption = resolveRealtimeVoiceConsultInterruption({
           abortSignal,
           fallbackText: params.fallbackText,
@@ -610,6 +626,9 @@ export async function consultRealtimeVoiceAgent(params: {
         });
         if (interruption) {
           return interruption;
+        }
+        if (isCallerAuthorityRefusal(error)) {
+          throw error;
         }
         params.logger.warn("[talk] agent consult failed before producing a speakable result");
         return {
