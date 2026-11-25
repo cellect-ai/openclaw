@@ -11,6 +11,9 @@ import type { FailoverReason } from "./signal.js";
 
 const ABORT_TIMEOUT_RE = /request was aborted|request aborted/i;
 
+/** Host-authored planner diagnostic that names a saved login; never provider reply copy. */
+export const AUTH_PROFILE_COOLDOWN_ERROR_CODE = "auth_profile_cooldown";
+
 export type CliTimeoutContext = {
   mode: "overall" | "no-output";
   timeoutSeconds: number;

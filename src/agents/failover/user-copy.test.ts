@@ -41,6 +41,9 @@ describe("failover user copy", () => {
     expect(renderFailoverCodeUserCopy("selected_auth_profile_unavailable")).toBe(
       "This saved login isn't available. Choose another login under Models in the Control UI or run `openclaw configure`.",
     );
+    expect(renderFailoverCodeUserCopy("auth_profile_cooldown")).toBe(
+      "⚠️ The AI service needs a short break. Please try again in a few minutes.",
+    );
     expect(renderFailoverCodeUserCopy("plugin_selected_profile_unavailable")).toBeUndefined();
     expect(
       renderFailoverCodeUserCopy({ code: "selected_auth_profile_unavailable" }),
@@ -93,6 +96,50 @@ describe("failover user copy", () => {
     expect(renderFormatErrorCopy(raw)).toBe(
       "The AI service couldn't accept this request. Try a new conversation with /new, or choose another model in the Control UI.",
     );
+  });
+
+  it("keeps a saved-login cooldown diagnostic out of the rate-limit reply", () => {
+    const diagnostic =
+      'Auth profile "openai:person@example.com" is temporarily unavailable for openai/gpt-6.1-sol.';
+    const friendly = "⚠️ The AI service needs a short break. Please try again in a few minutes.";
+    expect(
+      renderRateLimitReplyCopy({
+        message: diagnostic,
+        reason: "rate_limit",
+        provider: "openai",
+      }),
+    ).toBe(friendly);
+    expect(
+      renderRateLimitReplyCopy({
+        message: `All models failed (1): openai/gpt-6.1-sol: ${diagnostic}`,
+        reason: "rate_limit",
+        provider: "openai",
+        attempts: [
+          {
+            provider: "openai",
+            model: "gpt-6.1-sol",
+            reason: "rate_limit",
+            error: diagnostic,
+          },
+        ],
+      }),
+    ).toBe(friendly);
+    expect(
+      renderRateLimitReplyCopy({ message: diagnostic, reason: "rate_limit" }).includes(
+        "person@example.com",
+      ),
+    ).toBe(false);
+  });
+
+  it("still forwards a provider-authored OpenAI usage hint", () => {
+    const hint = "You've hit your usage limit. Try again in 3 hours.";
+    expect(
+      renderRateLimitReplyCopy({
+        message: hint,
+        reason: "rate_limit",
+        provider: "openai",
+      }),
+    ).toBe(`⚠️ ${hint}`);
   });
 
   it("renders structured cooldown durations and exhausted model sets", () => {

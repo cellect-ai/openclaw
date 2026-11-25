@@ -17,6 +17,7 @@ import { formatExecDeniedUserMessage } from "../exec-approval-result.js";
 import type { CliTimeoutContext, FallbackAttemptRecord } from "../failover-error.js";
 import { ERROR_DETAILS_HINT, ERROR_PREFIX_RE } from "./assistant-request-failure-copy.js";
 import { classifyFailoverReasonCore } from "./classify-core.js";
+import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "./error.js";
 import {
   isPeriodicUsageLimitErrorMessage,
   isProviderCompletedErrorFinishReasonMessage,
@@ -37,7 +38,9 @@ const SELECTED_AUTH_PROFILE_UNAVAILABLE_USER_TEXT =
 export const renderFailoverCodeUserCopy = (code: unknown): string | undefined =>
   code === "selected_auth_profile_unavailable"
     ? SELECTED_AUTH_PROFILE_UNAVAILABLE_USER_TEXT
-    : undefined;
+    : code === AUTH_PROFILE_COOLDOWN_ERROR_CODE
+      ? RATE_LIMIT_ERROR_USER_MESSAGE
+      : undefined;
 const MODEL_CAPACITY_ERROR_USER_MESSAGE =
   "⚠️ Selected model is at capacity. Try a different model, or wait and retry.";
 const OVERLOADED_ERROR_USER_MESSAGE =
@@ -266,7 +269,7 @@ export function renderSanitizedUserFacingText(
 }
 
 export const GENERIC_EXTERNAL_RUN_FAILURE_TEXT =
-  "⚠️ OpenClaw couldn't finish this request. Check the conversation before trying again. For details, open Settings → Logs in the Control UI or run `openclaw logs --follow`.";
+  "⚠️ I couldn't finish that. Check the conversation, then try again.";
 // A failed background turn can have partial effects; it does not establish chat health.
 const HEARTBEAT_FAILURE_LEAD = "⚠️ The background check did not complete.";
 const HEARTBEAT_FAILURE_LOG_HINT = "Troubleshooting: run `openclaw logs --follow` in a terminal.";
@@ -346,6 +349,14 @@ export function resolveProviderRequestFailureCopy(params: {
 
 export type ReplyFallbackAttempt = FallbackAttemptRecord & { authMode?: string };
 
+const AUTH_PROFILE_COOLDOWN_DIAGNOSTIC_RE =
+  /Auth profile "[^"\r\n]{1,240}" is temporarily unavailable for \S+/;
+
+/** Saved-login cooldown text is a host diagnostic. Provider usage hints stay visible. */
+function isAuthProfileCooldownDiagnostic(text: string): boolean {
+  return AUTH_PROFILE_COOLDOWN_DIAGNOSTIC_RE.test(text);
+}
+
 function extractCodexUsageLimitErrorMessage(
   attempts: readonly ReplyFallbackAttempt[],
   directMessage: string,
@@ -355,11 +366,18 @@ function extractCodexUsageLimitErrorMessage(
 ): string | undefined {
   const attempt = attempts.find(
     (candidate) =>
-      candidate.provider === "openai" && candidate.reason === "rate_limit" && candidate.error,
+      candidate.provider === "openai" &&
+      candidate.reason === "rate_limit" &&
+      Boolean(candidate.error) &&
+      !isAuthProfileCooldownDiagnostic(candidate.error ?? ""),
   );
   const text =
     attempt?.error ??
-    (directProvider === "openai" && directReason === "rate_limit" ? directMessage : undefined);
+    (directProvider === "openai" &&
+    directReason === "rate_limit" &&
+    !isAuthProfileCooldownDiagnostic(directMessage)
+      ? directMessage
+      : undefined);
   if (!text) {
     return undefined;
   }
