@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { beginLifecycleWriteCustody } from "../../../infra/lifecycle-write-custody.js";
 import { retainGatewayRootWorkAdmissionContinuationScope } from "../../../process/gateway-work-admission.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../../talk/agent-consult-tool.js";
 import { buildRealtimeVoiceAgentCancelProviderResult } from "../../../talk/agent-run-control-shared.js";
@@ -672,6 +673,9 @@ export function createTalkRealtimeRelaySession(
     runAuthority: params.runAuthority,
     failSession,
   };
+  relay.releaseDrainCustody = relay.cleanupAdmission
+    ? beginLifecycleWriteCustody("talk-final-persistence")
+    : undefined;
   relayRef.current = relay;
   adoptTalkRealtimeRelaySession(relay, {
     ...voiceSelection,

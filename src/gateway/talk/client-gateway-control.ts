@@ -61,6 +61,8 @@ export function createTalkClientGatewayControlOwner(
   let closing: Promise<void> | undefined;
   // A disconnect has no RPC root; the creating root keeps provider teardown in drain custody.
   let cleanupAdmission: ReturnType<typeof retainGatewayRootWorkAdmissionContinuationScope>;
+  // A live call is drain custody. Close releases it only after provider and transcript succeed.
+  let releaseLiveCustody: ((failure?: unknown) => void) | undefined;
   const lifetime = new AbortController();
   const { signal } = lifetime;
   let transcriptSequence = 0;
@@ -633,6 +635,7 @@ export function createTalkClientGatewayControlOwner(
           .then(
             () => {
               releaseFinalPersistence?.();
+              releaseLiveCustody?.();
               cleanupAdmission?.release();
               pendingOwners.delete(owner);
             },
@@ -656,6 +659,9 @@ export function createTalkClientGatewayControlOwner(
   // startup succeeds, so a failed new transport cannot evict the current one.
   owner.assertOpen();
   cleanupAdmission = retainGatewayRootWorkAdmissionContinuationScope();
+  releaseLiveCustody = cleanupAdmission
+    ? beginLifecycleWriteCustody("talk-final-persistence")
+    : undefined;
   pendingOwners.add(owner);
   registerTalkConnectionCleanup(params.connId, "browser-control", async () => {
     const pendingCloses: Promise<void>[] = [];

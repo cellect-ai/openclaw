@@ -154,6 +154,7 @@ export function finishRelaySessionClose(
         // A failed provider close remains uncertain, even if record close succeeded.
         if (!providerCloseFailed) {
           releaseFinalPersistence?.();
+          session.releaseDrainCustody?.();
           session.cleanupAdmission?.release();
         }
       },

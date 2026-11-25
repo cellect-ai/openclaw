@@ -124,6 +124,8 @@ export type RelayAgentRunRegistration = {
 export type RelaySession = {
   /** Teardown custody is separate from live call/presentation authority. */
   cleanupAdmission?: GatewayRootWorkAdmissionContinuationScope;
+  /** Live call blocks drain until provider and transcript close succeed. */
+  releaseDrainCustody?: (failure?: unknown) => void;
   getToolAuthorityOverlay?: (
     authority?: TalkAgentConsultAuthority,
     source?: "reply" | "attempt",
