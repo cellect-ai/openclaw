@@ -1,3 +1,4 @@
+import type { GatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
 import type {
   ReplyToolAuthorityOverlay,
   SessionControllerInput,
@@ -85,6 +86,8 @@ export type TalkClientGatewayControlOptions = {
   assertConnectionOpen?: () => void;
   runToolAgentConsult: ReusableTalkAgentConsult;
   runAgentConsult: LifecycleBoundTalkAgentConsult;
+  /** Call root detached from the creating RPC. Close releases it with the other custody. */
+  liveRoot?: GatewayRootWorkAdmissionContinuationScope | null;
   appendTranscript: (entry: {
     entryId: string;
     role: "user" | "assistant";

@@ -320,6 +320,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         getVoiceSessionSource: () => (logicalSessionCreated ? voiceSessionSource : undefined),
         initialItems,
         sessionCapsule: params.sessionCapsule,
+        detachLiveRoot: true,
       });
       const gatewayControlOwner = createTalkClientGatewayControlOwner({
         voiceSessionId: activeVoiceSessionId,
@@ -339,6 +340,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         },
         runToolAgentConsult: consultRunner.runArgs,
         runAgentConsult: consultRunner.runOwnedArgs,
+        liveRoot: consultRunner.liveRoot,
         getToolAuthorityOverlay: (source) =>
           consultRunner.getToolAuthorityOverlay(undefined, source),
         appendTranscript: ({ entryId, role, text }) =>

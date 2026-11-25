@@ -658,7 +658,7 @@ export function createTalkClientGatewayControlOwner(
   // Track creation before the provider resolves. Replacement activates only after
   // startup succeeds, so a failed new transport cannot evict the current one.
   owner.assertOpen();
-  cleanupAdmission = retainGatewayRootWorkAdmissionContinuationScope();
+  cleanupAdmission = params.liveRoot ?? retainGatewayRootWorkAdmissionContinuationScope();
   releaseLiveCustody = cleanupAdmission
     ? beginLifecycleWriteCustody("talk-final-persistence")
     : undefined;
