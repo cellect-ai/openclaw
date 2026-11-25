@@ -141,9 +141,22 @@ export function prepareSessionMutationAuthorizationRequest(
   const bindsProgressLifecycle =
     params.method === "progressCard.put" || params.method === "progressCard.refresh";
   // Administrator access still needs the exact Talk target for transport ownership.
-  const bindsTalkTarget =
-    resolveTalkSessionTargetInput(params.method, params.requestParams, params.client?.connId) !==
-    undefined;
+  // A foreign relay owner throws before suspension admission. That refusal is the
+  // request error; it must not escape as an uncaught dispatch failure.
+  let bindsTalkTarget = false;
+  try {
+    bindsTalkTarget =
+      resolveTalkSessionTargetInput(params.method, params.requestParams, params.client?.connId) !==
+      undefined;
+  } catch (error) {
+    return {
+      ok: false as const,
+      error: errorShape(
+        ErrorCodes.INVALID_REQUEST,
+        String(error instanceof Error ? error.message : error),
+      ),
+    };
+  }
   const adminBypass = isGatewayAdmin(params.client) && !authorizesAgentRun;
   if (
     !adminBypass &&
