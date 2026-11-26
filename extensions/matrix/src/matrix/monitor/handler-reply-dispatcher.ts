@@ -311,7 +311,7 @@ export function createMatrixReplyDispatcher(config: {
       return {
         ...prepared,
         text,
-        ...(threadTarget && !explicitReply ? { replyToId: null } : {}),
+        ...(threadTarget && !explicitReply ? { replyToId: undefined } : {}),
         channelData: {
           ...prepared.channelData,
           matrix: {
