@@ -122,6 +122,18 @@ describe("source-authorized Matrix continuation", () => {
     });
     expect(route.route.sessionKey).toBe(binding.targetSessionKey);
     expect(route.route.agentId).toBe("admin");
+    for (const threadId of ["$continuation-a", "$continuation-b"]) {
+      const continuation = await resolveMatrixInboundRouteAsync({
+        cfg,
+        accountId: binding.accountId,
+        roomId: params.roomId,
+        senderId: params.senderId,
+        isDirectMessage: false,
+        threadId,
+        resolveAgentRoute,
+      });
+      expect(continuation.route.sessionKey).toBe(binding.targetSessionKey);
+    }
     expect(getMatrixProjectionStatus(params.roomId)).toMatchObject({
       targetSessionKey: binding.targetSessionKey,
       threadRootEventId: "$root",

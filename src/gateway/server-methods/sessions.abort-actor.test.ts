@@ -106,6 +106,8 @@ it.each([
   "route-replaced-in-membership",
   "plugin-replaced-before-abort",
   "route-replaced-before-abort",
+  "plugin-replaced-exact-run",
+  "route-replaced-exact-run",
   "no-active",
   "foreign-queued-default",
   "foreign-queued-false",
@@ -159,8 +161,9 @@ it.each([
           const read = await inspect([]);
           return inputs.map(() => () => {
             read();
-            if (generation !== native.routeGeneration)
+            if (generation !== native.routeGeneration) {
               throw new Error("Matrix Talk binding owner changed");
+            }
             return native.owner();
           });
         },
@@ -172,8 +175,12 @@ it.each([
       if (mode === "issuer-revoked") {
         process.env.OPENCLAW_CONVERSATION_CONTROL_ISSUER_DEVICE_IDS = "";
       }
-      if (mode === "plugin-replaced-in-membership") native.plugin = {};
-      if (mode === "route-replaced-in-membership") native.routeGeneration += 1;
+      if (mode === "plugin-replaced-in-membership") {
+        native.plugin = {};
+      }
+      if (mode === "route-replaced-in-membership") {
+        native.routeGeneration += 1;
+      }
       return mode !== "not-member";
     });
     const cfg = { agents: { entries: { main: {} } } };
@@ -206,7 +213,10 @@ it.each([
       });
     }
     const lateRevocation =
-      mode === "plugin-replaced-before-abort" || mode === "route-replaced-before-abort";
+      mode === "plugin-replaced-before-abort" ||
+      mode === "route-replaced-before-abort" ||
+      mode === "plugin-replaced-exact-run" ||
+      mode === "route-replaced-exact-run";
     const capturedForStop = vi.fn();
     if (lateRevocation) {
       const service = {};
@@ -221,8 +231,11 @@ it.each([
           // commits its effects. It may not retain a replaced plugin/route.
           expect(native.member).toHaveBeenCalledOnce();
           capturedForStop();
-          if (mode === "plugin-replaced-before-abort") native.plugin = {};
-          else native.routeGeneration += 1;
+          if (mode === "plugin-replaced-before-abort" || mode === "plugin-replaced-exact-run") {
+            native.plugin = {};
+          } else {
+            native.routeGeneration += 1;
+          }
           return {
             runIds: [runId],
             executing: true,
@@ -335,7 +348,9 @@ it.each([
         activeWork = withSessionTurn(
           { ...target, sessionId, controllerInput: registration.entry.input },
           async (operation, signal) => {
-            if (!operation) throw new Error("Missing native operation");
+            if (!operation) {
+              throw new Error("Missing native operation");
+            }
             if (mode !== "preexecution") {
               markReplyOperationExecutionStarted(operation);
               operation.setPhase("running");
@@ -345,7 +360,9 @@ it.each([
             const onAbort = () => releaseActive.resolve();
             signal.addEventListener("abort", onAbort, { once: true });
             try {
-              if (!signal.aborted) await releaseActive.promise;
+              if (!signal.aborted) {
+                await releaseActive.promise;
+              }
             } finally {
               signal.removeEventListener("abort", onAbort);
             }
@@ -381,7 +398,9 @@ it.each([
             mode === "same-device-queued" ? deviceId : "b".repeat(64),
           )
         : undefined;
-      if (foreign && !foreign.registered) throw new Error("Expected native pending source");
+      if (foreign && !foreign.registered) {
+        throw new Error("Expected native pending source");
+      }
       if (mode === "aliased-queued-controller") {
         // The old two-map alias is represented by one exact native input. A
         // duplicate transport registration must not promote that queued source.
@@ -401,6 +420,9 @@ it.each([
             ...(mode === "clear-queued-rejected" ? { clearQueued: true } : {}),
             ...(mode === "explicit-pending" ? { runId: foreignRunId } : {}),
             ...(mode === "explicit-provider-only" ? { runId } : {}),
+            ...(mode === "plugin-replaced-exact-run" || mode === "route-replaced-exact-run"
+              ? { runId }
+              : {}),
           },
         },
         client,
@@ -431,14 +453,17 @@ it.each([
         );
       } else if (lateRevocation) {
         const failure = await dispatchOutcome;
+        expect(capturedForStop).toHaveBeenCalled();
+        expect(registration?.controller.signal.aborted).toBe(false);
         // Later native cancellation owners may encode a failure or propagate
         // it to the socket. Neither path can acknowledge a successful Stop.
-        if (failure === undefined) expect(respond.mock.calls[0]?.[0]).toBe(false);
-        else
+        if (failure === undefined) {
+          expect(respond.mock.calls[0]?.[0]).toBe(false);
+        } else {
           expect(failure).toEqual(
             expect.objectContaining({ message: expect.stringContaining("owner changed") }),
           );
-        expect(capturedForStop).toHaveBeenCalled();
+        }
       } else {
         expect(await dispatchOutcome).toBeUndefined();
       }
@@ -533,8 +558,10 @@ it.each([
             expect(respond.mock.calls[0]?.[0]).toBe(false);
           }
           expect(registration?.controller.signal.aborted).toBe(false);
+          // A start event clears the persisted terminal status; active state is
+          // owned by the live run, not a stored "running" status.
+          expect(loadSessionEntry(target)?.status).toBeUndefined();
           expect(loadSessionEntry(target)).toMatchObject({
-            status: "running",
             lifecycleRunId: runId,
             abortedLastRun: false,
           });
@@ -556,7 +583,9 @@ it.each([
     } finally {
       stopEvents();
       releaseActive.resolve();
-      if (activeWork) await activeWork;
+      if (activeWork) {
+        await activeWork;
+      }
       registration?.cleanup();
       foreign?.cleanup();
       await transport.stop();
