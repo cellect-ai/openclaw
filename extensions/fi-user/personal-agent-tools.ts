@@ -197,12 +197,21 @@ export function createPersonalAgentTools(api: OpenClawPluginApi, context: Contex
       description:
         "Finish this review exactly once and last. For a routine review record checkpoints, then submit a short briefing (up to 4000 characters) or silent when appropriate. For an explicit read-only full sweep, submit the complete briefing (up to 24,000 characters); Fi retains that sweep privately. Include every enabled source with read/partial/unavailable state. After acceptance call no more tools.\n" +
         "disposition is briefing or silent; silent has empty text. sourceStatus: one entry per enabled source id, status read, partial or unavailable, " +
-        "and an optional reason of at most 300 characters (a short phrase, not the findings).\n" +
+        "and an optional reason of at most 300 characters (a short phrase, not the findings). For a briefing, when the owner's profile requests GenUI, include openUI {placement, program} beside a concise readable text fallback. Omit openUI for a silent pass. Use inline Choices for a current decision and collapsed Disclosure for supporting detail. The combined report must fit its limit.\n" +
         'Example: {"disposition":"silent","text":"","sourceStatus":[{"id":"own-main","status":"read"},{"id":"own-mail","status":"partial","reason":"Second page throttled"}]}',
       parameters: Type.Object(
         {
           disposition: Type.Union([Type.Literal("briefing"), Type.Literal("silent")]),
           text: Type.String({ maxLength: 24000 }),
+          openUI: Type.Optional(
+            Type.Object(
+              {
+                placement: Type.Union([Type.Literal("inline"), Type.Literal("workspace")]),
+                program: Type.String({ minLength: 1, maxLength: 8192 }),
+              },
+              { additionalProperties: false },
+            ),
+          ),
           sourceStatus: Type.Array(
             Type.Object(
               {

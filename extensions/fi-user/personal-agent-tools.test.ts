@@ -100,18 +100,16 @@ describe("personal review tools", () => {
     expect(Value.Check(report.parameters as TSchema, reportExample)).toBe(true);
     expect(report.description).toContain("at most 300 characters");
     const status = { id: "own-main", status: "partial" as const };
-    expect(
-      Value.Check(report.parameters as TSchema, {
+    for (const [length, valid] of [
+      [300, true],
+      [301, false],
+    ] as const) {
+      const candidate = {
         ...reportExample,
-        sourceStatus: [{ ...status, reason: "x".repeat(300) }],
-      }),
-    ).toBe(true);
-    expect(
-      Value.Check(report.parameters as TSchema, {
-        ...reportExample,
-        sourceStatus: [{ ...status, reason: "x".repeat(301) }],
-      }),
-    ).toBe(false);
+        sourceStatus: [{ ...status, reason: "x".repeat(length) }],
+      };
+      expect(Value.Check(report.parameters as TSchema, candidate)).toBe(valid);
+    }
     const byAction = (name: string, action: string) =>
       examples(name).find((e) => e.action === action);
     const items = tools.find((t) => t.name === "fi_user_work_items")!;
@@ -183,7 +181,8 @@ describe("personal review tools", () => {
     expect(createPersonalAgentTools(api, { ...review, runId: undefined })).toEqual([]);
   });
   it("passes a full sweep report through unchanged without an operation envelope", async () => {
-    const report = { disposition: "briefing", text: "Item status\n".repeat(460), sourceStatus: [] };
+    const openUI = { placement: "inline", program: 'root = View("Desk", [])' };
+    const report = { disposition: "briefing", text: "x".repeat(5000), sourceStatus: [], openUI };
     await tool("fi_user_review_report").execute("call-1", report);
     expect(Value.Check(tool("fi_user_review_report").parameters as TSchema, report)).toBe(true);
     expect(delegatedFetch.mock.calls[0]![2]).toBe("/api/shape/personal-agent/report");
