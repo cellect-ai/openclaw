@@ -75,6 +75,18 @@ it("does not let a caller choose another replay key for the accepted report", as
   expect(first?.[0].idempotencyKey).toBeTypeOf("string");
   expect(second?.[0].idempotencyKey).toBe(first?.[0].idempotencyKey);
 });
+it("delivers the verified presentation and refuses one changed during publication", async () => {
+  const presentation = { body: "Review", openUI: { version: 1 } };
+  resolve.mockResolvedValue({ ...owner, presentation });
+  expect((await call()).mock.calls[0]?.[0]).toBe(true);
+  expect(deliver).toHaveBeenCalledWith(
+    expect.objectContaining({ resultText: "Review", presentation: presentation.openUI }),
+  );
+  resolve
+    .mockResolvedValueOnce({ ...owner, presentation })
+    .mockResolvedValueOnce({ ...owner, presentation: { ...presentation, body: "Changed" } });
+  expect((await call()).mock.calls[0]?.[0]).toBe(false);
+});
 it.each([
   { roomId: "!changed:example.test" },
   { ownerEmail: "other@example.test" },

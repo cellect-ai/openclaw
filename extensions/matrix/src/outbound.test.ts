@@ -87,6 +87,36 @@ describe("matrixOutbound cfg threading", () => {
     mocks.sendPollMatrix.mockResolvedValue({ eventId: "$poll", roomId: "!room:example" });
   });
 
+  it("requires the gateway-owned dependency to attach a Desk presentation", async () => {
+    const openUI = { version: 1, placement: "inline", document: { title: "Desk" } };
+    const payload = { text: "Review", channelData: { matrix: { personalReview: true } } };
+    const presentation = { body: "Review", openUI };
+    await sendPayload(payload, { deps: { matrixPersonalReviewPresentation: presentation } });
+    expectSend(mocks.sendMessageMatrix, "Review", {
+      extraContent: { "com.cellect.openui": openUI },
+    });
+    mocks.sendMessageMatrix.mockClear();
+    await sendPayload(payload);
+    expectSend(mocks.sendMessageMatrix, "Review", { extraContent: undefined });
+    await expect(
+      sendPayload({ text: "Review" }, { deps: { matrixPersonalReviewPresentation: presentation } }),
+    ).rejects.toThrow("personal_review_presentation_marker_missing");
+    await expect(
+      sendPayload(
+        { ...payload, text: "Changed" },
+        { deps: { matrixPersonalReviewPresentation: presentation } },
+      ),
+    ).rejects.toThrow("personal_review_presentation_changed");
+    await expect(
+      matrixOutbound.sendText!({
+        cfg,
+        to,
+        text: "Review",
+        deps: { matrixPersonalReviewPresentation: presentation },
+      }),
+    ).rejects.toThrow("personal_review_presentation_requires_payload");
+  });
+
   it("makes progress for fractional limits and keeps a split fence balanced", () => {
     const chunker = matrixOutbound.chunker!;
     expect(chunker("ABCD", 0.5)).toEqual(["A", "B", "C", "D"]);

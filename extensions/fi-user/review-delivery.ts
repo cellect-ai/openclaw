@@ -11,7 +11,12 @@ export async function resolvePersonalReviewDelivery(
     resultText: string;
   },
   signal?: AbortSignal,
-): Promise<{ ownerEmail: string; roomId: string; jobId: string }> {
+): Promise<{
+  ownerEmail: string;
+  roomId: string;
+  jobId: string;
+  presentation?: { body: string; openUI: Record<string, unknown> };
+}> {
   const raw = cfg.plugins?.entries?.["fi-user"]?.config as PluginConfig | undefined;
   // Delivery requires explicit private routing; resolver defaults do not enroll it.
   // Reject raw operator configuration before normalization can discard unknown values.
@@ -54,5 +59,24 @@ export async function resolvePersonalReviewDelivery(
   ) {
     throw new Error("review_delivery_forbidden");
   }
-  return { ownerEmail: data.ownerEmail, roomId: data.roomId, jobId: data.jobId };
+  const presentation = data.presentation;
+  if (
+    presentation !== undefined &&
+    (!presentation ||
+      typeof presentation !== "object" ||
+      Array.isArray(presentation) ||
+      typeof (presentation as Record<string, unknown>).body !== "string" ||
+      !(presentation as Record<string, unknown>).openUI ||
+      typeof (presentation as Record<string, unknown>).openUI !== "object" ||
+      Array.isArray((presentation as Record<string, unknown>).openUI))
+  )
+    throw new Error("review_delivery_forbidden");
+  return {
+    ownerEmail: data.ownerEmail,
+    roomId: data.roomId,
+    jobId: data.jobId,
+    ...(presentation
+      ? { presentation: presentation as { body: string; openUI: Record<string, unknown> } }
+      : {}),
+  };
 }

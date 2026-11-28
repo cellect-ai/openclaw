@@ -32,6 +32,7 @@ export async function publishPersonalReviewReport(params: {
   resultText: string;
   idempotencyKey: string;
   assertOwnerCurrent: () => Promise<void>;
+  presentation?: Record<string, unknown>;
   signal?: AbortSignal;
 }) {
   const assertActive = () => params.signal?.throwIfAborted();
@@ -105,7 +106,22 @@ export async function publishPersonalReviewReport(params: {
       conversationKind: "channel",
     },
     content: params.resultText,
-    payloads: [{ text: params.resultText }],
+    payloads: [
+      {
+        text: params.resultText,
+        ...(params.presentation ? { channelData: { matrix: { personalReview: true } } } : {}),
+      },
+    ],
+    ...(params.presentation
+      ? {
+          deps: {
+            matrixPersonalReviewPresentation: {
+              body: params.resultText,
+              openUI: params.presentation,
+            },
+          },
+        }
+      : {}),
     gatewayOwnedDelivery: true,
     idempotencyKey: params.idempotencyKey,
     deliveryIntentId: params.idempotencyKey,

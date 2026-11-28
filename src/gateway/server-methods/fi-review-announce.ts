@@ -35,7 +35,8 @@ export const fiReviewAnnounceHandlers: GatewayRequestHandlers = {
           if (
             latest.ownerEmail !== owner.ownerEmail ||
             latest.roomId !== owner.roomId ||
-            latest.jobId !== owner.jobId
+            latest.jobId !== owner.jobId ||
+            JSON.stringify(latest.presentation) !== JSON.stringify(owner.presentation)
           ) {
             throw new Error("review_destination_changed");
           }
@@ -45,10 +46,11 @@ export const fiReviewAnnounceHandlers: GatewayRequestHandlers = {
         const result = await publishPersonalReviewReport({
           getConfig: getRuntimeConfig,
           owner,
-          resultText: params.resultText,
+          resultText: owner.presentation?.body ?? params.resultText,
           idempotencyKey: key,
           signal,
           assertOwnerCurrent: beforeDelivery,
+          ...(owner.presentation ? { presentation: owner.presentation.openUI } : {}),
         });
         respond(true, result);
       } catch {

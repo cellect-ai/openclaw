@@ -99,6 +99,7 @@ beforeEach(() => {
               deliveryCapabilities: {
                 durableFinal: {
                   text: true,
+                  payload: true,
                   thread: true,
                   messageSendingHooks: true,
                   afterCommit: true,
@@ -115,6 +116,17 @@ beforeEach(() => {
                   ...(input.threadId != null ? { threadId: input.threadId } : {}),
                 });
               },
+              sendPayload: async (input) => {
+                await beforeEffect();
+                await input.onPlatformSendDispatch?.();
+                return platformSend({
+                  text: input.payload.text,
+                  to: input.to,
+                  accountId: input.accountId,
+                  ...(input.threadId != null ? { threadId: input.threadId } : {}),
+                  presentation: input.deps?.matrixPersonalReviewPresentation,
+                });
+              },
             },
           }),
           groups: { resolveCanonicalThreadId: canonicalThread },
@@ -123,12 +135,13 @@ beforeEach(() => {
             durableFinal: {
               capabilities: {
                 text: true,
+                payload: true,
                 thread: true,
                 messageSendingHooks: true,
                 afterCommit: true,
                 reconcileUnknownSend: true,
               },
-              reconcileUnknownSendKinds: { text: true },
+              reconcileUnknownSendKinds: { text: true, payload: true },
               reconcileUnknownSend: async () => null,
             },
           },
@@ -168,6 +181,39 @@ it("publishes the frozen body through the real durable native owner with identif
   expect(await loadCompletedDeliveryReceipt(key, fixture.tmpDir())).toMatchObject({
     platformMessageId: "$native-report:example.test",
   });
+});
+it("publishes a structured review through the durable owner and records its transcript", async () => {
+  canonicalThread.mockResolvedValue("$root");
+  const presentation = { version: 1, program: "example" };
+  const publishStructured = () =>
+    publishPersonalReviewReport({
+      getConfig: () => ({}),
+      owner,
+      resultText: report,
+      idempotencyKey: key,
+      assertOwnerCurrent: current,
+      presentation,
+    });
+  await expect(publishStructured()).resolves.toMatchObject({
+    path: "direct",
+    messageId: "$native-report:example.test",
+  });
+  expect(platformSend).toHaveBeenCalledWith({
+    text: report,
+    to: owner.roomId,
+    accountId: "fi-user",
+    threadId: "$root",
+    presentation: { body: report, openUI: presentation },
+  });
+  expect(await loadCompletedDeliveryReceipt(key, fixture.tmpDir())).toMatchObject({
+    platformMessageId: "$native-report:example.test",
+  });
+  await publishStructured();
+  expect(platformSend).toHaveBeenCalledTimes(1);
+  expect(await reportMessages("$root")).toEqual([
+    expect.objectContaining({ message: expect.objectContaining({ role: "assistant" }) }),
+  ]);
+  expect(current.mock.calls.length).toBeGreaterThanOrEqual(3);
 });
 it("reuses a completed native receipt without republishing the same job", async () => {
   await publish();

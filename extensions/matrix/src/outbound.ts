@@ -299,6 +299,9 @@ async function sendMatrixOutbound(
     "mediaUrl" | "mediaLocalRoots" | "mediaReadFile" | "mediaAccess"
   >,
 ) {
+  if (asOptionalRecord(ctx.deps)?.matrixPersonalReviewPresentation) {
+    throw new Error("personal_review_presentation_requires_payload");
+  }
   const send =
     resolveOutboundSendDep<typeof sendMessageMatrix>(ctx.deps, "matrix") ?? sendMessageMatrix;
   const result = await send(ctx.to, ctx.text, {
@@ -361,6 +364,25 @@ export const matrixOutbound: ChannelOutboundAdapter = {
     const payloadText = resolveMatrixPayloadText(payload);
     const { [MATRIX_REPLY_TO_TRIGGER_CONTENT_KEY]: terminalTrigger, ...firstContent } =
       resolveMatrixExtraContent(payload) ?? {};
+    // Only the gateway's verified Desk delivery injects this dependency. Model-authored
+    // channelData alone cannot put a structured document into a Matrix event.
+    const personalReview = asOptionalRecord(
+      asOptionalRecord(deps)?.matrixPersonalReviewPresentation,
+    );
+    const reviewMarker =
+      asOptionalRecord(asOptionalRecord(payload.channelData)?.matrix)?.personalReview === true;
+    if (personalReview && !reviewMarker)
+      throw new Error("personal_review_presentation_marker_missing");
+    if (personalReview && reviewMarker) {
+      if (
+        typeof personalReview.body !== "string" ||
+        personalReview.body.trim() !== payload.text?.trim() ||
+        !asOptionalRecord(personalReview.openUI)
+      ) {
+        throw new Error("personal_review_presentation_changed");
+      }
+      firstContent["com.cellect.openui"] = personalReview.openUI;
+    }
     const sendOptions = {
       cfg,
       mediaAccess,

@@ -111,4 +111,24 @@ describe("accepted review delivery uses canonical Fi tenant configuration", () =
       resolvePersonalReviewDelivery(config({ ...routing, tenantOrgId: "org-a" }), input),
     ).rejects.toThrow("review_delivery_forbidden");
   });
+
+  it("accepts a verified presentation and rejects malformed presentations", async () => {
+    const clientConfig = config({ ...routing, tenantOrgId: "org-a" });
+    const presentation = { body: "Review", openUI: { version: 1, document: {} } };
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ ok: true, ...owner, presentation })),
+    );
+    await expect(resolvePersonalReviewDelivery(clientConfig, input)).resolves.toEqual({
+      ...owner,
+      presentation,
+    });
+    for (const invalid of [null, [], { body: 4, openUI: {} }, { body: "x", openUI: [] }]) {
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, ...owner, presentation: invalid })),
+      );
+      await expect(resolvePersonalReviewDelivery(clientConfig, input)).rejects.toThrow(
+        "review_delivery_forbidden",
+      );
+    }
+  });
 });
