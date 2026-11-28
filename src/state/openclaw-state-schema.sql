@@ -1441,6 +1441,40 @@ CREATE INDEX IF NOT EXISTS capture_events_session_ts_idx
 CREATE INDEX IF NOT EXISTS capture_events_flow_idx
   ON capture_events(flow_id, ts);
 
+-- Durable sandbox lifecycle custody; rows are retained as tombstones after retirement.
+CREATE TABLE IF NOT EXISTS sandbox_generation_scopes (
+  scope TEXT PRIMARY KEY NOT NULL,
+  revision TEXT NOT NULL,
+  current_epoch INTEGER
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS sandbox_generations (
+  epoch INTEGER PRIMARY KEY AUTOINCREMENT,
+  scope TEXT NOT NULL REFERENCES sandbox_generation_scopes(scope),
+  generation_id TEXT NOT NULL,
+  engine_identity TEXT NOT NULL,
+  container_id TEXT NOT NULL,
+  revision TEXT NOT NULL,
+  phase TEXT NOT NULL CHECK (phase IN ('current', 'draining', 'retiring', 'retired')),
+  retirement_token TEXT,
+  UNIQUE(scope, generation_id),
+  UNIQUE(engine_identity, container_id),
+  CHECK ((phase IN ('retiring', 'retired') AND retirement_token IS NOT NULL) OR (phase IN ('current', 'draining') AND retirement_token IS NULL))
+) STRICT;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sandbox_generation_scope_current
+  ON sandbox_generations(scope) WHERE phase = 'current';
+
+CREATE TABLE IF NOT EXISTS sandbox_generation_leases (
+  lease_id TEXT PRIMARY KEY NOT NULL,
+  generation_epoch INTEGER NOT NULL REFERENCES sandbox_generations(epoch),
+  owner_id TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('active', 'settled'))
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_sandbox_generation_active_leases
+  ON sandbox_generation_leases(generation_epoch, state);
+
 CREATE TABLE IF NOT EXISTS sandbox_registry_entries (
   registry_kind TEXT NOT NULL,
   container_name TEXT NOT NULL,
