@@ -9,9 +9,15 @@ import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { captureDeliveryQueueStateContext } from "../delivery-queue-sqlite.js";
 import { updateDeliveryQueueEntryInDatabase } from "../delivery-queue-sqlite.kernel.js";
 import { executeDeliveryQueueOperation } from "../delivery-queue-worker-store.js";
+import * as completion from "./delivery-completion.js";
 import { outboundDeliveryQueueName } from "./delivery-queue-namespaces.js";
 import { captureDeliveryPublicationEvidence } from "./delivery-queue-publication-evidence.js";
-import { recoverPendingDeliveries, type DeliverFn } from "./delivery-queue-recovery.js";
+import {
+  drainPendingDeliveriesCore,
+  recoverPendingDeliveries,
+  type DeliverFn,
+} from "./delivery-queue-recovery.js";
+import * as storage from "./delivery-queue-storage.js";
 import { enqueueDelivery, loadPendingDelivery } from "./delivery-queue-storage.js";
 import {
   createRecoveryLog,
@@ -190,9 +196,61 @@ describe("admission-owned publication route across native worker registries", ()
         expect(deliver).not.toHaveBeenCalled();
         expect(accepted).not.toHaveBeenCalled();
         expect(await loadPendingDelivery(id, tmpDir())).toEqual(before);
+        await expectParked(id, before, deliver);
       } finally {
         release();
       }
     },
   );
+
+  // A parked row must not keep the recovery loop scheduling itself.
+  async function expectParked(id: string, before: unknown, deliver: DeliverFn) {
+    const onPending = vi.fn();
+    await drainPendingDeliveriesCore({
+      cfg: {},
+      stateDir: tmpDir(),
+      log: createRecoveryLog(),
+      deliver,
+      onPending,
+      drainKey: id,
+      logLabel: "parked",
+      selectEntry: () => ({ match: true }),
+    });
+    expect(onPending).not.toHaveBeenCalled();
+    expect(await loadPendingDelivery(id, tmpDir())).toEqual(before);
+  }
+
+  it("parks a stale owner row whose ACK cannot match its publication", async () => {
+    const { id, entry } = await queued();
+    const database = openOpenClawStateDatabase({
+      env: { ...process.env, OPENCLAW_STATE_DIR: tmpDir() },
+    });
+    updateDeliveryQueueEntryInDatabase(
+      database,
+      outboundDeliveryQueueName(entry),
+      id,
+      (current) => ({
+        ...current,
+        deliveryCompletion: { kind: "conversation", agentId: "main", operationId: "op" },
+      }),
+    );
+    const before = await loadPendingDelivery(id, tmpDir());
+    vi.spyOn(completion, "markDurableDeliveryQueued").mockResolvedValueOnce({ state: "stale" });
+    const ack = vi
+      .spyOn(storage, "ackDelivery")
+      .mockRejectedValueOnce(
+        new Error("Delivery publication evidence does not match its durable owner"),
+      );
+    const deliver = vi.fn(async () => []);
+    const summary = await recoverPendingDeliveries({
+      cfg: {},
+      stateDir: tmpDir(),
+      log: createRecoveryLog(),
+      deliver,
+    });
+    expect(summary.failed).toBe(1);
+    expect(ack).toHaveBeenCalledOnce();
+    await expectParked(id, before, deliver);
+    expect(deliver).not.toHaveBeenCalled();
+  });
 });

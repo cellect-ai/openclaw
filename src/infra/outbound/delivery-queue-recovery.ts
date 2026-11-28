@@ -48,6 +48,12 @@ import {
   cancelDeliveryQueueMediaRetention,
   createDeliveryQueueMediaRetention,
 } from "./delivery-queue-media-staging.js";
+import {
+  inspectDeliveryCustody,
+  isDeliveryParked,
+  parkUnackableDelivery,
+  type LiveFinalDeliveryResult,
+} from "./delivery-queue-parked.js";
 import { captureDeliveryPublicationEvidence } from "./delivery-queue-publication-evidence.js";
 import { assertDeliveryPublicationOwner } from "./delivery-queue-publication-owner.js";
 import {
@@ -183,6 +189,7 @@ async function resolveCompletedOwnerBeforeRecovery(
     await opts.owner.ack(suppressReceipt ? { suppressCompletionReceipt: true } : undefined);
   } catch (error) {
     const errMsg = `failed to ack owner-${operation.state} delivery: ${formatErrorMessage(error)}`;
+    parkUnackableDelivery(stateContext.stateDir, opts.entry.id, errMsg);
     opts.onFailed?.(opts.entry, errMsg);
     opts.log.warn(`Delivery entry ${opts.entry.id} ${errMsg}`);
     return "failed";
@@ -825,11 +832,9 @@ async function processQueuedRecovery(
   const { entry, log } = opts;
   // Unproven legacy/corrupt publication custody must survive admission failures,
   // retry exhaustion and reconciliation adapters that may resend transactions.
-  try {
-    assertDeliveryPublicationOwner(entry);
-  } catch (error) {
-    log.warn(String(error));
-    if (context.kind === "startup") context.summary.failed += 1;
+  const custody = inspectDeliveryCustody(entry, stateContext.stateDir, log);
+  if (custody !== "proven") {
+    if (custody === "rejected" && context.kind === "startup") context.summary.failed += 1;
     return "continue";
   }
   if (opts.shouldContinue?.() === false) {
@@ -963,20 +968,6 @@ async function processQueuedRecovery(
   return result === "stopped" ? "stop" : "continue";
 }
 
-type LiveFinalDeliveryResult =
-  | { status: "not-attempted" }
-  | {
-      status: "recovered";
-      results: OutboundDeliveryResult[];
-      payloadOutcomes: OutboundPayloadDeliveryOutcome[];
-    }
-  | {
-      status: "failed";
-      error: OutboundDeliveryError;
-      results: OutboundDeliveryResult[];
-      payloadOutcomes: OutboundPayloadDeliveryOutcome[];
-    };
-
 /** The live producer keeps its claim and waits for the same recovery owner as restart. */
 export async function recoverLiveFinalDelivery(
   params: RecoveryOptions & {
@@ -1053,7 +1044,9 @@ export async function drainPendingDeliveriesCore(
     );
     const now = Date.now();
     const matchingEntries = (await loadUnfinishedDeliveries(opts.stateDir, stateContext)).filter(
-      (entry) => Boolean(entry.settlement) || opts.selectEntry(entry, now).match,
+      (entry) =>
+        !isDeliveryParked(stateContext.stateDir, entry.id) &&
+        (Boolean(entry.settlement) || opts.selectEntry(entry, now).match),
     );
     // Leased matches still need a later scan, but cannot acquire an inspection claim yet.
     if (matchingEntries.length > 0) {
