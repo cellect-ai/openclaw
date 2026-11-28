@@ -13,6 +13,7 @@
       "fi_user_review_sources",
       "fi_user_review_report",
       "fi_admin_operation",
+      "cellect_operation",
       "fi_workbook",
       "read_conversation",
       "fi_user_gmail",
