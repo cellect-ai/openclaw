@@ -152,6 +152,36 @@ async function envelope(response: Response): Promise<JsonRecord | undefined> {
   return isRecord(body) ? body : undefined;
 }
 
+/** What differs between the administrator's tool and the member agent's: the tool's name, the Fi route it talks to, and the words. */
+export type OperationToolFlavor = {
+  name: string;
+  label: string;
+  description: string;
+  /** Path below `/api/<org>/`: `admin-operations` or the tier-checked `operations`. */
+  root: string;
+  /** Said, without dispatching, when Fi's catalog for this token does not offer the variant; also added to a refused call. */
+  escalationHint?: string;
+};
+
+const ADMIN_FLAVOR: OperationToolFlavor = {
+  name: "fi_admin_operation",
+  label: "Fi administrator operation",
+  description:
+    "Discover and execute existing Fi operations as this turn's verified requester, without shell commands. Discover lists current server operations in pages of at most 50; continue with response.nextOffset, or provide the exact operation and variant for their schema and constraints. Execute accepts that operation, variant, structured input and optional dryRun. Fi applies the requester's current permissions and binds their actor identity. Never supply URLs, headers, credentials, tenant overrides, local paths or attachments. File variants need the existing CLI or verified artifact workflow. Preserve warnings and receipts. An unconfirmed or partially completed operation must be reconciled before retry; this tool never retries a write.",
+  root: "admin-operations",
+};
+
+/** The member agent's tool. Fi computes the catalog for its token, so it lists only what this agent may run. */
+export const MEMBER_OPERATION_FLAVOR: OperationToolFlavor = {
+  name: "cellect_operation",
+  label: "Cellect operation",
+  description:
+    "Discover and run Cellect operations that Fi offers this member agent, as the verified requester, without shell commands. Discover lists only the operations your account may run through this agent (the list can be empty); continue with response.nextOffset, or give the exact operation and variant for its schema. Execute takes that operation, variant, structured input and optional dryRun; Fi applies the requester's own permissions. Never supply URLs, headers, credentials, tenant overrides or local paths. Preserve warnings and receipts. An unconfirmed or partially completed operation must be reconciled before retry; this tool never retries a write. An operation that is not in the list needs the Admin agent: tag an organization owner or admin.",
+  root: "operations",
+  escalationHint:
+    "This operation is not available to your agent. Tag an organization owner or admin to bring in the Admin agent.",
+};
+
 /** Gateway-owned transport. Fi's registry and dispatcher remain the operation and permission owners. */
 export function createAdminOperationTool(
   context: OpenClawPluginToolContext<2>,
@@ -161,12 +191,12 @@ export function createAdminOperationTool(
     delegation: Delegation;
     config: ResolvedPluginConfig;
   }>,
+  flavor: OperationToolFlavor = ADMIN_FLAVOR,
 ): AnyAgentTool {
   return {
-    name: "fi_admin_operation",
-    label: "Fi administrator operation",
-    description:
-      "Discover and execute existing Fi operations as this turn's verified requester, without shell commands. Discover lists current server operations in pages of at most 50; continue with response.nextOffset, or provide the exact operation and variant for their schema and constraints. Execute accepts that operation, variant, structured input and optional dryRun. Fi applies the requester's current permissions and binds their actor identity. Never supply URLs, headers, credentials, tenant overrides, local paths or attachments. File variants need the existing CLI or verified artifact workflow. Preserve warnings and receipts. An unconfirmed or partially completed operation must be reconciled before retry; this tool never retries a write.",
+    name: flavor.name,
+    label: flavor.label,
+    description: flavor.description,
     parameters: schema,
     async execute(_toolCallId, raw, signal) {
       context.assertInvocationCurrent();
@@ -220,7 +250,7 @@ export function createAdminOperationTool(
           "Fi did not issue a current requester credential; no operation was dispatched.",
         );
       }
-      const root = `/api/${encodeURIComponent(delegation.user.orgSlug)}/admin-operations`;
+      const root = `/api/${encodeURIComponent(delegation.user.orgSlug)}/${flavor.root}`;
       const query = new URLSearchParams();
       if (input.operation) query.set("operation", input.operation);
       if (input.variant) query.set("variant", input.variant);
@@ -243,6 +273,7 @@ export function createAdminOperationTool(
           httpStatus: response.status,
           response: body,
           dispatched: false,
+          ...(flavor.escalationHint && response.status === 403 ? { hint: flavor.escalationHint } : {}),
         });
       }
       const rows = catalog(body);
@@ -260,6 +291,9 @@ export function createAdminOperationTool(
       const selected = rows.filter(
         (row) => row.operation === input.operation && row.variant === input.variant,
       );
+      if (flavor.escalationHint && selected.length === 0) {
+        return jsonResult({ dispatched: false, hint: flavor.escalationHint });
+      }
       if (selected.length !== 1 || rows.length !== 1 || body.nextOffset !== null) {
         throw new Error(
           "Fi did not identify exactly one operation variant; no operation was dispatched.",
@@ -311,6 +345,7 @@ export function createAdminOperationTool(
       return jsonResult({
         httpStatus: result.status,
         ...(reply ? { response: reply } : {}),
+        ...(flavor.escalationHint && result.status === 403 ? { hint: flavor.escalationHint } : {}),
         dispatched: true,
         ...(!confirmed
           ? {
