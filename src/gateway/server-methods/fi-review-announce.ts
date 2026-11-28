@@ -16,6 +16,11 @@ export const fiReviewAnnounceHandlers: GatewayRequestHandlers = {
     "fi.review.announce",
     validateFiReviewAnnounceParams,
     async ({ params, respond, signal }) => {
+      // Older gateways reject this extra field before any publication is attempted.
+      if (params.capabilityProbe === true) {
+        respond(true, { maxResultText: 24_000, nativePresentation: true });
+        return;
+      }
       if (
         !isPersonalReviewHookSessionKey(params.childSessionKey) ||
         !/^pra:[A-Za-z0-9_-]{1,100}:[A-Za-z0-9_-]{43}$/.test(params.reviewAttestation)

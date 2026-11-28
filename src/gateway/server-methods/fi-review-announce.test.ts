@@ -75,6 +75,29 @@ it("does not let a caller choose another replay key for the accepted report", as
   expect(first?.[0].idempotencyKey).toBeTypeOf("string");
   expect(second?.[0].idempotencyKey).toBe(first?.[0].idempotencyKey);
 });
+it("accepts a complete bounded briefing and rejects an oversized one", async () => {
+  expect((await call({ ...params(), resultText: "x".repeat(24_000) })).mock.calls[0]?.[0]).toBe(
+    true,
+  );
+  expect((await call({ ...params(), resultText: "x".repeat(24_001) })).mock.calls[0]?.[0]).toBe(
+    false,
+  );
+});
+it("answers a capability probe without resolving or publishing a report", async () => {
+  const probe = {
+    reviewAttestation: "probe",
+    childSessionKey: "probe",
+    idempotencyKey: "capability-probe",
+    label: "Capability probe",
+    resultText: "probe",
+    capabilityProbe: true,
+  };
+  const response = await call(probe);
+  expect(response).toHaveBeenCalledWith(true, { maxResultText: 24_000, nativePresentation: true });
+  expect(resolve).not.toHaveBeenCalled();
+  expect(deliver).not.toHaveBeenCalled();
+  expect((await call(probe, ["operator.read"])).mock.calls[0]?.[0]).toBe(false);
+});
 it("delivers the verified presentation and refuses one changed during publication", async () => {
   const presentation = { body: "Review", openUI: { version: 1 } };
   resolve.mockResolvedValue({ ...owner, presentation });

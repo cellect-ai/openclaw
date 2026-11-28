@@ -8,6 +8,7 @@ export const FiReviewAnnounceParamsSchema = closedObject({
   childSessionKey: Type.String({ minLength: 1, maxLength: 250 }),
   idempotencyKey: Type.String({ minLength: 1, maxLength: 200 }),
   label: Type.String({ minLength: 1, maxLength: 80 }),
-  resultText: Type.String({ minLength: 1, maxLength: 4000 }),
+  resultText: Type.String({ minLength: 1, maxLength: 24_000 }),
+  capabilityProbe: Type.Optional(Type.Literal(true)),
 });
 export type FiReviewAnnounceParams = Static<typeof FiReviewAnnounceParamsSchema>;
