@@ -22,17 +22,28 @@ type DirectReader = NativeChatPointerWriter & {
   readDirect: (
     channelId: string,
     peerSenderId: string,
-  ) => Promise<{
-    directSource: { workspaceId: string; channelId: string; peerSenderId: string };
-    messages: Array<{
-      messageId: string;
-      senderId: string;
-      displayName?: string;
-      content: string;
-      bot: boolean;
-    }>;
+  ) => Promise<DirectSnapshot>;
+  openDirect?: (peerSenderId: string) => Promise<DirectSnapshot>;
+};
+type DirectSnapshot = {
+  directSource: { workspaceId: string; channelId: string; peerSenderId: string };
+  messages: Array<{
+    messageId: string;
+    senderId: string;
+    displayName?: string;
+    content: string;
+    bot: boolean;
   }>;
 };
+
+function directIdentityRejected(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.name === "SlackDirectIdentityRejected" ||
+      error.message === "Invalid Slack direct identity" ||
+      error.message === "Slack DM peer mismatch")
+  );
+}
 
 /** Operator recovery uses a canonical app source hint, never an inferred DM channel. */
 export async function recoverSlackDirectProjection(
@@ -265,14 +276,22 @@ export async function reconcileSlackDirectProjections(
         candidate.match.accountId === accountId &&
         (!candidate.match.peer || candidate.match.peer.id.toUpperCase() === peerSenderId),
     );
+    const storedChannel = Boolean(channelId?.startsWith("D"));
     return {
       agentId,
       peerSenderId,
       binding,
       accountId,
       channelId,
-      usable: Boolean(entry && allowed && accountId && channelId?.startsWith("D")),
-      fingerprint: JSON.stringify([Boolean(entry), accountId, channelId, allowed]),
+      usable: Boolean(entry && allowed && accountId && peerSenderId),
+      storedChannel,
+      fingerprint: JSON.stringify([
+        Boolean(entry),
+        accountId,
+        channelId,
+        allowed,
+        storedChannel ? "stored" : "open",
+      ]),
     };
   };
   // Due work: never snapshotted since start, a transient failure whose backoff
@@ -346,7 +365,7 @@ export async function reconcileSlackDirectProjections(
     try {
       const identity = resolveIdentity(sessionKey);
       const { peerSenderId, accountId, channelId } = identity ?? {};
-      if (!identity?.usable || !peerSenderId || !accountId || !channelId) {
+      if (!identity?.usable || !peerSenderId || !accountId) {
         throw new DirectIdentityUnavailable(identity?.fingerprint ?? "");
       }
       const reader = api.runtime.channel.runtimeContexts.get<DirectReader>({
@@ -357,7 +376,24 @@ export async function reconcileSlackDirectProjections(
       if (!reader) {
         throw new Error("Direct source reader unavailable");
       }
-      const source = await reader.readDirect(channelId, peerSenderId);
+      let source: DirectSnapshot;
+      let resolvedChannelId = channelId;
+      if (!identity.storedChannel) {
+        if (!reader.openDirect) {
+          throw new DirectIdentityUnavailable(identity.fingerprint);
+        }
+        try {
+          source = await reader.openDirect(peerSenderId);
+        } catch (error) {
+          if (directIdentityRejected(error)) {
+            throw new DirectIdentityUnavailable(identity.fingerprint);
+          }
+          throw error;
+        }
+        resolvedChannelId = source.directSource.channelId;
+      } else {
+        source = await reader.readDirect(channelId!, peerSenderId);
+      }
       const result = await post({
         discover: true,
         agentId,
@@ -383,12 +419,12 @@ export async function reconcileSlackDirectProjections(
             sessionKey,
             accountId,
             signal,
-            channelId,
+            channelId: resolvedChannelId,
             chatUrl: result.chatUrl,
           });
         } catch (error) {
           api.logger.warn(
-            `fi-user: slack chat pointer failed direct=${channelId} error=${
+            `fi-user: slack chat pointer failed direct=${resolvedChannelId} error=${
               error instanceof Error ? error.message : "unavailable"
             }`,
           );

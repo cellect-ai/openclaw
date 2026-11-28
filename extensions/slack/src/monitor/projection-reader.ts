@@ -1,6 +1,6 @@
 import type { WebClient } from "@slack/web-api";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
-import { readSlackDirectIdentity, readSlackDirectSnapshot } from "./direct-snapshot.js";
+import { openSlackDirectSnapshot, readSlackDirectIdentity, readSlackDirectSnapshot } from "./direct-snapshot.js";
 import {
   FI_CHAT_POINTER_EVENT,
   fiChatPointerText,
@@ -34,6 +34,8 @@ export function createSlackProjectionReader(params: {
       readSlackDirectIdentity(client, workspaceId, channelId, peerSenderId),
     readDirect: (channelId: string, peerSenderId: string) =>
       readSlackDirectSnapshot(client, workspaceId, channelId, peerSenderId),
+    openDirect: (peerSenderId: string) =>
+      openSlackDirectSnapshot(writeClient, workspaceId, peerSenderId),
     readChannel: (channelId: string, clawBotUserIds?: Iterable<string>) =>
       readSlackProjectionChannel(client, workspaceId, channelId, clawBotUserIds),
     readThread: (channelId: string, rootMessageId: string) =>

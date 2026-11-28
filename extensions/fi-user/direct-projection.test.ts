@@ -133,6 +133,75 @@ describe("Fi direct projection discovery", () => {
     },
   );
 
+  it("opens the Slack DM when the session stored no channel", async () => {
+    mocks.entry.mockReturnValue({ origin: { accountId: "configured-admin" } });
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue({ ok: true, json: async () => ({ status: "existing" }) } as Response);
+    const readDirect = vi.fn();
+    const openDirect = vi.fn(async () => ({
+      directSource: { workspaceId: "T123", channelId: "D999", peerSenderId: "U111" },
+      messages: [{ messageId: "1700000000.000001", senderId: "U111", content: "hi", bot: false }],
+    }));
+    const api = {
+      config: {
+        bindings: [
+          { agentId: "cellect-fi-admin", match: { channel: "slack", accountId: "configured-admin" } },
+        ],
+      },
+      logger: { warn: vi.fn() },
+      runtime: {
+        channel: { runtimeContexts: { get: () => ({ botUserId: "U222", readDirect, openDirect }) } },
+      },
+    } as unknown as OpenClawPluginApi;
+    const report = await reconcileSlackDirectProjections(
+      api,
+      { baseUrl: "https://fi.example", token: "test" },
+      [{ sessionKey, roomId: "!room" }],
+      new AbortController().signal,
+    );
+    expect(readDirect).not.toHaveBeenCalled();
+    expect(openDirect).toHaveBeenCalledWith("U111");
+    const request = fetchMock.mock.calls[0]?.[1];
+    if (typeof request?.body !== "string") throw new Error("Expected JSON request body");
+    expect(JSON.parse(request.body).directSource).toEqual({
+      workspaceId: "T123",
+      channelId: "D999",
+      peerSenderId: "U111",
+    });
+    expect(report.existing).toBe(1);
+    fetchMock.mockRestore();
+  });
+
+  it("does not invent a DM channel when the reader cannot open one", async () => {
+    mocks.entry.mockReturnValue({ origin: { accountId: "configured-admin" } });
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue({ ok: true, json: async () => ({ status: "skipped" }) } as Response);
+    const readDirect = vi.fn();
+    const api = {
+      config: {
+        bindings: [
+          { agentId: "cellect-fi-admin", match: { channel: "slack", accountId: "configured-admin" } },
+        ],
+      },
+      logger: { warn: vi.fn() },
+      runtime: { channel: { runtimeContexts: { get: () => ({ botUserId: "U222", readDirect }) } } },
+    } as unknown as OpenClawPluginApi;
+    const report = await reconcileSlackDirectProjections(
+      api,
+      { baseUrl: "https://fi.example", token: "test" },
+      [{ sessionKey, roomId: "!room" }],
+      new AbortController().signal,
+    );
+    expect(readDirect).not.toHaveBeenCalled();
+    expect(report.error).toBe(1);
+    const request = fetchMock.mock.calls[0]?.[1];
+    if (typeof request?.body !== "string") throw new Error("Expected JSON request body");
+    expect(JSON.parse(request.body)).toMatchObject({ reconcile: true, unavailable: true });
+    fetchMock.mockRestore();
+  });
+
   it("rotates historical direct snapshots instead of replaying every direct session", async () => {
     const sessions = Array.from(
       { length: 3 },

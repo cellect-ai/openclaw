@@ -235,6 +235,14 @@ export function registerMatrixSessionProjection(api: OpenClawPluginApi): void {
     },
     { scope: "operator.admin" },
   );
+  api.registerGatewayMethod(
+    "matrix.sessionProjection.succeed",
+    async (options) => {
+      const { handleMatrixSessionProjectionSucceed } = await loadSessionProjectionModule();
+      await handleMatrixSessionProjectionSucceed(options);
+    },
+    { scope: "operator.admin" },
+  );
 
   api.on("message_received", async (event, context) => {
     const { handleMatrixSessionProjectionMessageReceived } = await loadSessionProjectionModule();

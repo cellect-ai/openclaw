@@ -19,6 +19,58 @@ type Page = {
   response_metadata?: { next_cursor?: string };
 };
 
+/** Slack refused this DM because the user or channel cannot exist. Retrying will not help. */
+export class SlackDirectIdentityRejected extends Error {
+  override readonly name = "SlackDirectIdentityRejected";
+}
+
+const PERMANENT_DM_ERRORS = new Set([
+  "user_not_found",
+  "users_not_found",
+  "channel_not_found",
+  "cannot_dm_bot",
+  "account_inactive",
+  "user_disabled",
+]);
+
+function slackErrorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== "object" || !("data" in error)) return undefined;
+  const data = (error as { data?: { error?: unknown } }).data;
+  return typeof data?.error === "string" ? data.error : undefined;
+}
+
+/**
+ * The bot's own IM with this peer. `conversations.open` does not send a message
+ * and returns the existing channel when one already exists.
+ */
+export async function openSlackDirectSnapshot(
+  client: WebClient,
+  workspaceId: string,
+  peerSenderId: string,
+) {
+  if (!/^T[A-Z0-9]+$/.test(workspaceId) || !/^[UW][A-Z0-9]+$/.test(peerSenderId)) {
+    throw new SlackDirectIdentityRejected("Invalid Slack direct identity");
+  }
+  let opened: { ok?: boolean; error?: string; channel?: { id?: string } };
+  try {
+    opened = await client.conversations.open({ users: peerSenderId });
+  } catch (error) {
+    const code = slackErrorCode(error);
+    if (code && PERMANENT_DM_ERRORS.has(code)) {
+      throw new SlackDirectIdentityRejected("Slack DM channel unavailable");
+    }
+    throw error;
+  }
+  const channelId = opened.ok ? opened.channel?.id : undefined;
+  if (!channelId || !/^D[A-Z0-9]+$/.test(channelId)) {
+    if (opened.error && PERMANENT_DM_ERRORS.has(opened.error)) {
+      throw new SlackDirectIdentityRejected("Slack DM channel unavailable");
+    }
+    throw new Error("Slack DM channel unavailable");
+  }
+  return readSlackDirectSnapshot(client, workspaceId, channelId, peerSenderId);
+}
+
 /** Native DM identity and complete visible history, never an inferred channel roster. */
 export async function readSlackDirectIdentity(
   client: WebClient,

@@ -16,6 +16,7 @@ import {
   SOURCE_AUTHORIZED_PROJECTION,
   resolveProjectionReplyUpgrade,
 } from "./projection-reply-authorization.js";
+import { slackDirectSuccessor } from "./projection-successor.js";
 import { resolveDetachedProjectionSource } from "./projection-source.js";
 import {
   findProjectionBinding,
@@ -556,6 +557,129 @@ export async function createMatrixSessionProjection(params: {
       };
     },
   );
+}
+
+export async function succeedMatrixSessionProjection(params: {
+  cfg: CoreConfig;
+  targetSessionKey: string;
+  roomId: string;
+  accountId: string;
+  environment: string;
+  conversationId: string;
+  predecessorBindingId: string;
+  threadRootEventId: string;
+  externalSource: unknown;
+  label?: string;
+}): Promise<{
+  status: "existing";
+  bindingId: string;
+  accountId: string;
+  agentId: string;
+  roomId: string;
+  threadRootEventId: string;
+  targetSessionKey: string;
+}> {
+  const proof = slackDirectSuccessor(params);
+  const target = resolveProjectionTarget({
+    cfg: params.cfg,
+    targetSessionKey: params.targetSessionKey,
+    roomId: proof.roomId,
+    accountId: proof.accountId,
+  });
+  if (target.accountId !== proof.accountId) {
+    throw new ProjectionError("invalid_request", "Projection successor account is not running");
+  }
+  const environment = clean(params.environment);
+  const conversationId = clean(params.conversationId);
+  if (!environment || environment.length > 64 || !conversationId || conversationId.length > 255) {
+    throw new ProjectionError("invalid_request", "Projection successor requires its conversation");
+  }
+  return await projectionCreationQueue.enqueue(`${proof.accountId}\u0000${proof.roomId}\u0000successor`, async () => {
+    const existing = findProjectionBinding(target);
+    if (existing) {
+      if (existing.conversation.conversationId !== proof.threadRootEventId
+        || existing.bindingId !== proof.bindingId
+        || existing.targetSessionKey !== params.targetSessionKey
+        || JSON.stringify(existing.metadata?.externalSource) !== JSON.stringify(params.externalSource)) {
+        throw new ProjectionError("source_changed", "Projection successor cannot replace the accepted thread");
+      }
+      return {
+        status: "existing" as const,
+        bindingId: existing.bindingId,
+        accountId: proof.accountId,
+        agentId: target.agentId,
+        roomId: proof.roomId,
+        threadRootEventId: proof.threadRootEventId,
+        targetSessionKey: params.targetSessionKey,
+      };
+    }
+    await withResolvedMatrixSendClient({ cfg: params.cfg, accountId: proof.accountId }, async (client) => {
+      const event = await client.getEvent(proof.roomId, proof.threadRootEventId);
+      if (event.event_id !== proof.threadRootEventId || (event.room_id && event.room_id !== proof.roomId)) {
+        throw new ProjectionError("invalid_request", "Projection successor cannot see the thread root");
+      }
+    });
+    const binding = await getSessionBindingService().bind({
+      targetSessionKey: params.targetSessionKey,
+      targetKind: "session",
+      placement: "current",
+      conversation: {
+        channel: "matrix",
+        accountId: proof.accountId,
+        conversationId: proof.threadRootEventId,
+        parentConversationId: proof.roomId,
+      },
+      metadata: {
+        agentId: target.agentId,
+        label: (clean(params.label) || "Slack direct message").slice(0, 160),
+        environment,
+        projectedConversationId: conversationId,
+        externalSource: params.externalSource,
+        sourceReplyAuthorization: "fi-v1",
+        boundBy: SOURCE_AUTHORIZED_PROJECTION,
+        introText: false,
+        idleTimeoutMs: 0,
+        maxAgeMs: 0,
+      },
+    });
+    if (binding.bindingId !== proof.bindingId || binding.conversation.conversationId !== proof.threadRootEventId) {
+      throw new ProjectionError("source_changed", "Projection successor recorded a different thread");
+    }
+    return {
+      status: "existing" as const,
+      bindingId: binding.bindingId,
+      accountId: proof.accountId,
+      agentId: target.agentId,
+      roomId: proof.roomId,
+      threadRootEventId: proof.threadRootEventId,
+      targetSessionKey: params.targetSessionKey,
+    };
+  });
+}
+
+export async function handleMatrixSessionProjectionSucceed({
+  params,
+  respond,
+  context,
+}: GatewayRequestHandlerOptions): Promise<void> {
+  try {
+    const result = await succeedMatrixSessionProjection({
+      cfg: context.getRuntimeConfig() as CoreConfig,
+      targetSessionKey: clean(params?.targetSessionKey),
+      roomId: clean(params?.roomId),
+      accountId: clean(params?.accountId),
+      environment: clean(params?.environment),
+      conversationId: clean(params?.conversationId),
+      predecessorBindingId: clean(params?.predecessorBindingId),
+      threadRootEventId: clean(params?.threadRootEventId),
+      externalSource: params?.externalSource,
+      label: clean(params?.label) || undefined,
+    });
+    respond(true, result);
+  } catch (error) {
+    const failure = projectionFailure(error);
+    respond(false, failure.payload, failure.error);
+  }
 }
 
 export async function handleMatrixSessionProjectionCreate(
