@@ -602,6 +602,8 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
             },
           },
           undefined,
+          undefined,
+          assertAbortCurrent,
         ),
         {
           ...(!requestedRunId ? { cascadeDescendants: true as const } : {}),
