@@ -7,6 +7,7 @@ import {
 } from "../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { emitTrustedDiagnosticEvent } from "../infra/diagnostic-events.js";
+import * as agentExecution from "../state/openclaw-agent-execution.js";
 import { resolveOpenClientVoiceSessionId } from "./client-voice-session-read.js";
 import {
   completeRun,
@@ -112,6 +113,31 @@ describe("client voice session", () => {
 
     await closeVoice(voiceSessionId, 30);
     await expect(createVoiceSession({ voiceSessionId })).rejects.toThrow("already closed");
+  });
+
+  it("appends a transcript while writer preparation is still pending", async () => {
+    await seededVoice("voice-slow-writer");
+    const capture = agentExecution.captureOpenClawAgentDatabaseExecutionAsync;
+    const release = createDeferred();
+    const entered = createDeferred();
+    releaseHeldWrites.push(() => release.resolve());
+    vi.spyOn(agentExecution, "captureOpenClawAgentDatabaseExecutionAsync").mockImplementationOnce(
+      async (...args) => {
+        entered.resolve();
+        await release.promise;
+        return await capture(...args);
+      },
+    );
+    const appended = appendTranscript("voice-slow-writer", "slow", "hello there");
+    const outcome = appended.then(
+      () => "appended",
+      (error: unknown) => String(error),
+    );
+    await entered.promise;
+    // Let the queued append reach storage selection before preparation is released.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    release.resolve();
+    expect(await outcome).toBe("appended");
   });
 
   it("does not persist noise-only user ASR as a conversation message", async () => {
