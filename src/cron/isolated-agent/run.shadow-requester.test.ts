@@ -1,6 +1,10 @@
 import { expect, it } from "vitest";
 import { resolveOpenClawPluginToolInputs } from "../../agents/openclaw-tools.plugin-context.js";
-import { isShadowHookRun, shadowHookRunParams } from "../../agents/shadow-hook-tool-policy.js";
+import {
+  isShadowHookRun,
+  REVIEW_HOOK_TOOL_ALLOWLIST,
+  shadowHookRunParams,
+} from "../../agents/shadow-hook-tool-policy.js";
 import { lookupHookRequesterAttestation } from "../../infra/hook-requester-attestation.js";
 import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
 import { setupRunCronIsolatedAgentTurnSuite } from "./run.suite-helpers.js";
@@ -53,13 +57,7 @@ it("keeps a review hook isolated with an exact active pra context and its separa
     expect.objectContaining({ sessionKey: call.sessionKey, forceNew: true }),
   );
   expect(shadowHookRunParams(call.sessionKey, { toolsAllow: ["*"] })).toMatchObject({
-    toolsAllow: [
-      "fi_user_work_items",
-      "fi_user_agent_profile",
-      "fi_user_review_sources",
-      "fi_user_review_report",
-      "m365_review_read",
-    ],
+    toolsAllow: REVIEW_HOOK_TOOL_ALLOWLIST,
     disableMessageTool: true,
     disableToolSearch: true,
   });

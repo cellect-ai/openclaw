@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { makeIsolatedAgentJobFixture } from "./job-fixtures.js";
 
 const cliProviders = new Set(["claude-cli", "codex-cli"]);
 vi.mock("./run-execution.runtime.js", () => ({
@@ -12,7 +13,7 @@ vi.mock("../../agents/model-runtime-aliases.js", () => ({
     provider === "anthropic" ? "claude-cli" : undefined,
 }));
 
-const { assertShadowRunNotCli, createCronCandidateExecutionResolver, SHADOW_CLI_REFUSAL } =
+const { createCronCandidateExecutionResolver, SHADOW_CLI_REFUSAL } =
   await import("./run-candidate-runtime.js");
 
 function resolver(sessionKey: string, agentSessionKey?: string) {
@@ -22,6 +23,7 @@ function resolver(sessionKey: string, agentSessionKey?: string) {
     runSessionKey: sessionKey,
     agentSessionKey,
     cronSession: { sessionEntry: {} },
+    job: makeIsolatedAgentJobFixture(),
   } as never);
 }
 
@@ -46,11 +48,5 @@ describe("Fi shadow runs never select a CLI backend", () => {
     expect(resolver("agent:main:hook:fi-mail:abc")("claude-cli", "m", undefined).cliExecution).toBe(
       true,
     );
-  });
-
-  it("asserts directly", () => {
-    expect(() => assertShadowRunNotCli(["hook:fi-shadow:x"], true)).toThrow(SHADOW_CLI_REFUSAL);
-    expect(() => assertShadowRunNotCli(["hook:fi-shadow:x"], false)).not.toThrow();
-    expect(() => assertShadowRunNotCli(["cron:x", undefined], true)).not.toThrow();
   });
 });

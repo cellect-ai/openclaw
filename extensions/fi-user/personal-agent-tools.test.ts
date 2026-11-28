@@ -68,6 +68,7 @@ describe("personal review tools", () => {
   });
   it("lets a scheduled review list handed-off tasks but never start one", async () => {
     const handoff = tool("fi_user_desk_handoff");
+    expect(Value.Check(handoff.parameters as TSchema, { action: "start" })).toBe(false);
     await expect(
       handoff.execute("1", { action: "start", input: { task: "wilson-secondary-booking" } }),
     ).rejects.toThrow("requires the person's instruction");

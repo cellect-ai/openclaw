@@ -47,6 +47,7 @@ describe("separate construction hook custody", () => {
       "fi_user_work_items",
       "fi_user_agent_profile",
       "fi_user_review_sources",
+      "fi_user_desk_handoff",
       "fi_user_review_report",
       "m365_review_read",
     ]);
