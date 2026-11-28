@@ -327,6 +327,8 @@ export const BRIEF_ALLOWED: Readonly<Record<string, BriefRule>> = {
   fi_user_desk_handoff: ["list"],
   fi_admin_operation: (params) =>
     params.action === "discover" || (params.action === "execute" && params.dryRun === true),
+  cellect_operation: (params) =>
+    params.action === "discover" || (params.action === "execute" && params.dryRun === true),
   // The requester mail plugin (infra cellect-requester-google): reads and drafts only.
   m365_mail: [
     "account",

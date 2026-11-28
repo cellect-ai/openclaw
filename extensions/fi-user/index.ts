@@ -21,7 +21,7 @@ import {
   decideAdminApproval,
 } from "./admin-action.js";
 import { registerAdminDelegation } from "./admin-delegation.js";
-import { createAdminOperationTool } from "./admin-operation-tool.js";
+import { createAdminOperationTool, MEMBER_OPERATION_FLAVOR } from "./admin-operation-tool.js";
 import { projectSlackChannelThread } from "./channel-projection-publisher.js";
 import {
   registerSlackChannelProjection,
@@ -638,6 +638,7 @@ export default definePluginEntry({
           createDeliverFileTool(api, context),
           createEsignTool(api, context),
           createBudgetImportTool(api, context),
+          createAdminOperationTool(context, () => undefined, () => exchange(api, context), MEMBER_OPERATION_FLAVOR),
           createRequestAdminActionTool(api, context),
           ...(offersMailItemsTool(context) ? [createMailItemsTool(api, context)] : []),
           ...createPersonalAgentTools(api, context),
