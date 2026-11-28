@@ -182,10 +182,10 @@ describe("personal review tools", () => {
     ).toEqual([]);
     expect(createPersonalAgentTools(api, { ...review, runId: undefined })).toEqual([]);
   });
-  it("does not wrap direct report/source contracts as operation envelopes", async () => {
-    const report = { disposition: "silent", text: "", sourceStatus: [] };
+  it("passes a full sweep report through unchanged without an operation envelope", async () => {
+    const report = { disposition: "briefing", text: "Item status\n".repeat(460), sourceStatus: [] };
     await tool("fi_user_review_report").execute("call-1", report);
-    expect(delegatedFetch).toHaveBeenCalledTimes(1);
+    expect(Value.Check(tool("fi_user_review_report").parameters as TSchema, report)).toBe(true);
     expect(delegatedFetch.mock.calls[0]![2]).toBe("/api/shape/personal-agent/report");
     expect(JSON.parse(delegatedFetch.mock.calls[0]![3].body)).toEqual(report);
   });
