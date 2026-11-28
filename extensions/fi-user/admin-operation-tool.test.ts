@@ -41,7 +41,7 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const catalog = (overrides: Record<string, unknown> = {}) =>
   json({ ok: true, operations: [row()], nextOffset: null, ...overrides });
-const posts = () => fetchMock.mock.calls.filter(([url]) => url === EXECUTE_URL);
+const posts = () => fetchMock.mock.calls.filter(([url]) => String(url).startsWith(`${ROOT}/`));
 const catalogs = () => fetchMock.mock.calls.filter(([url]) => String(url).startsWith(`${ROOT}?`));
 
 function respond(
@@ -50,7 +50,7 @@ function respond(
   fetchMock.mockImplementation(async (url: string) => {
     if (url === MINT_URL) return minted();
     if (url.startsWith(`${ROOT}?`)) return options.catalog?.() ?? catalog();
-    if (url === EXECUTE_URL)
+    if (url.startsWith(`${ROOT}/`))
       return options.post?.() ?? json({ ok: true, result: { status: "open" } });
     if (url === AUTHORIZE_URL)
       return json({ ok: true, agentId: "cellect-fi-admin", orgId: "org-a" });
@@ -444,27 +444,27 @@ describe("registered Fi-admin structured operation transport", () => {
     expect(posts()).toHaveLength(0);
   });
 
-  it("runs a variant whose only file declaration is an optional output, without the field", async () => {
-    respond({
-      catalog: () => catalog({ operations: [row({ outputFiles: ["out", "meta.path"] })] }),
-    });
+  const invoiceShow = { ...execute, operation: "book.invoice.show" };
+  const optionalRow = (overrides: Record<string, unknown> = {}) =>
+    row({ operation: "book.invoice.show", outputFiles: ["out", "meta.path"], ...overrides });
+
+  it("runs an allowlisted variant whose only file declaration is an optional output, without the field", async () => {
+    respond({ catalog: () => catalog({ operations: [optionalRow()] }) });
     const { tool } = await ready();
     const discovery = await tool.execute("discover", { action: "discover" });
     expect(discovery.details).toMatchObject({
       typedExecution: [{ supported: true, refusedInputFields: ["out", "meta.path"] }],
     });
-    await tool.execute("execute", { ...execute, input: { project: "p" } });
+    await tool.execute("execute", { ...invoiceShow, input: { project: "p" } });
     expect(posts()).toHaveLength(1);
   });
 
   it.each([{ out: "/tmp/x.pdf" }, { meta: { path: "/tmp/x" } }])(
     "refuses an optional output field named in the input before dispatch: %j",
     async (input) => {
-      respond({
-        catalog: () => catalog({ operations: [row({ outputFiles: ["out", "meta.path"] })] }),
-      });
+      respond({ catalog: () => catalog({ operations: [optionalRow()] }) });
       const { tool } = await ready();
-      await expect(tool.execute("execute", { ...execute, input })).rejects.toThrow(
+      await expect(tool.execute("execute", { ...invoiceShow, input })).rejects.toThrow(
         /cannot write output files/,
       );
       expect(posts()).toHaveLength(0);
@@ -475,7 +475,9 @@ describe("registered Fi-admin structured operation transport", () => {
     ["build.rfi.export", "default"],
     ["build.change-order.export", "default"],
     ["book.reconciliation.matching.prepare", "default"],
-  ])("keeps %s refused: it needs its output file", async (operation, variantName) => {
+    ["book.ledger.action.prepare-approval", "debt-interest"],
+    ["book.future.show", "default"],
+  ])("keeps unlisted optional-output variant %s:%s refused", async (operation, variantName) => {
     respond({
       catalog: () =>
         catalog({ operations: [row({ operation, variant: variantName, outputFiles: ["out"] })] }),

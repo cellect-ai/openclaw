@@ -75,15 +75,16 @@ function identity(proof: ProvenRequester): string {
 }
 
 /**
- * Variants whose optional output field is not optional in practice: Fi renders a document
- * and returns only metadata without a destination (exports), or writes the result to its
- * own tenant storage when none is given (matching prepare). Never usable without a file.
+ * The only variants whose optional output destination may be omitted: their result is useful
+ * inline. Anything else that declares an output field stays refused, so a new Fi variant fails closed.
  */
-const OUTPUT_DEPENDENT = new Set([
-  "build.change-order.export:default",
-  "build.rfi.export:default",
-  "book.reconciliation.matching.prepare:default",
-  "book.ledger.action.prepare-approval:debt-interest",
+const OPTIONAL_OUTPUT_INLINE = new Set([
+  "book.debt.show:default",
+  "book.invoice.finalize:default",
+  "book.invoice.show:default",
+  "book.ledger.show:statements",
+  "book.payable.show:default",
+  "book.reconciliation.verify:population",
 ]);
 
 /** The input path (dotted, as Fi reads it) is present. */
@@ -120,7 +121,8 @@ function filelessSupport(row: JsonRecord): {
     Object.keys(row.inputFiles).length > 0 ||
     (row.localFiles as string[]).length > 0 ||
     (row.requiredOutputs as string[]).length > 0 ||
-    OUTPUT_DEPENDENT.has(`${String(row.operation)}:${String(row.variant)}`)
+    (outputs.length > 0 &&
+      !OPTIONAL_OUTPUT_INLINE.has(`${String(row.operation)}:${String(row.variant)}`))
   ) {
     return { supported: false, reason: FILE_UNSUPPORTED };
   }
