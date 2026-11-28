@@ -187,6 +187,8 @@ export function appendVoiceTranscript(
                 });
               }
             };
+            // Storage selection asserts the writer synchronously; preparation must finish first.
+            await writer.prepare();
             const memory = await acquireSessionActorStorage(sessionTarget, {
               lifetime: {
                 assertCurrent: writer.assertCurrent,
