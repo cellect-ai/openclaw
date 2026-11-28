@@ -1,5 +1,5 @@
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/core";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAdminOperationTool, MEMBER_OPERATION_FLAVOR } from "./admin-operation-tool.js";
 import type { ProvenRequester } from "./requester-proof.js";
 import type { Delegation, ResolvedPluginConfig } from "./fi-delegation.js";
@@ -7,8 +7,11 @@ import type { Delegation, ResolvedPluginConfig } from "./fi-delegation.js";
 const BASE = "https://fi.example.test/fi";
 const ROOT = `${BASE}/api/a/operations`;
 const fetchMock = vi.fn();
-vi.stubGlobal("fetch", fetchMock);
-afterEach(() => fetchMock.mockReset());
+beforeEach(() => vi.stubGlobal("fetch", fetchMock));
+afterEach(() => {
+  fetchMock.mockReset();
+  vi.unstubAllGlobals();
+});
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
