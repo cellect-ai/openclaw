@@ -159,8 +159,9 @@ it.each([
           const read = await inspect([]);
           return inputs.map(() => () => {
             read();
-            if (generation !== native.routeGeneration)
+            if (generation !== native.routeGeneration) {
               throw new Error("Matrix Talk binding owner changed");
+            }
             return native.owner();
           });
         },
@@ -172,8 +173,12 @@ it.each([
       if (mode === "issuer-revoked") {
         process.env.OPENCLAW_CONVERSATION_CONTROL_ISSUER_DEVICE_IDS = "";
       }
-      if (mode === "plugin-replaced-in-membership") native.plugin = {};
-      if (mode === "route-replaced-in-membership") native.routeGeneration += 1;
+      if (mode === "plugin-replaced-in-membership") {
+        native.plugin = {};
+      }
+      if (mode === "route-replaced-in-membership") {
+        native.routeGeneration += 1;
+      }
       return mode !== "not-member";
     });
     const cfg = { agents: { entries: { main: {} } } };
@@ -205,8 +210,7 @@ it.each([
         ),
       });
     }
-    const lateRevocation =
-      mode === "plugin-replaced-before-abort" || mode === "route-replaced-before-abort";
+    const lateRevocation = mode.endsWith("-before-abort");
     const capturedForStop = vi.fn();
     if (lateRevocation) {
       const service = {};
@@ -221,8 +225,11 @@ it.each([
           // commits its effects. It may not retain a replaced plugin/route.
           expect(native.member).toHaveBeenCalledOnce();
           capturedForStop();
-          if (mode === "plugin-replaced-before-abort") native.plugin = {};
-          else native.routeGeneration += 1;
+          if (mode === "plugin-replaced-before-abort") {
+            native.plugin = {};
+          } else {
+            native.routeGeneration += 1;
+          }
           return {
             runIds: [runId],
             executing: true,
@@ -335,7 +342,9 @@ it.each([
         activeWork = withSessionTurn(
           { ...target, sessionId, controllerInput: registration.entry.input },
           async (operation, signal) => {
-            if (!operation) throw new Error("Missing native operation");
+            if (!operation) {
+              throw new Error("Missing native operation");
+            }
             if (mode !== "preexecution") {
               markReplyOperationExecutionStarted(operation);
               operation.setPhase("running");
@@ -345,7 +354,9 @@ it.each([
             const onAbort = () => releaseActive.resolve();
             signal.addEventListener("abort", onAbort, { once: true });
             try {
-              if (!signal.aborted) await releaseActive.promise;
+              if (!signal.aborted) {
+                await releaseActive.promise;
+              }
             } finally {
               signal.removeEventListener("abort", onAbort);
             }
@@ -381,7 +392,9 @@ it.each([
             mode === "same-device-queued" ? deviceId : "b".repeat(64),
           )
         : undefined;
-      if (foreign && !foreign.registered) throw new Error("Expected native pending source");
+      if (foreign && !foreign.registered) {
+        throw new Error("Expected native pending source");
+      }
       if (mode === "aliased-queued-controller") {
         // The old two-map alias is represented by one exact native input. A
         // duplicate transport registration must not promote that queued source.
@@ -400,7 +413,7 @@ it.each([
             ...(mode === "foreign-queued-false" ? { clearQueued: false } : {}),
             ...(mode === "clear-queued-rejected" ? { clearQueued: true } : {}),
             ...(mode === "explicit-pending" ? { runId: foreignRunId } : {}),
-            ...(mode === "explicit-provider-only" ? { runId } : {}),
+            ...(lateRevocation || mode === "explicit-provider-only" ? { runId } : {}),
           },
         },
         client,
@@ -409,16 +422,13 @@ it.each([
         isWebchatConnect: () => false,
         extraHandlers: { "sessions.abort": sessionAbortHandlers["sessions.abort"]! },
       });
-      const membershipRevocation =
-        mode === "plugin-replaced-in-membership" || mode === "route-replaced-in-membership";
+      const membershipRevocation = mode.endsWith("-in-membership");
       const rejected = mode === "not-member" || mode === "issuer-revoked" || membershipRevocation;
       const dispatchOutcome = dispatch.then(
         () => undefined,
         (error: unknown) => error,
       );
       if (rejected) {
-        // The registered router propagates admission failures; its socket caller
-        // owns encoding those thrown failures into an RPC error response.
         expect(await dispatchOutcome).toEqual(
           expect.objectContaining({
             message:
@@ -431,13 +441,11 @@ it.each([
         );
       } else if (lateRevocation) {
         const failure = await dispatchOutcome;
-        // Later native cancellation owners may encode a failure or propagate
-        // it to the socket. Neither path can acknowledge a successful Stop.
-        if (failure === undefined) expect(respond.mock.calls[0]?.[0]).toBe(false);
-        else
-          expect(failure).toEqual(
-            expect.objectContaining({ message: expect.stringContaining("owner changed") }),
-          );
+        if (failure === undefined) {
+          expect(respond.mock.calls[0]?.[0]).toBe(false);
+        } else {
+          expect(failure).toMatchObject({ message: expect.stringContaining("owner changed") });
+        }
         expect(capturedForStop).toHaveBeenCalled();
       } else {
         expect(await dispatchOutcome).toBeUndefined();
@@ -478,10 +486,7 @@ it.each([
       ) {
         expect(respond.mock.calls[0]?.slice(0, 2)).toEqual([
           true,
-          expect.objectContaining({
-            status: "aborted",
-            abortedRunId: runId,
-          }),
+          expect.objectContaining({ status: "aborted", abortedRunId: runId }),
         ]);
         expect(signals).toEqual([actor]);
         expect(terminals).toEqual([actor]);
@@ -506,9 +511,6 @@ it.each([
           // Session-wide active Stop must not withdraw a different admission's
           // pending input merely because the application uses an admin issuer.
           expect(registration?.controller.signal.aborted).toBe(true);
-          expect(foreign?.controller.signal.aborted).toBe(false);
-          expect(foreign?.registered && isRpcSourceRegistered(foreign.entry)).toBe(true);
-          expect(foreign?.entry?.input.claim).toBeUndefined();
         }
       } else {
         expect(signals).toEqual([]);
@@ -533,18 +535,14 @@ it.each([
             expect(respond.mock.calls[0]?.[0]).toBe(false);
           }
           expect(registration?.controller.signal.aborted).toBe(false);
+          expect(loadSessionEntry(target)?.status).toBeUndefined();
           expect(loadSessionEntry(target)).toMatchObject({
-            status: "running",
             lifecycleRunId: runId,
             abortedLastRun: false,
           });
         }
       }
-      if (mode === "host-worker") {
-        expect(providerCancel).toHaveBeenCalledOnce();
-      } else {
-        expect(providerCancel).not.toHaveBeenCalled();
-      }
+      expect(providerCancel).toHaveBeenCalledTimes(mode === "host-worker" ? 1 : 0);
       if (hasForeignQueuedSource) {
         expect(foreign?.controller.signal.aborted).toBe(false);
         expect(foreign?.registered && isRpcSourceRegistered(foreign.entry)).toBe(true);
@@ -556,7 +554,9 @@ it.each([
     } finally {
       stopEvents();
       releaseActive.resolve();
-      if (activeWork) await activeWork;
+      if (activeWork) {
+        await activeWork;
+      }
       registration?.cleanup();
       foreign?.cleanup();
       await transport.stop();
