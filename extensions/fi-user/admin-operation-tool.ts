@@ -74,9 +74,32 @@ function identity(proof: ProvenRequester): string {
   });
 }
 
+/**
+ * Variants whose optional output field is not optional in practice: Fi renders a document
+ * and returns only metadata without a destination (exports), or writes the result to its
+ * own tenant storage when none is given (matching prepare). Never usable without a file.
+ */
+const OUTPUT_DEPENDENT = new Set([
+  "build.change-order.export:default",
+  "build.rfi.export:default",
+  "book.reconciliation.matching.prepare:default",
+  "book.ledger.action.prepare-approval:debt-interest",
+]);
+
+/** The input path (dotted, as Fi reads it) is present. */
+function hasField(input: JsonRecord, key: string): boolean {
+  let current: unknown = input;
+  for (const part of key.split(".")) {
+    if (!isRecord(current) || !Object.hasOwn(current, part)) return false;
+    current = current[part];
+  }
+  return true;
+}
+
 function filelessSupport(row: JsonRecord): {
   supported: boolean;
   reason?: string;
+  refusedInputFields?: string[];
 } {
   const arrays = [row.localFiles, row.outputFiles, row.requiredOutputs];
   if (
@@ -91,10 +114,19 @@ function filelessSupport(row: JsonRecord): {
       reason: "Fi has not described this variant's file transport.",
     };
   }
-  return row.file !== null ||
+  const outputs = row.outputFiles as string[];
+  if (
+    row.file !== null ||
     Object.keys(row.inputFiles).length > 0 ||
-    arrays.some((value) => (value as string[]).length > 0)
-    ? { supported: false, reason: FILE_UNSUPPORTED }
+    (row.localFiles as string[]).length > 0 ||
+    (row.requiredOutputs as string[]).length > 0 ||
+    OUTPUT_DEPENDENT.has(`${String(row.operation)}:${String(row.variant)}`)
+  ) {
+    return { supported: false, reason: FILE_UNSUPPORTED };
+  }
+  // Optional output destinations only: the call works without them and never names one.
+  return outputs.length > 0
+    ? { supported: true, refusedInputFields: outputs }
     : { supported: true };
 }
 
@@ -233,6 +265,12 @@ export function createAdminOperationTool(
       }
       const support = filelessSupport(selected[0]!);
       if (!support.supported) throw new Error(support.reason);
+      const named = (support.refusedInputFields ?? []).filter((key) => hasField(input.input, key));
+      if (named.length > 0) {
+        throw new Error(
+          `This typed tool cannot write output files; remove ${named.join(", ")} from input and use the inline result. No operation was dispatched.`,
+        );
+      }
       const form = new FormData();
       form.set("input", serialized!);
       if (input.dryRun === true) form.set("dryRun", "true");

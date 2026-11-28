@@ -430,7 +430,7 @@ describe("registered Fi-admin structured operation transport", () => {
     { inputFiles: { manifest: "json" } },
     { file: { default: "required" } },
     { localFiles: ["sourcePath"] },
-    { outputFiles: ["output"] },
+    { outputFiles: ["output"], requiredOutputs: ["output"] },
     { requiredOutputs: ["output"] },
     { inputFiles: undefined },
   ])("labels unsupported file transport and refuses before dispatch: %j", async (files) => {
@@ -440,6 +440,51 @@ describe("registered Fi-admin structured operation transport", () => {
     expect(discovery.details).toMatchObject({ typedExecution: [{ supported: false }] });
     await expect(
       tool.execute("execute", { ...execute, input: { sourcePath: "/etc/passwd" } }),
+    ).rejects.toThrow(/file/i);
+    expect(posts()).toHaveLength(0);
+  });
+
+  it("runs a variant whose only file declaration is an optional output, without the field", async () => {
+    respond({
+      catalog: () => catalog({ operations: [row({ outputFiles: ["out", "meta.path"] })] }),
+    });
+    const { tool } = await ready();
+    const discovery = await tool.execute("discover", { action: "discover" });
+    expect(discovery.details).toMatchObject({
+      typedExecution: [{ supported: true, refusedInputFields: ["out", "meta.path"] }],
+    });
+    await tool.execute("execute", { ...execute, input: { project: "p" } });
+    expect(posts()).toHaveLength(1);
+  });
+
+  it.each([{ out: "/tmp/x.pdf" }, { meta: { path: "/tmp/x" } }])(
+    "refuses an optional output field named in the input before dispatch: %j",
+    async (input) => {
+      respond({
+        catalog: () => catalog({ operations: [row({ outputFiles: ["out", "meta.path"] })] }),
+      });
+      const { tool } = await ready();
+      await expect(tool.execute("execute", { ...execute, input })).rejects.toThrow(
+        /cannot write output files/,
+      );
+      expect(posts()).toHaveLength(0);
+    },
+  );
+
+  it.each([
+    ["build.rfi.export", "default"],
+    ["build.change-order.export", "default"],
+    ["book.reconciliation.matching.prepare", "default"],
+  ])("keeps %s refused: it needs its output file", async (operation, variantName) => {
+    respond({
+      catalog: () =>
+        catalog({ operations: [row({ operation, variant: variantName, outputFiles: ["out"] })] }),
+    });
+    const { tool } = await ready();
+    const discovery = await tool.execute("discover", { action: "discover" });
+    expect(discovery.details).toMatchObject({ typedExecution: [{ supported: false }] });
+    await expect(
+      tool.execute("execute", { ...execute, operation, variant: variantName, input: {} }),
     ).rejects.toThrow(/file/i);
     expect(posts()).toHaveLength(0);
   });
