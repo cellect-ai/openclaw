@@ -602,7 +602,7 @@ describe("review grant rate limiting", () => {
     let calls = 0;
     const current = vi.fn(() => {
       calls += 1;
-      if (calls >= 3) throw new Error("invocation superseded");
+      if (calls >= 2) throw new Error("invocation superseded");
     });
     const done = run(current);
     const failure = expect(done).rejects.toThrow("invocation superseded");
