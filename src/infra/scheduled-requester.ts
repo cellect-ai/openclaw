@@ -1,11 +1,14 @@
 /**
- * Host-only custody of the person a scheduled (cron) run acts for.
+ * Host-only custody of what a scheduled (cron) run is, and whom it acts for.
  *
- * The creator's verified channel identity is stored on the job when it is
- * created or substantively edited. This registry hands it to plugin tool and
- * hook contexts for the lifetime of one run, keyed by run and session, so
- * nothing the model or a tool argument says can supply or replace it. It is
- * deliberately not `senderId`: other code treats that as a live message sender.
+ * Every run the cron executor starts is bound here with its job id, so a
+ * plugin knows it is scheduled from a host fact, never from session-key text.
+ * The creator's verified channel identity, stored on the job when it is
+ * created or substantively edited, is bound with it when the job has one. Both
+ * are handed to plugin tool and hook contexts for the lifetime of one run,
+ * keyed by run and session, so nothing the model or a tool argument says can
+ * supply or replace them. The creator is deliberately not `senderId`: other
+ * code treats that as a live message sender.
  */
 export type ScheduledRequester = {
   channel: string;
@@ -23,11 +26,15 @@ const LOSS_TTL_MS = 60 * 60 * 1000;
 
 const active = new Map<
   string,
-  { sessionKey: string; jobId: string; requester: ScheduledRequester }
+  { sessionKey: string; jobId: string; requester?: ScheduledRequester }
 >();
 const lost = new Map<string, number>();
 
-/** Binds the job's verified creator to one run. Past capacity nothing is bound, so the run has no requester. */
+/**
+ * Binds a cron-executor run to its job, and to the job's verified creator when
+ * it stored one. Past capacity the run is refused: an unbound scheduled run
+ * would look interactive to plugins.
+ */
 export function registerScheduledRequester(input: {
   runId: string;
   sessionKey: string;
@@ -36,25 +43,24 @@ export function registerScheduledRequester(input: {
 }): () => void {
   const runId = input.runId.trim();
   const { requester } = input;
-  if (
-    !runId ||
-    !input.sessionKey ||
-    !input.jobId ||
-    !requester?.channel ||
-    !requester.accountId ||
-    !requester.senderId ||
-    (active.size >= MAX_ACTIVE && !active.has(runId))
-  ) {
+  if (!runId || !input.sessionKey || !input.jobId) {
     return () => {};
+  }
+  if (active.size >= MAX_ACTIVE && !active.has(runId)) {
+    throw new Error("Scheduled run custody capacity reached; refusing a new unbound run");
   }
   const entry = {
     sessionKey: input.sessionKey.toLowerCase(),
     jobId: input.jobId,
-    requester: {
-      channel: requester.channel,
-      accountId: requester.accountId,
-      senderId: requester.senderId,
-    },
+    ...(requester?.channel && requester.accountId && requester.senderId
+      ? {
+          requester: {
+            channel: requester.channel,
+            accountId: requester.accountId,
+            senderId: requester.senderId,
+          },
+        }
+      : {}),
   };
   active.set(runId, entry);
   return () => {
@@ -74,7 +80,10 @@ export function lookupScheduledRequester(
   }
   const entry = active.get(runId.trim());
   return entry?.sessionKey === sessionKey.toLowerCase()
-    ? { scheduledRequester: { ...entry.requester }, scheduledJobId: entry.jobId }
+    ? {
+        scheduledJobId: entry.jobId,
+        ...(entry.requester ? { scheduledRequester: { ...entry.requester } } : {}),
+      }
     : {};
 }
 

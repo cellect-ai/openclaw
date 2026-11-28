@@ -24,6 +24,8 @@ type RequesterProofContext = Pick<
   | "hookMailWakeSessionKey"
   | "hostMailWakeEnvironment"
   | "hostHookFiEnvironment"
+  | "scheduledRequester"
+  | "scheduledJobId"
 >;
 
 export type RequesterProofReader = (context: RequesterProofContext) => ProvenRequester | undefined;

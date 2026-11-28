@@ -499,25 +499,19 @@ export async function exchange(
   }
   const { channel: _channel, ...requester } = identity;
   const scheduled = scheduledRequesterOf(context);
-  let delegation: Delegation | null;
-  try {
-    delegation = await lookupDelegation(
-      config,
-      {
-        ...requester,
-        ...wakeContext,
-        ...(scheduled && context.scheduledJobId ? { scheduledJobId: context.scheduledJobId } : {}),
-      },
-      { ...options, mailWakeEnvironment: context.hostMailWakeEnvironment },
-    );
-  } catch (error) {
-    // Fi refused the job's creator: they are no longer an active member.
-    if (scheduled && /\((?:403|404)\)$/.test(error instanceof Error ? error.message : "")) {
-      reportScheduledRequesterLost(context.runId, context.sessionKey);
-    }
-    throw error;
-  }
+  // Fi ignores `scheduledJobId` today; it is sent so Fi can log which job asked.
+  const delegation = await lookupDelegation(
+    config,
+    {
+      ...requester,
+      ...wakeContext,
+      ...(scheduled && context.scheduledJobId ? { scheduledJobId: context.scheduledJobId } : {}),
+    },
+    { ...options, mailWakeEnvironment: context.hostMailWakeEnvironment },
+  );
   if (!delegation) {
+    // Fi answered 404: no active member. Only that answer disables the job;
+    // 401/403/429/5xx, timeouts and an org mismatch throw above and keep it.
     if (scheduled) {
       reportScheduledRequesterLost(context.runId, context.sessionKey);
     }

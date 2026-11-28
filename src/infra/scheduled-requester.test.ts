@@ -37,7 +37,7 @@ describe("scheduled requester custody", () => {
     );
   });
 
-  it("binds nothing for a job that stored no creator", () => {
+  it("binds the job alone when it stored no creator, so the run is still known as scheduled", () => {
     releases.push(
       registerScheduledRequester({
         runId: "run-1",
@@ -46,7 +46,30 @@ describe("scheduled requester custody", () => {
         requester: undefined,
       }),
     );
-    expect(lookupScheduledRequester("run-1", "agent:a:cron:job-1")).toEqual({});
+    expect(lookupScheduledRequester("run-1", "agent:a:cron:job-1")).toEqual({
+      scheduledJobId: "job-1",
+    });
+  });
+
+  it("refuses a new run rather than letting it look interactive when custody is full", () => {
+    for (let index = 0; index < 512; index += 1) {
+      releases.push(
+        registerScheduledRequester({
+          runId: `fill-${index}`,
+          sessionKey: "agent:a:cron:job-1",
+          jobId: "job-1",
+          requester,
+        }),
+      );
+    }
+    expect(() =>
+      registerScheduledRequester({
+        runId: "overflow",
+        sessionKey: "agent:a:cron:job-1",
+        jobId: "job-1",
+        requester,
+      }),
+    ).toThrow(/capacity/);
   });
 
   it("forgets the run when it settles", () => {

@@ -121,7 +121,7 @@ type DelegationDiagnosticReason =
   | "mint-ineligible"
   | "mint-run-unproven"
   | "mint-unsupported-requester"
-  | "mint-scheduled-no-requester"
+  | "mint-automated-refused"
   | "mint-connection-unavailable"
   | "mint-budget-exhausted"
   | "mint-reply-invalid"
@@ -169,7 +169,7 @@ type Held = { block: true; blockReason: string };
 const SCHEDULED_WITHOUT_REQUESTER: Held = {
   block: true,
   blockReason:
-    "This scheduled run has no verified creator, so it cannot run Fi commands. Recreate the automation yourself from your own Fi chat.",
+    "This automated run has no verified requester, so it cannot run Fi commands. For a scheduled automation, recreate it yourself from your own Fi chat.",
 };
 const SCHEDULED_REQUESTER_REFUSED: Held = {
   block: true,
@@ -239,6 +239,11 @@ type Run = {
    * verified creator of its job, or it runs no command at all.
    */
   scheduledRun?: true;
+  /**
+   * Started by another session, or by a scheduled main-session event, rather
+   * than by a person. Typed host provenance, never message text.
+   */
+  internalOrigin?: true;
   /** Where to tell the first person whose input was written into this run. */
   notice?: NoticeRoute;
 };
@@ -250,6 +255,33 @@ function scheduledOnBehalfOf(context: {
   return context.scheduledRequester && context.scheduledJobId
     ? onBehalfOfRequester(context.scheduledRequester)
     : undefined;
+}
+/**
+ * A run the cron executor started for a job, as the host bound it, that is not
+ * a host-authenticated hook wake. Never inferred from session-key text: a
+ * `session:` job may name any session, hook-shaped ones included.
+ */
+function isScheduledRunContext(context: {
+  scheduledJobId?: string;
+  hostHookFiEnvironment?: string;
+  hookMailWakeSessionKey?: string;
+  hookSourceLockCapability?: string;
+  hookRequesterAttestation?: string;
+}): boolean {
+  return (
+    Boolean(context.scheduledJobId) &&
+    !context.hostHookFiEnvironment &&
+    !context.hookMailWakeSessionKey &&
+    !context.hookSourceLockCapability &&
+    !context.hookRequesterAttestation
+  );
+}
+/** Input another session or a scheduled main-session event wrote into this run. */
+function isInternalOrigin(provenance: { kind?: string; sourceTool?: string } | undefined): boolean {
+  return (
+    provenance?.kind === "inter_session" ||
+    (provenance?.kind === "internal_system" && provenance.sourceTool === "cron")
+  );
 }
 /**
  * The Matrix requester of a run admitted from a verified source-session reply,
@@ -805,6 +837,15 @@ export function registerAdminDelegation(
       // Remembered whether admitted or not, so a second attempt of the same
       // run does not take up what arrived for the next one.
       const run: Run = { agentId, sessionKey };
+      if (
+        isInternalOrigin(context.inputProvenance) &&
+        !context.hostHookFiEnvironment &&
+        !context.hookMailWakeSessionKey &&
+        !context.hookSourceLockCapability &&
+        !context.hookRequesterAttestation
+      ) {
+        run.internalOrigin = true;
+      }
       remember(runs, runId, run);
       // A run that may carry a message started: whatever input a settled run
       // left waiting for a notice may be its own (queued, not steered), so say
@@ -833,9 +874,10 @@ export function registerAdminDelegation(
           run.sender = JSON.stringify(mail);
           return undefined;
         }
-        // Any other hook wake keeps its own path; an ordinary scheduled run
-        // acts as its job's verified creator or, without one, runs no command.
-        if (!/(?:^|:)hook:/i.test(sessionKey)) {
+        // A host-authenticated hook wake keeps its own path; any other run the
+        // cron executor started acts as its job's verified creator or, without
+        // one, runs no command.
+        if (isScheduledRunContext(context)) {
           run.scheduledRun = true;
           const scheduled = scheduledOnBehalfOf(context);
           if (scheduled) {
@@ -1398,6 +1440,42 @@ export function registerAdminDelegation(
     /** When the host entered this tool call's hook; its deadline runs from then. */
     enteredAt: number,
   ): Promise<CommandDelegation | Held | undefined> | undefined => {
+    const result = mintForRun(config, event, ctx, enteredAt);
+    if (
+      !config.tenantOrgId ||
+      !isAdminAgent(config, ctx.agentId) ||
+      !ON_BEHALF_OF_TOOLS.has(event.toolName)
+    ) {
+      return result;
+    }
+    // An automated run (scheduled by the host, or started by another session)
+    // either gets its requester's own credential or runs no command: every
+    // outcome that is not an issued credential or a refusal is a refusal, so
+    // nothing falls through to this sandbox's own database login. The host's
+    // job binding decides this, so a plugin reset mid-run cannot lift it.
+    const run = ctx.runId ? runs.get(ctx.runId) : undefined;
+    const scheduled = isScheduledRunContext(ctx);
+    if (!scheduled && !(run?.internalOrigin && !run.sender)) {
+      return result;
+    }
+    const refusal =
+      scheduled && scheduledOnBehalfOf(ctx)
+        ? SCHEDULED_REQUESTER_REFUSED
+        : SCHEDULED_WITHOUT_REQUESTER;
+    return Promise.resolve(result).then((value) => {
+      if (!value) {
+        diagnose(ctx, "mint-automated-refused");
+      }
+      return value ?? refusal;
+    });
+  };
+
+  const mintForRun = (
+    config: ResolvedPluginConfig,
+    event: { toolName: string; toolKind?: string; params: Record<string, unknown> },
+    ctx: PluginHookToolContext,
+    enteredAt: number,
+  ): Promise<CommandDelegation | Held | undefined> | undefined => {
     const environment = ctx.hostHookFiEnvironment;
     if (!environment) {
       return mintFrom(config, event, ctx, enteredAt);
@@ -1438,19 +1516,6 @@ export function registerAdminDelegation(
       operationCommandArgs(event.params.command) !== undefined;
     if (config.operatorAgentId === "cellect-main" && !operatorRequested) {
       return undefined;
-    }
-    // A scheduled run answers to the person who created its job. With no such
-    // person it must not fall through to this sandbox's own database login.
-    const scheduledRun = ctx.runId ? runs.get(ctx.runId) : undefined;
-    if (
-      scheduledRun?.scheduledRun &&
-      !scheduledOnBehalfOf(ctx) &&
-      config.tenantOrgId &&
-      isAdminAgent(config, agentId) &&
-      ON_BEHALF_OF_TOOLS.has(event.toolName)
-    ) {
-      diagnose(ctx, "mint-scheduled-no-requester");
-      return Promise.resolve(SCHEDULED_WITHOUT_REQUESTER);
     }
     if (
       !agentId ||
@@ -1546,7 +1611,7 @@ export function registerAdminDelegation(
       diagnose(ctx, "mint-unsupported-requester");
       return undefined;
     }
-    // Fi's own record of which job asked; it decides nothing.
+    // Fi ignores this field today; sent so Fi can log which job asked.
     if (run.scheduledRun && ctx.scheduledJobId) {
       body.scheduledJobId = ctx.scheduledJobId;
     }
@@ -1667,14 +1732,16 @@ export function registerAdminDelegation(
             ? { token: delegation.fi?.token, expiresAt: delegation.fi?.expiresAt }
             : undefined,
         );
-    const scheduledCommand = run.scheduledRun && !mail && !operatorProof;
-    const settled = issued.then(
+    const scheduledCommand = isScheduledRunContext(ctx) && !mail && !operatorProof;
+    return issued.then(
       (credential) => {
         // Other operator commands retain their existing execution path.
         if (operatorProof && !credential) {
           return undefined;
         }
-        // Fi knows no active member for the job's creator any more.
+        // Fi answered 404: it resolves no active member for the job's creator
+        // any more. Only that answer disables the job; every other failure
+        // fails this run and leaves the job to try again.
         if (scheduledCommand && !credential) {
           reportScheduledRequesterLost(ctx.runId, ctx.sessionKey);
         }
@@ -1753,20 +1820,12 @@ export function registerAdminDelegation(
           httpUnauthorized: status === "401",
           httpForbidden: status === "403",
         }));
-        if (scheduledCommand && (status === "403" || status === "404")) {
-          reportScheduledRequesterLost(ctx.runId, ctx.sessionKey);
-        }
         api.logger.warn(
           `fi-user: admin delegation not issued (${status ? `status ${status}` : "unavailable"})`,
         );
         return operatorProof ? operationCommandFailure() : crossEnvironmentFailure;
       },
     );
-    // A scheduled command that got no credential must not run under the
-    // sandbox's own login: no answer from Fi is a refusal.
-    return scheduledCommand
-      ? settled.then((value) => value ?? SCHEDULED_REQUESTER_REFUSED)
-      : settled;
   };
 
   /**
@@ -1804,10 +1863,14 @@ export function registerAdminDelegation(
       channel: ctx.messageChannel,
       senderId: ctx.requesterSenderId,
     };
+    // A scheduled run answers to its job's verified creator, and only when the
+    // run was admitted with exactly that sender (run.sender equality below).
+    const scheduled = run?.scheduledRun ? scheduledOnBehalfOf(ctx) : undefined;
     const requester =
       mailWakeRequester(ctx.hookMailWakeSessionKey ?? sessionKey, ctx.requesterSenderId) ??
       onBehalfOfRequester(channel) ??
-      matrixOriginRequester(run, ctx.requesterSenderId);
+      matrixOriginRequester(run, ctx.requesterSenderId) ??
+      scheduled;
     if (
       !config.tenantOrgId ||
       !agentId ||
@@ -1870,7 +1933,11 @@ export function registerAdminDelegation(
           run.matrixOrigin.accountId ??
             (ctx.messageChannel === "matrix" ? ctx.agentAccountId : undefined),
         )
-      : matrixConnection(config, run.continuation?.accountId ?? ctx.agentAccountId);
+      : matrixConnection(
+          config,
+          run.continuation?.accountId ??
+            (scheduled ? ctx.scheduledRequester?.accountId : ctx.agentAccountId),
+        );
     return matrix
       ? {
           connection: { ...config, ...matrix, baseUrl: matrix.baseUrl.replace(/\/+$/, "") },

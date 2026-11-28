@@ -246,6 +246,15 @@ function createCronPromptExecutor(
       params.onExecutionStarted?.(info);
       await params.executionIdentity?.onExecutionStarted?.();
     };
+    // Every run is bound to its job, and to the job's verified creator when it
+    // stored one: the person a scheduled run acts for. Plugins learn that a
+    // run is scheduled from this host fact alone.
+    const releaseScheduledRequester = registerScheduledRequester({
+      runId,
+      sessionKey: params.runSessionKey,
+      jobId: params.job.id,
+      requester: resolveCronAuthenticatedChannelRequester(params.job),
+    });
     // Record the cron source fact at its producer for the run's lifetime so
     // exec-approval creation and standing-grant use never infer job identity
     // from session keys or run ids. Cleared when the run settles. A job whose
@@ -275,6 +284,7 @@ function createCronPromptExecutor(
       });
     } catch (error) {
       unregisterCronRunExecSource();
+      releaseScheduledRequester();
       throw error;
     }
     try {
@@ -287,6 +297,7 @@ function createCronPromptExecutor(
     } catch (error) {
       releaseMailWakeSourceLock();
       unregisterCronRunExecSource();
+      releaseScheduledRequester();
       throw error;
     }
     const releaseHookRequesterAttestation = registerHookRequesterAttestation({
@@ -296,13 +307,6 @@ function createCronPromptExecutor(
       attestation: isRestrictedBackgroundHookRun(params.agentSessionKey, params.runSessionKey)
         ? params.hookRequesterAttestation
         : undefined,
-    });
-    // The job's verified creator is the person this scheduled run acts for.
-    const releaseScheduledRequester = registerScheduledRequester({
-      runId,
-      sessionKey: params.runSessionKey,
-      jobId: params.job.id,
-      requester: resolveCronAuthenticatedChannelRequester(params.job),
     });
     const fallbackResult = await runEmbeddedAgentEntry({
       preparedRunAdmission,

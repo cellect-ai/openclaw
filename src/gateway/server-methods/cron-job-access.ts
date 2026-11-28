@@ -50,15 +50,16 @@ export function isLegacyCreatorPromptUpdate(
  * A job acts as the person who created it. Running or editing it from another
  * verified sender would borrow that person's Fi access, so an agent turn that
  * holds no management authority must be that same sender. Operator and Control
- * UI callers carry no agent identity and are not asked. Jobs with no stored
- * creator have nothing to protect and are unchanged.
+ * UI callers carry no agent identity and are not asked, and a job's own
+ * scheduled run may run itself. Jobs with no stored creator have nothing to
+ * protect and are unchanged.
  */
 export function cronJobRequesterRefusal(
   job: CronJob,
   callerScope: CronCallerScope | undefined,
 ): string | undefined {
   const creator = resolveCronAuthenticatedChannelRequester(job);
-  if (!creator || !callerScope || callerScope.manageAll) {
+  if (!creator || !callerScope || callerScope.manageAll || callerScope.currentJobId === job.id) {
     return undefined;
   }
   const caller = callerScope.toolsAllowProvenance?.channelRequester;

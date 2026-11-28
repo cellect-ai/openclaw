@@ -361,7 +361,7 @@ export function cronJobMatchesCallerScope(params: {
   if (effectiveAgentId !== params.callerScope.agentId) {
     return false;
   }
-  return cronPatchSessionRefsMatchCaller(params.job, params.callerScope);
+  return cronPatchSessionRefsMatchCaller(params.job, params.callerScope, { existingJob: true });
 }
 
 export function cronJobMatchesDeclarationScope(params: {
@@ -431,6 +431,8 @@ export function applyCronCreateCallerScopeDefault(
 export function cronPatchSessionRefsMatchCaller(
   patch: CronJobPatch,
   callerScope: CronCallerScope | undefined,
+  /** Visibility of an already stored job; only new targets are kept out of hook:. */
+  options: { existingJob?: true } = {},
 ): boolean {
   if (!callerScope || callerScope.manageAll) {
     callerScope?.manageAll?.();
@@ -439,6 +441,11 @@ export function cronPatchSessionRefsMatchCaller(
   const target = patch.sessionTarget?.trim();
   return [patch.sessionKey, target?.startsWith("session:") ? target.slice(8) : undefined].every(
     (ref) => {
+      // The hook: namespace belongs to host-authenticated wakes. A caller that
+      // does not manage every automation cannot point a job into it.
+      if (!options.existingJob && ref && /(?:^|:)hook:/i.test(ref)) {
+        return false;
+      }
       const agentId = parseAgentIdFromSessionRef(ref, callerScope.agentId);
       return !agentId || normalizeAgentId(agentId) === callerScope.agentId;
     },

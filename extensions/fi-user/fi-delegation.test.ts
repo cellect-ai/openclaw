@@ -571,7 +571,7 @@ describe("a scheduled run acts as its job's verified creator", () => {
     ).toEqual({ channel: "slack", requesterSenderId: "U0LIVE0001" });
   });
 
-  it("flags the job when Fi no longer links the creator to an active member", async () => {
+  it("flags the job only when Fi answers 404, and keeps it on every other failure", async () => {
     const releaseRun = registerScheduledRequester({
       runId: "cron-run-1",
       sessionKey: "agent:cellect-fi-user:cron:job-1",
@@ -582,11 +582,13 @@ describe("a scheduled run acts as its job's verified creator", () => {
       fetchMock.mockResolvedValue(new Response("Not found", { status: 404 }));
       await expect(exchange(apiFor(), scheduledContext())).rejects.toThrow(/not linked/);
       expect(consumeScheduledRequesterLoss("job-1")).toBe(true);
-      fetchMock.mockResolvedValue(new Response("Forbidden", { status: 403 }));
-      await expect(exchange(apiFor(), scheduledContext())).rejects.toThrow(/\(403\)/);
-      expect(consumeScheduledRequesterLoss("job-1")).toBe(true);
-      fetchMock.mockResolvedValue(new Response("down", { status: 503 }));
-      await expect(exchange(apiFor(), scheduledContext())).rejects.toThrow(/\(503\)/);
+      for (const status of [401, 403, 429, 500, 503]) {
+        fetchMock.mockResolvedValue(new Response("broker_not_tenant", { status }));
+        await expect(exchange(apiFor(), scheduledContext())).rejects.toThrow(`(${status})`);
+        expect(consumeScheduledRequesterLoss("job-1"), String(status)).toBe(false);
+      }
+      fetchMock.mockResolvedValue(member({ orgId: "org-b" }));
+      await expect(exchange(apiFor(), scheduledContext())).rejects.toThrow(/does not belong/);
       expect(consumeScheduledRequesterLoss("job-1")).toBe(false);
     } finally {
       releaseRun();

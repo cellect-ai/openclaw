@@ -283,6 +283,33 @@ is read-only and uncached; it does not change the source provider, allow writes,
 or override explicit disables. Existing configured conversation access remains
 governed by Slack's read policy.
 
+## Scheduled (cron) runs act as the job's creator
+
+A cron-executor run is bound by the host to its job id, and to the job's
+verified creator (`channelRequester`, captured when the job was created or
+substantively edited) when it has one. Plugins see them as `scheduledJobId` and
+`scheduledRequester`, never as `senderId`; a run is scheduled because of that
+binding, not because of its session key. A host-authenticated hook wake keeps
+its own path.
+
+- Fi-user tools and the admin agent's Fi calls and shell mint the creator's own
+  token on every run, so their current Fi permissions apply, not those at
+  creation. The mint body names `scheduledJobId`; Fi ignores it today.
+- A scheduled admin run with no creator, or whose command cannot be given a
+  credential for any reason, runs no command. It never falls back to the
+  sandbox's tenant database login. The same holds for runs started by another
+  session and for scheduled main-session events.
+- Only Fi answering 404 for the creator (no active member) disables the job and
+  raises the auto-disable notice. 401, 403, 429, 5xx, timeouts and an
+  organization mismatch fail that run and leave the job in place.
+- Only the creator can `run` or `update` the job from a chat; management
+  authority and the Automations page are not asked. A job's own run may run
+  itself. The `hook:` session namespace is reserved: a caller without
+  management authority cannot point a job at it.
+- Output goes where the job delivers, normally the room it was created in. A
+  scheduled run's result is therefore visible to that room's members even
+  though it was produced with the creator's access alone.
+
 ## "Let me know" turns
 
 The Matrix monitor marks a person's message sent with Fi's "Let me know" action
