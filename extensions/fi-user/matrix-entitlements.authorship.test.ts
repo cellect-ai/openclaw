@@ -151,6 +151,11 @@ const GATED: Array<[string, Record<string, unknown>, Record<string, unknown> | u
     { action: "execute", operation: "a.b.c", variant: "v", input: {} },
     { action: "execute", operation: "a.b.c", variant: "v", input: {}, dryRun: true },
   ],
+  [
+    "cellect_operation",
+    { action: "execute", operation: "a.b.c", variant: "v", input: {} },
+    { action: "execute", operation: "a.b.c", variant: "v", input: {}, dryRun: true },
+  ],
   ["m365_mail", { action: "send_draft", draftId: "d" }, { action: "draft" }],
   ["m365_mail", { action: "send_draft", draftId: "d" }, { action: "reply_draft", messageId: "m" }],
   ["m365_mail", { action: "send_draft", draftId: "d" }, { action: "calendar_read" }],
@@ -267,6 +272,7 @@ describe("Desk brief authorship", () => {
       ["fi_user_work_items", { action: "transition" }],
       ["fi_user_budget_import", { mode: "apply" }],
       ["fi_admin_operation", { action: "execute", dryRun: false }],
+      ["cellect_operation", { action: "execute", dryRun: false }],
       ["subagents", { action: "steer" }],
       ["message", { action: "kick", target: roomId }],
       ["message", { action: "sendAttachment" }],
@@ -292,6 +298,7 @@ describe("Desk brief authorship", () => {
       ["fi_user_api", { path: "projects" }],
       ["fi_user_budget_import", {}],
       ["fi_admin_operation", { action: "discover" }],
+      ["cellect_operation", { action: "discover" }],
       ["ask_user", { question: "send it?" }],
     ];
     for (const [toolName, params] of allowed) {
