@@ -3,6 +3,7 @@ import { registerShadowRequesterIdentity } from "openclaw/plugin-sdk/session-key
 import { mailWakeDelegationContext } from "./mail-wake-context.js";
 import { projectedMatrixRun } from "./projected-matrix-runs.js";
 import { RECONCILE_FULL_REFRESH_BUDGET } from "./reconciliation-batch.js";
+import { postReviewGrant } from "./review-grant-retry.js";
 import { reviewRunAgent, reviewToolAttestation } from "./review-requester.js";
 import { shadowToolAttestation } from "./shadow-requester.js";
 
@@ -484,20 +485,12 @@ export async function exchange(
     if (!config.tenantOrgId || config.tenantOrgConflict || !broker) {
       throw new Error("Personal review broker is unavailable");
     }
-    context.assertInvocationCurrent?.();
-    const response = await fetch(`${config.baseUrl}/api/personal-agent/background-grant`, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${broker}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        reviewAttestation,
-        sessionKey: context.sessionKey,
-      }),
-      signal: AbortSignal.timeout(15_000),
-      redirect: "error",
-    });
+    const response = await postReviewGrant(
+      `${config.baseUrl}/api/personal-agent/background-grant`,
+      broker,
+      JSON.stringify({ reviewAttestation, sessionKey: context.sessionKey }),
+      () => context.assertInvocationCurrent?.(),
+    );
     if (!response.ok) {
       throw new Error(`Personal review authority is unavailable (${response.status})`);
     }
