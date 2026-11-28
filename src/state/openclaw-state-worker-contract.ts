@@ -1,24 +1,28 @@
 import type {
+  GenerationLeaseCommand,
+  GenerationLeaseResult,
+} from "../agents/sandbox/generation-leases.kernel.js";
+import type {
   SandboxRegistryInsert,
   SandboxRegistryWrite,
 } from "../agents/sandbox/registry.kernel.js";
-import type {
-  SubagentRegistryWrite,
-  SubagentRegistryWriteReceipt,
-} from "../agents/subagents/registry/subagent-registry.store.kernel.js";
 import type {
   SandboxRegistryEntry,
   SandboxBrowserRegistryEntry,
 } from "../agents/sandbox/registry.types.js";
 import type {
+  SubagentRegistryWrite,
+  SubagentRegistryWriteReceipt,
+} from "../agents/subagents/registry/subagent-registry.store.kernel.js";
+import type {
   WorkspaceAttestation,
   WorkspaceAttestationInput,
 } from "../agents/workspace-state-store.kernel.js";
-import type { WorktreeRunLeaseRowInput } from "../agents/worktrees/run-lease-store.kernel.js";
 import type {
   WorkspaceStateGuard,
   WorkspaceStateWorkerOperations,
 } from "../agents/workspace-state-store.worker-contract.js";
+import type { WorktreeRunLeaseRowInput } from "../agents/worktrees/run-lease-store.kernel.js";
 import type { ClawInstallSchemaVersionRow } from "../claws/provenance-runtime-read.kernel.js";
 import type { ConfigHealthPatch } from "../config/io.health-state.kernel.js";
 import type {
@@ -107,6 +111,10 @@ export type OpenClawStateWorkerOperations = RegisteredStateWorkerOperations &
     "deviceIdentity.load": { input: { identityKey: string }; output: DeviceIdentity };
     "sandboxRegistry.insertIfMissing": { input: SandboxRegistryInsert; output: void };
     "sandboxRegistry.write": { input: SandboxRegistryWrite; output: void };
+    "sandboxRegistry.generationLease": {
+      input: GenerationLeaseCommand;
+      output: GenerationLeaseResult;
+    };
     "workspace.replaceAttestation": {
       input: WorkspaceAttestationInput & Pick<WorkspaceStateGuard, "recoveryHoldPredicate">;
       output: WorkspaceAttestation;
