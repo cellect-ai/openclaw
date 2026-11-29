@@ -339,7 +339,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         runAgentConsult: consultRunner.runOwnedArgs,
         getToolAuthorityOverlay: (source) =>
           consultRunner.getToolAuthorityOverlay(undefined, source),
-        appendTranscript: ({ entryId, role, text }) =>
+        appendTranscript: ({ entryId, role, text, confirmation }) =>
           closingFailure
             ? Promise.reject(toErrorObject(closingFailure.error, "Voice session close failed"))
             : withVoiceWriter((writer) =>
@@ -352,6 +352,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
                     entryId,
                     role,
                     text,
+                    confirmation,
                     providerOwned: controlSource === "delegation",
                     config: runtimeConfig,
                   },
