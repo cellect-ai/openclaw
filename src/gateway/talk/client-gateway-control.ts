@@ -622,15 +622,16 @@ export function createTalkClientGatewayControlOwner(
             const [providerResult] = await Promise.allSettled([providerClose, controlCleanup]);
             // Provider shutdown can append final speech; its complete write prefix owns this barrier.
             const [transcriptResult] = await Promise.allSettled([params.flushTranscript()]);
+            // Record uncertainty first: a failing logical close must not release custody.
+            uncertainClose =
+              providerResult?.status === "rejected" || transcriptResult?.status === "rejected";
             if (!options?.preserveLogicalSession) {
               await params.closeLogicalSession();
             }
             if (providerResult?.status === "rejected") {
-              uncertainClose = true;
               throw providerResult.reason;
             }
             if (transcriptResult?.status === "rejected") {
-              uncertainClose = true;
               throw transcriptResult.reason;
             }
           })
@@ -659,7 +660,13 @@ export function createTalkClientGatewayControlOwner(
   };
   // Track creation before the provider resolves. Replacement activates only after
   // startup succeeds, so a failed new transport cannot evict the current one.
-  owner.assertOpen();
+  try {
+    owner.assertOpen();
+  } catch (error) {
+    // The detached root is ours until the owner takes it below.
+    params.liveRoot?.release();
+    throw error;
+  }
   cleanupAdmission = params.liveRoot ?? retainGatewayRootWorkAdmissionContinuationScope();
   pendingOwners.add(owner);
   registerTalkConnectionCleanup(params.connId, "browser-control", async () => {

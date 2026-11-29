@@ -215,4 +215,41 @@ describe("Talk client Gateway control teardown", () => {
     expect(closeSecond).toHaveBeenCalledOnce();
     expect(closeLogicalSession).toHaveBeenCalledOnce();
   });
+
+  it("keeps drain custody when the logical close fails after a provider close failure", async () => {
+    const providerFailure = new Error("provider close failed");
+    const { owner, closeLogicalSession } = createControlFixture({
+      voiceSessionId: "voice-logical-close-failure",
+      connId: "conn-logical-close-failure",
+    });
+    closeLogicalSession.mockRejectedValueOnce(new Error("logical close failed"));
+    await activate(
+      owner,
+      vi.fn(async () => {
+        throw providerFailure;
+      }),
+    );
+    let drained = false;
+    const draining = drainGlobalSingletonLifecycleState("restart").then(() => {
+      drained = true;
+    });
+    await expect(owner.close()).rejects.toThrow();
+    await nextEventLoopTurn();
+    expect(drained).toBe(false);
+    void draining;
+  });
+
+  it("releases the detached live root when owner creation is refused", () => {
+    const release = vi.fn();
+    expect(() =>
+      createTalkClientGatewayControlOwner({
+        ...controlOptions({ voiceSessionId: "voice-refused", connId: "conn-refused" }),
+        assertConnectionOpen: () => {
+          throw new Error("connection closed");
+        },
+        liveRoot: { release } as never,
+      }),
+    ).toThrow("connection closed");
+    expect(release).toHaveBeenCalledOnce();
+  });
 });

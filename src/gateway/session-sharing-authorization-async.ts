@@ -343,6 +343,7 @@ export async function resolveSessionMutationAuthorizationAsync(
   // A foreign relay owner throws before suspension admission. That refusal is the
   // request error; it must not escape as an uncaught dispatch failure.
   let talk: ReturnType<typeof resolveTalkSessionTargetInput>;
+  let preparedTalkTarget = false;
   try {
     talk = resolveTalkSessionTargetInput(
       params.method,
@@ -350,6 +351,7 @@ export async function resolveSessionMutationAuthorizationAsync(
       params.client?.connId,
     );
     if (talk && !params.preparedTalkSessionTarget) {
+      preparedTalkTarget = true;
       params = {
         ...params,
         preparedTalkSessionTarget:
@@ -366,7 +368,8 @@ export async function resolveSessionMutationAuthorizationAsync(
       ),
     };
   }
-  if (talk && !params.preparedTalkSessionTarget) {
+  if (preparedTalkTarget) {
+    // Outside the try: a stale invocation is not an INVALID_REQUEST.
     params.assertInvocationCurrent?.();
   }
   const targets = params.preparedTalkSessionTarget
