@@ -37,7 +37,7 @@ export function createRunner(
     Parameters<typeof createTalkClientAgentConsultRunner>[0]["registerRun"]
   > = vi.fn(async () => ({ release: vi.fn(), isCurrent: () => true })),
   authority: TalkAgentConsultAuthority = { senderIsOwner: false, toolsAllow: ["read"] },
-  options: { ownerConnId?: string; sessionCapsule?: string } = {},
+  options: { ownerConnId?: string; sessionCapsule?: string; detachLiveRoot?: boolean } = {},
 ) {
   return createConsultRunner({ registerRun, authority, ...options });
 }
@@ -99,4 +99,17 @@ export function registerConsultVoiceSession() {
     launch: { provider: "fixture" },
     providerReady: true,
   });
+}
+
+/** A browser call the way client-create builds it: its own root, released with the voice session. */
+export function createDetachedCall() {
+  const runner = createRunner(undefined, undefined, { detachLiveRoot: true });
+  const closeVoice = registerConsultVoiceSession();
+  return {
+    runner,
+    close: () => {
+      closeVoice();
+      runner.liveRoot?.release();
+    },
+  };
 }

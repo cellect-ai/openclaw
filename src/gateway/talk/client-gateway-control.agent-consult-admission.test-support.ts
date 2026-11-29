@@ -8,6 +8,7 @@ import {
   tryBeginGatewaySuspendAdmission,
 } from "../../process/gateway-work-admission.js";
 import {
+  createDetachedCall,
   createRunner,
   registerConsultVoiceSession,
 } from "./client-gateway-control.agent-consult-fixture.test-support.js";
@@ -79,8 +80,7 @@ export function registerTalkConsultAdmissionTests() {
     let runner!: ReturnType<typeof createRunner>;
     let close!: () => void;
     await creating.run(async () => {
-      runner = createRunner();
-      close = registerConsultVoiceSession();
+      ({ runner, close } = createDetachedCall());
     });
     creating.release();
     const suspended = tryBeginGatewaySuspendAdmission(() => {})!;
@@ -159,19 +159,13 @@ export function registerTalkConsultAdmissionTests() {
   it("does not let a stale runner adopt a replacement call's root", async () => {
     const original = tryBeginGatewayRootWorkAdmission("talk-original-fixture");
     if (!original) throw new Error("Expected original call admission");
-    const prior = await original.run(async () => ({
-      runner: createRunner(),
-      close: registerConsultVoiceSession(),
-    }));
+    const prior = await original.run(async () => createDetachedCall());
     original.release();
     prior.close();
     expect(getActiveGatewayRootWorkCount()).toBe(0);
     const replacement = tryBeginGatewayRootWorkAdmission("talk-replacement-fixture");
     if (!replacement) throw new Error("Expected replacement call admission");
-    const current = await replacement.run(async () => ({
-      runner: createRunner(),
-      close: registerConsultVoiceSession(),
-    }));
+    const current = await replacement.run(async () => createDetachedCall());
     replacement.release();
     try {
       await expect(prior.runner.runPrompt({ prompt: "Stale callback" })).rejects.toThrow(
