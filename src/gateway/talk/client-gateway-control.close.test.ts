@@ -1,6 +1,7 @@
 import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { readLifecycleWriteCustody } from "../../infra/lifecycle-write-custody.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import {
   activate,
@@ -14,6 +15,9 @@ import {
 } from "./client-gateway-control.js";
 import { sessionTarget, controlContext } from "./client-gateway-control.test-support.js";
 import { cleanupTalkConnection } from "./session-registry.js";
+
+const finalPersistenceCustody = () =>
+  readLifecycleWriteCustody().find(({ phase }) => phase === "talk-final-persistence")?.count ?? 0;
 
 describe("Talk client Gateway control teardown", () => {
   it("detaches accepted provider consultations without extending admission", async () => {
@@ -229,15 +233,10 @@ describe("Talk client Gateway control teardown", () => {
         throw providerFailure;
       }),
     );
-    // Close takes its drain custody synchronously; drain only after that.
-    const closing = expect(owner.close()).rejects.toThrow();
-    let drained = false;
-    void drainGlobalSingletonLifecycleState("restart").then(() => {
-      drained = true;
-    });
-    await closing;
-    await nextEventLoopTurn();
-    expect(drained).toBe(false);
+    const heldBefore = finalPersistenceCustody();
+    await expect(owner.close()).rejects.toThrow();
+    // Unconfirmed teardown must keep its final-persistence custody.
+    expect(finalPersistenceCustody()).toBe(heldBefore + 1);
   });
 
   it("releases the detached live root when owner creation is refused", () => {
