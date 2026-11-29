@@ -173,11 +173,13 @@ export function registerTalkConsultAdmissionTests() {
       );
       expect(mocks.consultRealtimeVoiceAgent).not.toHaveBeenCalled();
       expect(mocks.runEmbeddedAgentCore).not.toHaveBeenCalled();
-      expect(getActiveGatewayRootWorkCount()).toBe(1);
+      // The registry and the runner each hold their own detached root for the live call.
+      expect(getActiveGatewayRootWorkCount()).toBe(2);
       await expect(current.runner.runPrompt({ prompt: "Current call" })).resolves.toEqual({
         text: "done",
       });
-      expect(getActiveGatewayRootWorkCount()).toBe(1);
+      // The registry and the runner each hold their own detached root for the live call.
+      expect(getActiveGatewayRootWorkCount()).toBe(2);
     } finally {
       current.close();
     }
