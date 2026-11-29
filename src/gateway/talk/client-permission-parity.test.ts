@@ -241,9 +241,13 @@ describe("authenticated Talk permission parity", () => {
       expect(await runner.runArgs({ question: "Carry out the action" })).toEqual({
         text: "Completed.",
       });
-      await expect(runner.runArgs({ question: "Start another action" })).rejects.toThrow(
-        /authority|active|closed/,
-      );
+      // The revoked source refuses the next consult before the model runs; a refused
+      // consult is spoken as the failure fallback rather than thrown into the provider.
+      const runsBefore = model.run.mock.calls.length;
+      expect(await runner.runArgs({ question: "Start another action" })).toEqual({
+        text: "I couldn't complete that check just now. Please ask me to try again.",
+      });
+      expect(model.run.mock.calls.length).toBe(runsBefore);
     } finally {
       retained.release();
       source.release();

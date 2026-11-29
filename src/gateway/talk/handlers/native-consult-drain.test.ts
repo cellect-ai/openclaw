@@ -405,23 +405,16 @@ describe.each(["browser", "relay"] as const)("native %s Talk consultation", (tra
         undefined,
       );
       client = { ...client, connId: "foreign-physical-connection" };
-      // Relay RPCs resolve their opaque owner during pre-dispatch authorization,
-      // before suspension admission. Browser steering resolves by session key,
-      // then the retained-call admission rejects the foreign physical connection.
+      // Neither transport resolves a call for a foreign physical connection: a relay owner is
+      // discovered only for its own connection, so suspension admission refuses it first (the
+      // handler's own "not owned by this connection" denial is covered outside drain).
       expect(await dispatch(method, args)).toHaveBeenCalledWith(
         false,
         undefined,
-        expect.objectContaining(
-          browser
-            ? {
-                code: "UNAVAILABLE",
-                message: "talk.client.steer unavailable during gateway suspension",
-              }
-            : {
-                code: "INVALID_REQUEST",
-                message: "Talk session is not owned by this connection",
-              },
-        ),
+        expect.objectContaining({
+          code: "UNAVAILABLE",
+          message: `${method} unavailable during gateway suspension`,
+        }),
       );
       expect(mocks.runEmbeddedAgent).toHaveBeenCalledOnce();
       client = { ...original, connect: { ...original.connect, scopes: ["operator.read"] } };

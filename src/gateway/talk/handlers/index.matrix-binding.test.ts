@@ -263,6 +263,21 @@ vi.mock("../../../talk/client-voice-session-write.js", async (importOriginal) =>
   };
 });
 
+vi.mock("../../../talk/client-voice-session-source.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../../talk/client-voice-session-source.js")>();
+  return {
+    ...actual,
+    // Creation is mocked here; expose its supplied source without acquiring a database writer.
+    captureClientVoiceSessionWriter: ({
+      physicalSource,
+    }: Parameters<typeof actual.captureClientVoiceSessionWriter>[0]) => ({
+      source: expectDefined(physicalSource, "Mocked voice creation requires its admitted source"),
+      release: () => {},
+    }),
+  };
+});
+
 // mock-isolation: Route trusted dispatch through the fixture without starting an agent run.
 vi.mock("../../server-methods/chat-send-handler.js", async () => {
   const { createTrustedInternalChatSendFixture } =
@@ -614,7 +629,6 @@ describe("role-required Talk session creation", () => {
         context: { getRuntimeConfig: () => config, logGateway: { warn: vi.fn() } },
       });
 
-      console.error("DIAGRESP", JSON.stringify(respond.mock.calls[0]));
       expectRespondOk(respond);
       expect(mocks.ensureClientVoiceAgentSessionEntry).toHaveBeenCalledWith(
         expect.objectContaining({
