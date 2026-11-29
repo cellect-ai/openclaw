@@ -392,9 +392,10 @@ describe.each(["browser", "relay"] as const)("native %s Talk consultation", (tra
     try {
       await entered.promise;
       const method = browser ? "talk.client.steer" : "talk.session.steer";
+      // A relay names its call by session id alone: a request session key is not the owner
+      // check, and a foreign connection is refused by the handler's ownership denial.
       const args = {
-        sessionKey: "main",
-        ...(browser ? {} : { sessionId: call.sessionId }),
+        ...(browser ? { sessionKey: "main" } : { sessionId: call.sessionId }),
         text: "status",
         mode: "status",
       };

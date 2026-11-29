@@ -469,7 +469,7 @@ describe("talk.client.create handler", () => {
       await talkHandlers["talk.session.create"]!({
         req: { type: "req", id: "binding-mismatch", method: "talk.session.create" },
         params: { binding, mode: "realtime", transport: "gateway-relay", brain: "agent-consult" },
-        client: { connId: "conn-1" },
+        client: { connId: "conn-1", connect: { scopes: ["operator.talk"] } },
         isWebchatConnect: () => false,
         respond,
         context: { getRuntimeConfig: () => ({ talk: { realtime: { provider: "openai" } } }) },
@@ -614,6 +614,7 @@ describe("role-required Talk session creation", () => {
         context: { getRuntimeConfig: () => config, logGateway: { warn: vi.fn() } },
       });
 
+      console.error("DIAGRESP", JSON.stringify(respond.mock.calls[0]));
       expectRespondOk(respond);
       expect(mocks.ensureClientVoiceAgentSessionEntry).toHaveBeenCalledWith(
         expect.objectContaining({

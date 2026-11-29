@@ -267,16 +267,17 @@ export function enqueueRelayVoiceTranscript(
   update?: RelayVoiceTranscriptUpdate,
 ): boolean {
   const normalizedText = normalizeVoiceTranscriptText(text);
+  // An empty final still closes the open user utterance, or confirmation waits on it forever.
+  const userTranscript =
+    role === "user"
+      ? session.transcriptReadiness.observeUserTranscript(normalizedText, true)
+      : undefined;
   if (!normalizedText) {
     return true;
   }
   const transcriptSeq = session.voiceTranscriptSeq + 1;
   const entryId = String(transcriptSeq);
   const arrivedAt = Date.now();
-  const userTranscript =
-    role === "user"
-      ? session.transcriptReadiness.observeUserTranscript(normalizedText, true)
-      : undefined;
   const { agentId, sessionKey, canonicalKey, storePath } = session.sessionTarget;
   let accepted = false;
   let rejection: string | undefined;

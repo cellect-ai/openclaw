@@ -544,6 +544,7 @@ export function createTalkClientAgentConsultRunner(params: {
     ) {
       throw new Error("The active Talk consult is no longer current");
     }
+    let confirmationRetryContext: string | undefined;
     const result = await controlTalkAgentRun({
       sessionKey: canonicalKey,
       runTarget: {
@@ -582,8 +583,20 @@ export function createTalkClientAgentConsultRunner(params: {
         ) {
           throw new Error("The active Talk consult caller authority no longer matches");
         }
+        // A spoken yes that follows the blocked action steers the same live run:
+        // bind it to this run before the steering text is queued.
+        if (owner.source === "native-delegation" && owner.voiceSessionId) {
+          const grant = authorizeObservedClientVoiceConfirmation({
+            agentId,
+            voiceSessionId: owner.voiceSessionId,
+          });
+          if (grant && bindAuthorizedClientVoiceConfirmation({ grant, runId: identity.runId })) {
+            confirmationRetryContext = grant.retryContext;
+          }
+        }
       },
       text: prompt,
+      getSteeringContext: () => confirmationRetryContext,
       createUserTurnTranscriptRecorder:
         owner.source === "native-delegation"
           ? (text) =>

@@ -178,12 +178,22 @@ describe("authenticated Talk permission parity", () => {
       config: cfg,
       authority: resolveTalkAgentConsultAuthority(ownerClient.connect.scopes, ownerClient),
     });
+    // A model-supplied confirmation id is no authority: with no persisted spoken yes it
+    // refuses the consult before any run starts, never widening ownership or exec routing.
+    await expect(
+      runner.runArgs({
+        question: "Do the requested work",
+        senderIsOwner: false,
+        execHost: "gateway",
+        confirmationId: "model-only-yes",
+      }),
+    ).rejects.toThrow("voice confirmation is missing, expired, or belongs to another action");
+    expect(model.run).not.toHaveBeenCalled();
     expect(
       await runner.runArgs({
         question: "Do the requested work",
         senderIsOwner: false,
         execHost: "gateway",
-        confirmationId: "model-only-yes",
       }),
     ).toEqual({ text: "Prepared." });
   });

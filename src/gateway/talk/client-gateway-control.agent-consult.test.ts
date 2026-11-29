@@ -315,7 +315,9 @@ describe("Talk client agent consult admission", () => {
     expect(mocks.consultRealtimeVoiceAgent).toHaveBeenCalledWith(
       expect.objectContaining({ senderIsOwner: true }),
     );
-    expect(mocks.consultRealtimeVoiceAgent.mock.calls[0]?.[0]).not.toHaveProperty("toolsAllow");
+    // The sibling steering test pins `toolsAllow: undefined`, so the consult carries the
+    // key; an administrator must simply have no allowlist restriction.
+    expect(mocks.consultRealtimeVoiceAgent.mock.calls[0]?.[0].toolsAllow).toBeUndefined();
   });
 
   it("does not advertise steering without a connection owner", () => {

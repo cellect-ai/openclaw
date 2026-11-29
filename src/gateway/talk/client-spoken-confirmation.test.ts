@@ -54,6 +54,26 @@ vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => {
   };
 });
 
+// The voice store appends transcripts through this worker turn, so the pause hook sits here too.
+vi.mock(
+  "../../config/sessions/session-accessor.sqlite-transcript-turn.js",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("../../config/sessions/session-accessor.sqlite-transcript-turn.js")
+      >();
+    return {
+      ...actual,
+      appendExpectedSessionTranscriptTurn: async (
+        ...args: Parameters<typeof actual.appendExpectedSessionTranscriptTurn>
+      ) => {
+        await mocks.beforeAppend();
+        return actual.appendExpectedSessionTranscriptTurn(...args);
+      },
+    };
+  },
+);
+
 import { createTalkClientAgentConsultRunner } from "./client-agent-consult.js";
 import { createTalkClientGatewayControlOwner } from "./client-gateway-control.js";
 import { controlBridge, controlContext } from "./client-gateway-control.test-support.js";
