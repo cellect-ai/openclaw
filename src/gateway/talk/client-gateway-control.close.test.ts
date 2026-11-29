@@ -229,14 +229,15 @@ describe("Talk client Gateway control teardown", () => {
         throw providerFailure;
       }),
     );
+    // Close takes its drain custody synchronously; drain only after that.
+    const closing = expect(owner.close()).rejects.toThrow();
     let drained = false;
-    const draining = drainGlobalSingletonLifecycleState("restart").then(() => {
+    void drainGlobalSingletonLifecycleState("restart").then(() => {
       drained = true;
     });
-    await expect(owner.close()).rejects.toThrow();
+    await closing;
     await nextEventLoopTurn();
     expect(drained).toBe(false);
-    void draining;
   });
 
   it("releases the detached live root when owner creation is refused", () => {
