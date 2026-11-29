@@ -225,6 +225,8 @@ describe("Talk client Gateway control teardown", () => {
     const { owner, closeLogicalSession } = createControlFixture({
       voiceSessionId: "voice-logical-close-failure",
       connId: "conn-logical-close-failure",
+      // Custody is only taken when the owner holds a root admission.
+      liveRoot: { release: vi.fn() } as never,
     });
     closeLogicalSession.mockRejectedValueOnce(new Error("logical close failed"));
     await activate(
