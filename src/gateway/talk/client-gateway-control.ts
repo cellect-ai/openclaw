@@ -589,6 +589,8 @@ export function createTalkClientGatewayControlOwner(
       acceptingProviderTranscripts = !options?.skipProvider && closeProvider !== undefined;
       // Disconnect and restart must still join retired transports while teardown drains.
       pendingOwners.add(owner);
+      // Only a provider or transcript close of uncertain outcome keeps its drain custody.
+      let uncertainClose = false;
       // Fence admission synchronously, then defer teardown so provider callbacks
       // can re-enter close after the closing promise has been assigned.
       closing = (params.withCloseSettlement ?? ((run) => run()))(() => {
@@ -624,9 +626,11 @@ export function createTalkClientGatewayControlOwner(
               await params.closeLogicalSession();
             }
             if (providerResult?.status === "rejected") {
+              uncertainClose = true;
               throw providerResult.reason;
             }
             if (transcriptResult?.status === "rejected") {
+              uncertainClose = true;
               throw transcriptResult.reason;
             }
           })
@@ -637,8 +641,9 @@ export function createTalkClientGatewayControlOwner(
               pendingOwners.delete(owner);
             },
             (error: unknown) => {
-              // An uncertain provider or transcript close keeps its drain custody.
-              if (!cleanupAdmission) {
+              if (!cleanupAdmission || !uncertainClose) {
+                releaseFinalPersistence?.();
+                cleanupAdmission?.release();
                 pendingOwners.delete(owner);
               }
               throw error;
