@@ -276,12 +276,16 @@ describe("talk realtime gateway relay", () => {
       }
 
       const errorPayloads = eventPayloads(events, "error");
-      const closePayloads = eventPayloads(events, "close");
       expect(errorPayloads).toMatchObject([
         { message: expect.stringContaining("persistence could not keep up") },
       ]);
       expect(errorPayloads[0]).not.toHaveProperty("code");
-      expect(closePayloads).toMatchObject([{ reason: "error" }]);
+      // Close now settles after its voice-session preparation, so the single close event
+      // arrives asynchronously.
+      await vi.waitFor(() =>
+        expect(eventPayloads(events, "close")).toMatchObject([{ reason: "error" }]),
+      );
+      expect(eventPayloads(events, "close")).toHaveLength(1);
       expect(bridge.close).toHaveBeenCalledOnce();
       expect(relaySessions.has(session.relaySessionId)).toBe(false);
       expect(drainingRelaySessions.has(relay)).toBe(true);
