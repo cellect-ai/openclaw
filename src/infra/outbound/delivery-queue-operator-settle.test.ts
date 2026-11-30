@@ -81,8 +81,7 @@ describe("operator delivery settlement", () => {
     expect(recoveryLog.warn).not.toHaveBeenCalled();
   }
 
-  it("settles a pending Matrix row with a pending-final owner as unsent without sending", async () => {
-    const id = "matrix-pending-final";
+  async function enqueueMatrixPendingFinal(id: string) {
     const storePath = path.join(tmpDir(), "sessions.json");
     const sessionKey = "agent:main:matrix:channel:!room:example.org";
     const scope = { sessionKey, storePath, env: resolveDeliveryQueueStateEnv(tmpDir()) };
@@ -102,6 +101,11 @@ describe("operator delivery settlement", () => {
       id,
       tmpDir(),
     );
+  }
+
+  it("settles a pending Matrix row with a pending-final owner as proven unsent without sending", async () => {
+    const id = "matrix-pending-final";
+    await enqueueMatrixPendingFinal(id);
     const before = await queue.loadPendingDelivery(id, tmpDir());
     expect(before?.platformSendStartedAt).toBeUndefined();
     const settleOwner = vi.spyOn(completion, "settleDurableDelivery");
@@ -122,6 +126,37 @@ describe("operator delivery settlement", () => {
     expect(line).toContain(`id=${id}`);
     expect(line).toContain("operator=tester");
     expect(line).not.toContain("never sent");
+    expect(resolveAdapter).not.toHaveBeenCalled();
+    await expectNoRecoveryActivity();
+  });
+
+  it("reports an unknown outcome, not a proven no-send, when the send may have started", async () => {
+    const id = "matrix-started";
+    await enqueueMatrixPendingFinal(id);
+    updateDeliveryQueueEntryInDatabase(database(), OUTBOUND_DELIVERY_QUEUE_NAME, id, (entry) => ({
+      ...entry,
+      recoveryState: "unknown_after_send",
+      platformSendStartedAt: Date.now() - 60_000,
+    }));
+    closeOpenClawStateDatabaseForTest();
+    const settleOwner = vi.spyOn(completion, "settleDurableDelivery");
+
+    const result = await settle({ id, reason: "never confirmed" });
+
+    expect(result.status).toBe("settled");
+    expect(settleOwner).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "pending-final" }),
+      { platformSendStarted: true },
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(settleOwner).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ rejectionError: expect.anything() }),
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(status(id)).toBe("failed");
     expect(resolveAdapter).not.toHaveBeenCalled();
     await expectNoRecoveryActivity();
   });

@@ -173,10 +173,15 @@ async function settleUnsent(
 ): Promise<OperatorSettleResult> {
   const base = { id: request.id, outcome: request.outcome } as const;
   const error = `${OPERATOR_SETTLED_UNSENT_PREFIX}: ${request.reason}`;
-  // The operator asserts the row stays unsent, so the completion owner gets the same
-  // proven no-send rejection as a pre-send refusal (no uncertainty notice). The reason is
-  // recorded in the error. skipUnknownSendCleanup keeps the unknown-send
-  // path, whose cleanup would resolve a channel adapter, out of this command.
+  // Only a row with no send evidence is proven unsent and gets a no-send rejection.
+  // A row whose send may have started is still settled terminally, but the completion
+  // owner is told the outcome is unknown (platformSendStarted), never "proven no-send".
+  // skipUnknownSendCleanup keeps the unknown-send path, whose cleanup would resolve a
+  // channel adapter, out of this command.
+  const neverStarted =
+    entry.platformSendStartedAt === undefined &&
+    entry.recoveryState !== "send_attempt_started" &&
+    entry.recoveryState !== "unknown_after_send";
   const settled = await settleQueuedFailure(
     {
       entry,
@@ -184,7 +189,7 @@ async function settleUnsent(
       log: { ...params.log, error: params.log.warn },
       stateDir: stateContext.stateDir,
       error,
-      rejectionError: error,
+      ...(neverStarted ? { rejectionError: error } : {}),
       skipUnknownSendCleanup: true,
     },
     stateContext,
