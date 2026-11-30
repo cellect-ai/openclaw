@@ -166,6 +166,8 @@ export async function settleQueuedFailure(
     error: string;
     claimedAttemptId?: string;
     rejectionError?: string;
+    /** Operator-asserted unsent: never run adapter unknown-send cleanup (no channel access). */
+    skipUnknownSendCleanup?: true;
     events?: readonly IndexedMessageSentEvent[];
     terminals?: ReturnType<typeof failedOutboundAuditTerminals>;
   },
@@ -177,10 +179,17 @@ export async function settleQueuedFailure(
     const settlement: DeliveryFailureSettlement = params.entry.settlement ?? {
       error: params.error,
       ...(params.terminals ? { terminals: params.terminals } : {}),
-      ...(unknownSend ? { unknownSendCleanup: true as const } : {}),
+      ...(unknownSend && !params.skipUnknownSendCleanup
+        ? { unknownSendCleanup: true as const }
+        : {}),
       ...(params.rejectionError !== undefined
         ? { outcome: "failed" as const, rejectionError: params.rejectionError }
-        : { outcome: unknownSend ? ("unknown" as const) : ("failed" as const) }),
+        : {
+            outcome:
+              unknownSend && !params.skipUnknownSendCleanup
+                ? ("unknown" as const)
+                : ("failed" as const),
+          }),
     };
     const entry = await stageDeliveryFailureSettlement(
       params.entry,
