@@ -184,12 +184,7 @@ export async function settleQueuedFailure(
         : {}),
       ...(params.rejectionError !== undefined
         ? { outcome: "failed" as const, rejectionError: params.rejectionError }
-        : {
-            outcome:
-              unknownSend && !params.skipUnknownSendCleanup
-                ? ("unknown" as const)
-                : ("failed" as const),
-          }),
+        : { outcome: unknownSend ? ("unknown" as const) : ("failed" as const) }),
     };
     const entry = await stageDeliveryFailureSettlement(
       params.entry,

@@ -15,6 +15,7 @@ import { captureDeliveryQueueStateContext } from "../delivery-queue-sqlite.js";
 import { updateDeliveryQueueEntryInDatabase } from "../delivery-queue-sqlite.kernel.js";
 import { resolveDeliveryQueueStateEnv } from "../delivery-queue-state-context.js";
 import { executeDeliveryQueueOperation } from "../delivery-queue-worker-store.js";
+import * as ownerState from "./deliver-queue-state.js";
 import * as completion from "./delivery-completion.js";
 import { OUTBOUND_DELIVERY_QUEUE_NAME } from "./delivery-queue-media-staging.js";
 import {
@@ -30,8 +31,10 @@ import {
   installDeliveryQueueTmpDirHooks,
   readQueueStatus,
 } from "./delivery-queue.test-helpers.js";
+import * as audit from "./outbound-audit.js";
 import { createUnmodifiedPreparedOutboundBatch } from "./prepared-batch.js";
 
+const SLACK_TS = "1700000000.000100";
 const resolveAdapter = vi.hoisted(() => vi.fn());
 vi.mock("./channel-resolution.js", () => ({
   resolveOutboundChannelMessageAdapter: resolveAdapter,
@@ -123,8 +126,8 @@ describe("operator delivery settlement", () => {
     expect(status(id)).toBe("failed");
     expect(logger.info).toHaveBeenCalledOnce();
     const line = logger.info.mock.calls[0]?.[0] as string;
-    expect(line).toContain(`id=${id}`);
-    expect(line).toContain("operator=tester");
+    expect(line).toContain(`id=${JSON.stringify(id)}`);
+    expect(line).toContain('operator="tester"');
     expect(line).not.toContain("never sent");
     expect(resolveAdapter).not.toHaveBeenCalled();
     await expectNoRecoveryActivity();
@@ -139,6 +142,7 @@ describe("operator delivery settlement", () => {
       platformSendStartedAt: Date.now() - 60_000,
     }));
     closeOpenClawStateDatabaseForTest();
+    closeOpenClawAgentDatabasesForTest();
     const settleOwner = vi.spyOn(completion, "settleDurableDelivery");
 
     const result = await settle({ id, reason: "never confirmed" });
@@ -159,6 +163,36 @@ describe("operator delivery settlement", () => {
     expect(status(id)).toBe("failed");
     expect(resolveAdapter).not.toHaveBeenCalled();
     await expectNoRecoveryActivity();
+  });
+
+  it("records an unknown outcome in the row and audit terminals for a started send, failed otherwise", async () => {
+    const started = "audit-started";
+    const fresh = "audit-fresh";
+    for (const id of [started, fresh]) {
+      await queue.enqueueDeliveryOnce(
+        { channel: "slack", to: "channel:C1", payloads: [{ text: "x" }] },
+        id,
+        tmpDir(),
+      );
+    }
+    updateDeliveryQueueEntryInDatabase(database(), OUTBOUND_DELIVERY_QUEUE_NAME, started, (e) => ({
+      ...e,
+      recoveryState: "unknown_after_send",
+      platformSendStartedAt: Date.now() - 60_000,
+    }));
+    closeOpenClawStateDatabaseForTest();
+    const emit = vi.spyOn(audit, "emitOutboundAuditTerminals");
+    const outcomes = async (id: string) => {
+      emit.mockClear();
+      expect((await settle({ id })).status).toBe("settled");
+      const call = emit.mock.calls.at(-1)?.[0];
+      const terminals = typeof call?.terminals === "function" ? call.terminals() : call?.terminals;
+      return JSON.stringify(terminals);
+    };
+    expect(await outcomes(started)).toContain('"outcome":"unknown"');
+    const freshTerminals = await outcomes(fresh);
+    expect(freshTerminals).toContain('"outcome":"failed"');
+    expect(freshTerminals).not.toContain("unknown");
   });
 
   it("settles an unknown_after_send needs_review Slack row without a publication owner", async () => {
@@ -221,6 +255,61 @@ describe("operator delivery settlement", () => {
     expect(status("bad-request")).toBe("pending");
   });
 
+  describe("staged settlement", () => {
+    async function stage(id: string, unknownSendCleanup: boolean) {
+      await queue.enqueueDeliveryOnce(
+        { channel: "slack", to: "channel:C1", payloads: [{ text: "x" }] },
+        id,
+        tmpDir(),
+      );
+      updateDeliveryQueueEntryInDatabase(database(), OUTBOUND_DELIVERY_QUEUE_NAME, id, (e) => ({
+        ...e,
+        recoveryState: "unknown_after_send",
+        platformSendStartedAt: Date.now() - 60_000,
+      }));
+      closeOpenClawStateDatabaseForTest();
+      const entry = (await queue.loadPendingDelivery(id, tmpDir()))!;
+      const staged = await queue.stageDeliveryFailureSettlement(
+        entry,
+        unknownSendCleanup
+          ? { error: "gateway error", outcome: "unknown", unknownSendCleanup: true }
+          : { error: "gateway error", outcome: "failed" },
+        tmpDir(),
+        undefined,
+        captureDeliveryQueueStateContext(tmpDir()),
+      );
+      expect(staged?.settlement).toBeDefined();
+    }
+
+    it("refuses a staged settlement that still needs adapter cleanup, dry-run included", async () => {
+      await stage("staged-cleanup", true);
+      for (const dryRun of [true, false]) {
+        const result = await settle({ id: "staged-cleanup" }, { dryRun });
+        expect(result.status).toBe("refused");
+        expect(result.detail).toContain("staged settlement present; finish through the Gateway");
+        expect(result.state?.stagedSettlement).toBe(true);
+      }
+      expect(status("staged-cleanup")).toBe("failed");
+      expect(
+        (await queue.loadUnfinishedDelivery("staged-cleanup", tmpDir()))?.settlement,
+      ).toBeDefined();
+      expect(resolveAdapter).not.toHaveBeenCalled();
+    });
+
+    it("reuses a staged settlement without cleanup and says the earlier error was kept", async () => {
+      await stage("staged-plain", false);
+      const dry = await settle({ id: "staged-plain" }, { dryRun: true });
+      expect(dry.status).toBe("planned");
+      expect(dry.state?.stagedSettlement).toBe(true);
+      expect(dry.plan).toContain("earlier error is kept");
+      const result = await settle({ id: "staged-plain" });
+      expect(result.status).toBe("settled");
+      expect(result.detail).toContain("earlier error was kept");
+      expect(status("staged-plain")).toBe("failed");
+      expect(resolveAdapter).not.toHaveBeenCalled();
+    });
+  });
+
   describe("delivered", () => {
     const destination = { channel: "slack", to: "channel:C1", accountId: "source" };
     async function queuedPublication() {
@@ -250,7 +339,7 @@ describe("operator delivery settlement", () => {
 
     it("acks with provider evidence and projects the publication like a normal ack", async () => {
       const id = await queuedPublication();
-      const result = await settle({ id, outcome: "delivered", eventId: "event" });
+      const result = await settle({ id, outcome: "delivered", eventId: SLACK_TS });
       // No receipt listener runs offline, so the projection waits for the next gateway start.
       expect(result.status).toBe("settled-projection-pending");
       expect(await queue.loadPendingDelivery(id, tmpDir())).toBeNull();
@@ -268,7 +357,7 @@ describe("operator delivery settlement", () => {
         });
         expect(accepted).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ runId: "run" }),
-          expect.objectContaining({ messageId: "event", conversationId: "C1" }),
+          expect.objectContaining({ messageId: SLACK_TS, conversationId: "C1" }),
         );
         expect(deliver).not.toHaveBeenCalled();
         expect(await projections()).toEqual([]);
@@ -286,7 +375,7 @@ describe("operator delivery settlement", () => {
       }));
       closeOpenClawStateDatabaseForTest();
       const before = JSON.stringify(await queue.loadPendingDelivery(id, tmpDir()));
-      const result = await settle({ id, outcome: "delivered", eventId: "event" });
+      const result = await settle({ id, outcome: "delivered", eventId: SLACK_TS });
       expect(result.status).toBe("refused");
       expect(result.detail).toContain("publication owner");
       expect(status(id)).toBe("pending");
@@ -303,13 +392,74 @@ describe("operator delivery settlement", () => {
         ({ publicationOwner: _dropped, ...entry }) => entry,
       );
       closeOpenClawStateDatabaseForTest();
-      const result = await settle({ id, outcome: "delivered", eventId: "event" });
+      const result = await settle({ id, outcome: "delivered", eventId: SLACK_TS });
       expect(result.status).toBe("refused");
       expect(result.state?.publicationOwner).toBe("absent");
       expect(status(id)).toBe("pending");
       expect(await projections()).toEqual([]);
       // The same row can still be cleared as unsent.
       expect((await settle({ id })).status).toBe("settled");
+    });
+
+    it("refuses an event id with the wrong shape for the channel", async () => {
+      await queue.enqueueDeliveryOnce(
+        { channel: "matrix", to: "!room:example.org", payloads: [{ text: "x" }] },
+        "shape-matrix",
+        tmpDir(),
+      );
+      await queue.enqueueDeliveryOnce(
+        { channel: "slack", to: "channel:C1", payloads: [{ text: "x" }] },
+        "shape-slack",
+        tmpDir(),
+      );
+      for (const [id, eventId] of [
+        ["shape-matrix", "event-without-dollar"],
+        ["shape-matrix", "$has space"],
+        ["shape-slack", "not-a-ts"],
+      ] as const) {
+        const result = await settle({ id, outcome: "delivered", eventId });
+        expect(result.status).toBe("refused");
+        expect(status(id)).toBe("pending");
+      }
+    });
+
+    it("refuses delivered for a multi-payload row", async () => {
+      await queue.enqueueDeliveryOnce(
+        {
+          channel: "matrix",
+          to: "!room:example.org",
+          payloads: [{ text: "a" }, { text: "b" }],
+        },
+        "multi",
+        tmpDir(),
+      );
+      const result = await settle({ id: "multi", outcome: "delivered", eventId: "$e" });
+      expect(result.status).toBe("refused");
+      expect(result.detail).toContain("single-payload");
+      expect(status("multi")).toBe("pending");
+    });
+
+    it("makes the row terminal and warns when the ack throws", async () => {
+      const id = "ack-throws";
+      await queue.enqueueDeliveryOnce(
+        { channel: "matrix", to: "!room:example.org", payloads: [{ text: "x" }] },
+        id,
+        tmpDir(),
+      );
+      const create = ownerState.createQueuedDeliveryOwner;
+      vi.spyOn(ownerState, "createQueuedDeliveryOwner").mockImplementation((...args) => {
+        const owner = create(...args);
+        owner.ack = async () => {
+          throw new Error("ack exploded");
+        };
+        return owner;
+      });
+      const result = await settle({ id, outcome: "delivered", eventId: "$e" });
+      expect(result.status).toBe("partial");
+      expect(result.detail).toContain("do not start the Gateway");
+      expect(status(id)).toBe("failed");
+      vi.restoreAllMocks();
+      await expectNoRecoveryActivity();
     });
 
     it("acks a row with no publication requirement and records the receipt", async () => {
@@ -324,10 +474,10 @@ describe("operator delivery settlement", () => {
         id,
         tmpDir(),
       );
-      const result = await settle({ id, outcome: "delivered", eventId: "$event:example.org" });
+      const result = await settle({ id, outcome: "delivered", eventId: "$event_abc" });
       expect(result.status).toBe("settled");
       expect(await queue.loadCompletedDeliveryReceipt(id, tmpDir())).toEqual({
-        platformMessageId: "$event:example.org",
+        platformMessageId: "$event_abc",
       });
       await expectNoRecoveryActivity();
     });

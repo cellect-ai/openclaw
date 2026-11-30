@@ -31,8 +31,16 @@ export function parseSettleTargets(params: {
   eventId?: string;
 }): SettleTarget[] {
   const targets: SettleTarget[] = [];
+  const eventId = params.eventId?.trim();
+  if (params.eventId !== undefined) {
+    if ((params.ids?.length ?? 0) !== 1 || params.idsFileText !== undefined) {
+      throw new Error(
+        "--event-id needs exactly one --id and no --ids-file; use `id,event-id` lines in --ids-file for several rows",
+      );
+    }
+  }
   for (const id of params.ids ?? []) {
-    targets.push({ id: id.trim(), ...(params.eventId ? { eventId: params.eventId.trim() } : {}) });
+    targets.push({ id: id.trim(), ...(eventId ? { eventId } : {}) });
   }
   for (const [index, raw] of (params.idsFileText ?? "").split(/\r?\n/).entries()) {
     const line = raw.trim();
@@ -90,23 +98,41 @@ async function runSettle(opts: DeliveriesSettleOptions): Promise<void> {
         warn: (message: string) => defaultRuntime.error(message),
       };
       const settled: OperatorSettleResult[] = [];
-      for (const target of targets) {
-        assertCurrent();
-        const request: OperatorSettleRequest = {
-          id: target.id,
-          outcome,
-          eventId: target.eventId,
-          reason: opts.reason!,
-          operator,
-        };
-        settled.push(
-          await settleQueuedDeliveryByOperator(request, {
-            cfg: config,
-            log,
-            stateDir: env.OPENCLAW_STATE_DIR,
-            dryRun,
-          }),
-        );
+      for (const [index, target] of targets.entries()) {
+        try {
+          assertCurrent();
+          const request: OperatorSettleRequest = {
+            id: target.id,
+            outcome,
+            eventId: target.eventId,
+            reason: opts.reason!,
+            operator,
+          };
+          settled.push(
+            await settleQueuedDeliveryByOperator(request, {
+              cfg: config,
+              log,
+              stateDir: env.OPENCLAW_STATE_DIR,
+              dryRun,
+            }),
+          );
+        } catch (error) {
+          settled.push({
+            id: target.id,
+            outcome,
+            status: "partial",
+            detail: `unexpected error; inspect the row before retrying: ${error instanceof Error ? error.message : String(error)}`,
+          });
+          for (const rest of targets.slice(index + 1)) {
+            settled.push({
+              id: rest.id,
+              outcome,
+              status: "refused",
+              detail: "not attempted after an earlier error",
+            });
+          }
+          break;
+        }
       }
       return settled;
     },

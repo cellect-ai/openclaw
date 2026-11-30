@@ -22,6 +22,14 @@ describe("parseSettleTargets", () => {
       }),
     ).toEqual([{ id: "a" }, { id: "b", eventId: "$ev1" }, { id: "c" }]);
   });
+  it("rejects --event-id unless exactly one --id and no ids file", () => {
+    expect(parseSettleTargets({ ids: ["a"], eventId: "$e" })).toEqual([{ id: "a", eventId: "$e" }]);
+    expect(() => parseSettleTargets({ ids: ["a", "b"], eventId: "$e" })).toThrow(/--event-id/);
+    expect(() => parseSettleTargets({ ids: ["a"], idsFileText: "b,$x", eventId: "$e" })).toThrow(
+      /--event-id/,
+    );
+    expect(() => parseSettleTargets({ idsFileText: "b", eventId: "$e" })).toThrow(/--event-id/);
+  });
   it("rejects duplicates, malformed lines and empty input", () => {
     expect(() => parseSettleTargets({ ids: ["a", "a"] })).toThrow(/duplicate/);
     expect(() => parseSettleTargets({ idsFileText: "a,b,c" })).toThrow(/line 1/);

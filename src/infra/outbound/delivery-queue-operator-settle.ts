@@ -3,6 +3,7 @@
 // custody; it never resolves a channel adapter or performs a provider send.
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureDeliveryQueueStateContext } from "../delivery-queue-sqlite.js";
+import { getErrnoCode } from "../delivery-recovery.shared.js";
 import { formatErrorMessage } from "../errors.js";
 import { createQueuedDeliveryOwner } from "./deliver-queue-state.js";
 import type { OutboundDeliveryResult } from "./deliver-types.js";
@@ -51,6 +52,8 @@ export type OperatorSettleResult = {
     platformSendStarted: boolean;
     completion: string;
     publicationOwner: "present" | "absent" | "not-required";
+    /** A failure settlement was already staged (for example by a Gateway that stopped mid-settle). */
+    stagedSettlement: boolean;
   };
   plan?: string;
 };
@@ -64,6 +67,7 @@ function describeState(entry: QueuedDelivery): NonNullable<OperatorSettleResult[
     attemptCount: entry.attemptCount,
     platformSendStarted: entry.platformSendStartedAt !== undefined,
     completion: entry.deliveryCompletion?.kind ?? "none",
+    stagedSettlement: entry.settlement !== undefined,
     publicationOwner: requiresDeliveryPublicationOwner(entry)
       ? entry.publicationOwner
         ? "present"
@@ -83,6 +87,21 @@ function validate(request: OperatorSettleRequest): string | undefined {
   }
   return undefined;
 }
+
+/** Shape check only: the id is otherwise trusted exactly as the operator typed it. */
+function eventIdShapeError(channel: string, eventId: string): string | undefined {
+  if (/\s/.test(eventId)) return "event id must not contain whitespace";
+  if (channel === "matrix" && !/^\$[A-Za-z0-9_+/=-]+$/.test(eventId)) {
+    return "matrix event id must look like $<opaque id>";
+  }
+  if (channel === "slack" && !/^\d+\.\d+$/.test(eventId)) {
+    return "slack event id must be a message ts like 1700000000.000100";
+  }
+  return undefined;
+}
+
+const ACK_FAILED_NOTICE =
+  "do not start the Gateway until the row has been inspected; the message may already be recorded as delivered";
 
 /**
  * Settle one row. `dryRun` reads and plans only. Refusals leave the row untouched:
@@ -119,9 +138,21 @@ export async function settleQueuedDeliveryByOperator(
     detail,
   });
 
+  const staged = entry.settlement;
+  if (request.outcome === "unsent" && staged?.unknownSendCleanup) {
+    return refuse("staged settlement present; finish through the Gateway");
+  }
+
   let evidence: ReturnType<typeof captureDeliveryPublicationEvidence>;
   let result: OutboundDeliveryResult | undefined;
   if (request.outcome === "delivered") {
+    if (entry.preparedBatch.sourcePayloadCount !== 1) {
+      return refuse(
+        `delivered settle needs a single-payload row (this row has ${entry.preparedBatch.sourcePayloadCount} source payloads); settle it as unsent`,
+      );
+    }
+    const shapeError = eventIdShapeError(entry.channel, request.eventId!.trim());
+    if (shapeError) return refuse(shapeError);
     if (requiresDeliveryPublicationOwner(entry)) {
       try {
         assertDeliveryPublicationOwner(entry);
@@ -143,7 +174,9 @@ export async function settleQueuedDeliveryByOperator(
 
   const plan =
     request.outcome === "unsent"
-      ? `move to failed (${OPERATOR_SETTLED_UNSENT_PREFIX}); no send${entry.deliveryCompletion ? "; settle completion owner" : ""}`
+      ? staged
+        ? "finish the already staged settlement (its earlier error is kept; --reason is not recorded in the row); no send"
+        : `move to failed (${OPERATOR_SETTLED_UNSENT_PREFIX}); no send${entry.deliveryCompletion ? "; settle completion owner" : ""}`
       : `ack as delivered (event ${request.eventId}); no send${entry.deliveryCompletion ? "; settle completion owner" : ""}`;
   if (params.dryRun) return { ...base, status: "planned", state, plan };
 
@@ -156,7 +189,7 @@ export async function settleQueuedDeliveryByOperator(
   } catch (error) {
     outcome = { ...base, status: "partial", detail: formatErrorMessage(error) };
   }
-  const logLine = `delivery settle id=${request.id} outcome=${request.outcome} status=${outcome.status} operator=${request.operator} reason=${JSON.stringify(request.reason)}`;
+  const logLine = `delivery settle id=${JSON.stringify(request.id)} outcome=${request.outcome} status=${outcome.status} operator=${JSON.stringify(request.operator)} reason=${JSON.stringify(request.reason)}`;
   if (outcome.status === "settled" || outcome.status === "settled-projection-pending") {
     params.log.info(logLine);
   } else {
@@ -194,7 +227,15 @@ async function settleUnsent(
     },
     stateContext,
   );
-  if (settled === "moved-to-failed") return { ...base, status: "settled" };
+  if (settled === "moved-to-failed") {
+    return {
+      ...base,
+      status: "settled",
+      ...(entry.settlement
+        ? { detail: "reused the already staged settlement; its earlier error was kept" }
+        : {}),
+    };
+  }
   if (settled === "already-gone") {
     return { ...base, status: "not-found", detail: "row changed or disappeared during settle" };
   }
@@ -217,7 +258,8 @@ async function settleDelivered(
     return {
       ...base,
       status: "refused",
-      detail: "row already has a staged failure settlement; finish it as unsent",
+      detail:
+        "row already has a staged failure settlement; settle it as unsent or finish through the Gateway",
     };
   }
   const owner = createQueuedDeliveryOwner(
@@ -254,7 +296,28 @@ async function settleDelivered(
         : undefined,
     );
   } catch (error) {
-    if (!(error instanceof DeliveryPublicationPendingError)) throw error;
+    if (!(error instanceof DeliveryPublicationPendingError)) {
+      // The completion owner already saw "sent", so the row must not stay pending where a
+      // later Gateway start could send it again: retire it to failed (terminal, never retried).
+      const message = `failed to ack operator-settled delivery: ${formatErrorMessage(error)}`;
+      try {
+        await owner.retire();
+      } catch (retireError) {
+        if (getErrnoCode(retireError) === "ENOENT") {
+          return { ...base, status: "not-found", detail: `${message}; row is already gone` };
+        }
+        return {
+          ...base,
+          status: "partial",
+          detail: `${message}; could not retire the row (${formatErrorMessage(retireError)}); ${ACK_FAILED_NOTICE}`,
+        };
+      }
+      return {
+        ...base,
+        status: "partial",
+        detail: `${message}; row moved to failed; ${ACK_FAILED_NOTICE}`,
+      };
+    }
     // Custody and ACK committed together; the projection is replayed by the next gateway start.
     await commitRecoveredVisibleMessages({ cfg: params.cfg, entry, log: params.log }, stateContext);
     return { ...base, status: "settled-projection-pending" };
