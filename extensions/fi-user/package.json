@@ -1,9 +1,0 @@
-{
-  "name": "@openclaw/fi-user",
-  "version": "2026.8.1",
-  "description": "Requester-bound Cellect Fi user operations",
-  "type": "module",
-  "dependencies": { "jszip": "3.10.2", "typebox": "1.4.3" },
-  "devDependencies": { "@openclaw/plugin-sdk": "workspace:*" },
-  "openclaw": { "extensions": ["./index.ts"] }
-}

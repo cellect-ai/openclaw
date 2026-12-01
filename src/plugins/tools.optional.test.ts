@@ -1240,7 +1240,7 @@ describe("resolvePluginTools optional tools", () => {
       // importing the heavy bundled extension or booting a Gateway.
       const manifest = JSON.parse(
         readFileSync(
-          new URL("../../extensions/fi-user/openclaw.plugin.json", import.meta.url),
+          new URL("../../extensions/cellect/openclaw.plugin.json", import.meta.url),
           "utf8",
         ),
       ) as { id: string; contracts: { tools: string[] } };

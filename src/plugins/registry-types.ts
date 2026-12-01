@@ -193,6 +193,8 @@ export type PluginSessionActionRegistryRegistration = PluginRegistrationOwner & 
 
 export type PluginRecord = {
   id: string;
+  /** Manifest ids this plugin was renamed from; bounded keyed state is copied from them once. */
+  legacyPluginIds?: readonly string[];
   /** Manifest opt-in; the replacement owner also checks registered resource surfaces. */
   generationOverlap?: boolean;
   nativeSessionCatalog?: PluginManifestNativeSessionCatalogSetup;

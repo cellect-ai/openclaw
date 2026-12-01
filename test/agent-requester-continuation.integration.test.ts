@@ -9,7 +9,7 @@ import {
   SLACK_THREAD,
   THREAD,
   TOKEN,
-} from "../extensions/fi-user/test-api.js";
+} from "../extensions/cellect/test-api.js";
 import { prepareSystemAgentRunAdmission } from "../src/agents/admitted-run-context.js";
 import {
   createCronCreatorAuthorityCapability,
