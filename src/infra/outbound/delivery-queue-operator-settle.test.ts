@@ -417,7 +417,10 @@ describe("operator delivery settlement", () => {
       const id = await queuedPublication();
       updateDeliveryQueueEntryInDatabase(database(), OUTBOUND_DELIVERY_QUEUE_NAME, id, (entry) => ({
         ...entry,
-        publicationOwner: { ...(entry.publicationOwner as object), routeDigest: "0".repeat(64) },
+        publicationOwner: {
+          ...((entry as { publicationOwner?: object }).publicationOwner ?? {}),
+          routeDigest: "0".repeat(64),
+        },
       }));
       closeOpenClawStateDatabaseForTest();
       const before = JSON.stringify(await queue.loadPendingDelivery(id, tmpDir()));
@@ -431,12 +434,10 @@ describe("operator delivery settlement", () => {
 
     it("refuses a publication-bearing row that has no frozen owner", async () => {
       const id = await queuedPublication();
-      updateDeliveryQueueEntryInDatabase(
-        database(),
-        OUTBOUND_DELIVERY_QUEUE_NAME,
-        id,
-        ({ publicationOwner: _dropped, ...entry }) => entry,
-      );
+      updateDeliveryQueueEntryInDatabase(database(), OUTBOUND_DELIVERY_QUEUE_NAME, id, (entry) => {
+        const { publicationOwner: _dropped, ...rest } = entry as Record<string, unknown>;
+        return rest as typeof entry;
+      });
       closeOpenClawStateDatabaseForTest();
       const result = await settle({ id, outcome: "delivered", eventId: SLACK_TS });
       expect(result.status).toBe("refused");
@@ -622,7 +623,9 @@ describe("operator delivery settlement", () => {
           }),
         );
         closeOpenClawStateDatabaseForTest();
-        const told = vi.spyOn(completion, "settleDurableDelivery").mockResolvedValue(undefined);
+        const told = vi
+          .spyOn(completion, "settleDurableDelivery")
+          .mockResolvedValue(undefined as never);
         mockOwner((owner) => {
           owner.ack = async () => {
             throw new Error("ack exploded");
