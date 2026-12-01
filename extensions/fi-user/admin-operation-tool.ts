@@ -59,7 +59,8 @@ const memberExecuteSchema = Type.Object(
     ),
     confirmApply: Type.Optional(
       Type.Boolean({
-        description: "true only after the requester explicitly approved the dry-run result; required to apply a write.",
+        description:
+          "true only after the requester explicitly approved the dry-run result; required to apply a write.",
       }),
     ),
   },
@@ -113,7 +114,12 @@ const OPTIONAL_OUTPUT_INLINE = new Set([
 ]);
 
 /** A file this session registered, read back through the artifact custody (`generated-artifacts.ts`). */
-export type OperationArtifact = { bytes: Uint8Array; fileName: string; mimeType?: string; sha256: string };
+export type OperationArtifact = {
+  bytes: Uint8Array;
+  fileName: string;
+  mimeType?: string;
+  sha256: string;
+};
 export type ReadOperationArtifact = (artifactId: string) => Promise<OperationArtifact>;
 
 /** A dry run this session has shown, by requester, variant, input and file: an apply needs one first. */
@@ -123,11 +129,18 @@ const shownDryRuns = new Map<string, number>();
 /** JSON with object keys sorted, so the same input in another key order is the same input. */
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
-  if (isRecord(value)) return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]));
+  if (isRecord(value))
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [key, canonical(value[key])]),
+    );
   return value;
 }
 function dryRunKey(parts: unknown[]): string {
-  return createHash("sha256").update(JSON.stringify(canonical(parts))).digest("hex");
+  return createHash("sha256")
+    .update(JSON.stringify(canonical(parts)))
+    .digest("hex");
 }
 function rememberDryRun(key: string): void {
   const now = Date.now();
@@ -354,7 +367,9 @@ export function createAdminOperationTool(
           httpStatus: response.status,
           response: body,
           dispatched: false,
-          ...(flavor.escalationHint && response.status === 403 ? { hint: flavor.escalationHint } : {}),
+          ...(flavor.escalationHint && response.status === 403
+            ? { hint: flavor.escalationHint }
+            : {}),
         });
       }
       const rows = catalog(body);
@@ -385,11 +400,19 @@ export function createAdminOperationTool(
       const row = selected[0]!;
       const sendsArtifact = Boolean(flavor.readArtifact) && attachmentOnly(row);
       if (input.artifactId && !sendsArtifact) {
-        throw new Error("This variant takes no file through this tool; remove artifactId. No operation was dispatched.");
+        throw new Error(
+          "This variant takes no file through this tool; remove artifactId. No operation was dispatched.",
+        );
       }
-      const support: ReturnType<typeof filelessSupport> = sendsArtifact ? { supported: true } : filelessSupport(row);
+      const support: ReturnType<typeof filelessSupport> = sendsArtifact
+        ? { supported: true }
+        : filelessSupport(row);
       if (!support.supported) {
-        throw new Error(flavor.readArtifact && support.reason === FILE_UNSUPPORTED ? MEMBER_FILE_UNSUPPORTED : support.reason);
+        throw new Error(
+          flavor.readArtifact && support.reason === FILE_UNSUPPORTED
+            ? MEMBER_FILE_UNSUPPORTED
+            : support.reason,
+        );
       }
       const named = (support.refusedInputFields ?? []).filter((key) => hasField(input.input, key));
       if (named.length > 0) {
@@ -405,18 +428,24 @@ export function createAdminOperationTool(
         const artifact = await flavor.readArtifact!(input.artifactId);
         const maxBytes = (row.file as JsonRecord).maxBytes as number;
         if (artifact.bytes.byteLength > maxBytes) {
-          throw new Error(`The file exceeds this variant's ${maxBytes}-byte limit; no operation was dispatched.`);
+          throw new Error(
+            `The file exceeds this variant's ${maxBytes}-byte limit; no operation was dispatched.`,
+          );
         }
         artifactSha = artifact.sha256;
         form.set(
           "file",
-          new Blob([artifact.bytes.slice().buffer as ArrayBuffer], { type: artifact.mimeType ?? "application/octet-stream" }),
+          new Blob([artifact.bytes.slice().buffer as ArrayBuffer], {
+            type: artifact.mimeType ?? "application/octet-stream",
+          }),
           artifact.fileName,
         );
       }
       const gated = Boolean(flavor.dryRunBeforeApply) && row.mutates !== false;
       if (gated && !context.sessionKey) {
-        throw new Error("This conversation has no session to hold a dry run; no operation was dispatched.");
+        throw new Error(
+          "This conversation has no session to hold a dry run; no operation was dispatched.",
+        );
       }
       const shownKey = dryRunKey([
         context.sessionKey ?? "",
