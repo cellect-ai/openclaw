@@ -126,7 +126,7 @@ function describeTools(tools: AnyAgentTool[]): string[] {
     expect(tool.execute).toBe(target!.execute);
     expect(tool.parameters).toBe(target!.parameters);
     expect(tool.description).toBe(
-      `Deprecated alias of ${newName}; use ${newName} when it is available. ${target!.description}`,
+      `Deprecated alias of ${newName}: the same tool and parameters. Use ${newName} when it is available.`,
     );
     return `${newName}:${tool.name}`;
   });
