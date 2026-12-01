@@ -10,3 +10,14 @@ export function pluginEntryConfig(runtime) {
   const entries = runtime?.plugins?.entries;
   return entries?.[PLUGIN_ID]?.config ?? entries?.[LEGACY_PLUGIN_ID]?.config;
 }
+
+// The Fi plugin's settings: the fork renames that plugin from "fi-user" to
+// "cellect" (A3). Read the new key first and the old one second, so these tools
+// work on a gateway before and after its openclaw.json is renamed (remove with A3-R).
+export const FI_PLUGIN_ID = "cellect";
+export const LEGACY_FI_PLUGIN_ID = "fi-user";
+
+export function fiPluginConfig(runtime) {
+  const entries = runtime?.plugins?.entries;
+  return entries?.[FI_PLUGIN_ID]?.config ?? entries?.[LEGACY_FI_PLUGIN_ID]?.config;
+}

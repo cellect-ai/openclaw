@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import plugin from "./index.js";
-import { LEGACY_PLUGIN_ID, PLUGIN_ID, pluginEntryConfig } from "./plugin-id.js";
+import {
+  FI_PLUGIN_ID,
+  fiPluginConfig,
+  LEGACY_FI_PLUGIN_ID,
+  LEGACY_PLUGIN_ID,
+  PLUGIN_ID,
+  pluginEntryConfig,
+} from "./plugin-id.js";
 
 const manifest = JSON.parse(
   fs.readFileSync(new URL("./openclaw.plugin.json", import.meta.url), "utf8"),
@@ -101,4 +108,26 @@ test("the factory admits the same requester under either config key", () => {
     );
   }
   assert.equal(factory(ctx("fi-user")), null);
+});
+
+test("the Fi plugin's settings are read under cellect first, then fi-user, by every tool", () => {
+  assert.equal(FI_PLUGIN_ID, "cellect");
+  assert.equal(LEGACY_FI_PLUGIN_ID, "fi-user");
+  const legacy = { baseUrl: "https://legacy.example.test" };
+  const current = { baseUrl: "https://current.example.test" };
+  const at = (entries) => ({ plugins: { entries } });
+  assert.equal(fiPluginConfig(at({ "fi-user": { config: legacy } })), legacy);
+  assert.equal(fiPluginConfig(at({ cellect: { config: current } })), current);
+  assert.equal(
+    fiPluginConfig(at({ cellect: { config: current }, "fi-user": { config: legacy } })),
+    current,
+  );
+  assert.equal(fiPluginConfig(at({ [PLUGIN_ID]: { config: current } })), undefined);
+  assert.equal(fiPluginConfig(undefined), undefined);
+  // No tool reads either key directly, so the rename cannot strand one of them.
+  for (const file of fs.readdirSync(new URL(".", import.meta.url))) {
+    if (!file.endsWith(".js") || file.endsWith(".test.js") || file === "plugin-id.js") continue;
+    const source = fs.readFileSync(new URL(`./${file}`, import.meta.url), "utf8");
+    assert.doesNotMatch(source, /entries\?\.\[\s*"fi-user"|entries\?\.cellect\b/, file);
+  }
 });

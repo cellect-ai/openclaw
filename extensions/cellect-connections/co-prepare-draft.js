@@ -1,5 +1,6 @@
 import { textResult } from "./cellect-mail.js";
 import { requesterInvocation, requesterFetch } from "./matrix-turn.js";
+import { fiPluginConfig } from "./plugin-id.js";
 import { rfiHarnessEnvironment } from "./rfi-prepare-draft.js";
 
 export const CO_PREPARE_DRAFT_TOOL = "co_prepare_draft";
@@ -125,7 +126,7 @@ export function createCoPrepareDraftTool(api, capturedContext, deps = {}) {
         throw new Error("Invalid CO report");
       const context = requesterInvocation(capturedContext, signal),
         runtime = readRuntime() ?? {};
-      const fi = runtime.plugins?.entries?.["fi-user"]?.config;
+      const fi = fiPluginConfig(runtime);
       const environment = rfiHarnessEnvironment(context);
       if (!environment) throw new Error("CO environment unavailable");
       const entry = environment === "prod" ? fi : fi?.matrixEnvironments?.[environment];

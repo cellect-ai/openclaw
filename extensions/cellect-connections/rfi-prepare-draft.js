@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { textResult } from "./cellect-mail.js";
 import { requesterFetch, requesterInvocation } from "./matrix-turn.js";
+import { fiPluginConfig } from "./plugin-id.js";
 
 // Shared RFI harness turn. Fi mints the attestation and wakes `hook:fi-rfi:`.
 // This tool is the only mailbox-free action that run may call. The attestation
@@ -874,7 +875,7 @@ export function createRfiPrepareDraftTool(api, capturedContext, deps = {}) {
       const fiFetch = requesterFetch(context, deps.fetch ?? fetch);
       function fiConnection() {
         const runtime = readRuntime() ?? {};
-        const fi = runtime.plugins?.entries?.["fi-user"]?.config;
+        const fi = fiPluginConfig(runtime);
         const environment = rfiHarnessEnvironment(capturedContext);
         if (!environment)
           refuse(

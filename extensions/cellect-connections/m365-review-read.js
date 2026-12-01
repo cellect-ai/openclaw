@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import { setTimeout as delay } from "node:timers/promises";
 import { audit, bodyText, graphToken, textResult } from "./cellect-mail.js";
 import { requesterFetch, requesterInvocation, invocationSignal } from "./matrix-turn.js";
-import { pluginEntryConfig } from "./plugin-id.js";
+import { fiPluginConfig, pluginEntryConfig } from "./plugin-id.js";
 
 export const REVIEW_READ_TOOL = "m365_review_read";
 const SESSION = /^(?:agent:(cellect-fi-(?:user|admin)):)?hook:fi-review:[a-f0-9]{40}$/;
@@ -202,7 +202,7 @@ async function boundedJson(response) {
   }
 }
 function fiConnection(runtime) {
-  const fi = runtime?.plugins?.entries?.["fi-user"]?.config;
+  const fi = fiPluginConfig(runtime);
   const orgId = fi?.tenantOrgId ?? fi?.matrixTenantOrgId;
   const credential = fi?.brokerTokenEnv;
   const bearer =
