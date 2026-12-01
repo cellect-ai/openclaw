@@ -939,6 +939,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/plugin-sdk
 
+  extensions/cellect-connections: {}
+
   extensions/cerebras:
     devDependencies:
       '@openclaw/plugin-sdk':
