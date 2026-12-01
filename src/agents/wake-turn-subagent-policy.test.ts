@@ -36,15 +36,13 @@ describe("wake turn owner", () => {
     ).toEqual({ ownerSessionKey: main });
   });
 
-  it("treats a mail wake named only by host custody as a wake", () => {
-    const projection = "agent:cellect-fi-admin:cron:projection:run:isolated";
-    expect(
-      resolveWakeTurnOwner({
-        caller: { sessionKey: projection },
-        agentSessionKey: projection,
-        mailWake: true,
-      }),
-    ).toEqual({ ownerSessionKey: projection });
+  it("fails toward a wake when a hook turn carries no caller identity", () => {
+    expect(resolveWakeTurnOwner({ caller: undefined, agentSessionKey: mailHook })).toEqual({
+      ownerSessionKey: mailHook,
+    });
+    expect(resolveWakeTurnOwner({ caller: undefined, ...hookEvent })).toEqual({
+      ownerSessionKey: "wake",
+    });
   });
 
   it("leaves a person's turn alone, even in a hook session", () => {
@@ -86,7 +84,6 @@ describe("wake turn owner", () => {
       resolveWakeTurnOwner({
         caller: { sessionKey: "agent:a:subagent:1" },
         agentSessionKey: "agent:a:subagent:1",
-        mailWake: true,
       }),
     ).toBeUndefined();
     expect(
@@ -96,7 +93,7 @@ describe("wake turn owner", () => {
         inputProvenance: { kind: "internal_system", sourceTool: "exec" },
       }),
     ).toBeUndefined();
-    expect(resolveWakeTurnOwner({ caller: undefined, mailWake: true })).toBeUndefined();
+    expect(resolveWakeTurnOwner({ caller: undefined, agentSessionKey: main })).toBeUndefined();
   });
 });
 
@@ -113,6 +110,9 @@ describe("wake sub-agent limits", () => {
     expect(resolveWakeSubagentSpawnRefusal(base)).toBeUndefined();
     expect(resolveWakeSubagentSpawnRefusal({ ...base, mode: "run" })).toBeUndefined();
     expect(
+      resolveWakeSubagentSpawnRefusal({ ...base, cwd: "/workspace", root: "/workspace" }),
+    ).toBeUndefined();
+    expect(
       resolveWakeSubagentSpawnRefusal({ ...base, targetAgentId: "cellect-fi-admin" }),
     ).toBeUndefined();
   });
@@ -125,6 +125,9 @@ describe("wake sub-agent limits", () => {
     [{ worktree: true }, "worktree=true"],
     [{ targetAgentId: "cellect-fi-user" }, "another agent"],
     [{ requesterAgentId: "", targetAgentId: "cellect-fi-admin" }, "another agent"],
+    [{ model: "openai/gpt-x" }, "a model override"],
+    [{ cwd: "/elsewhere", root: "/workspace" }, "another working directory"],
+    [{ participantSelected: true }, "acting as another participant"],
   ])("refuses %j and says what to drop", (change, named) => {
     const refusal = resolveWakeSubagentSpawnRefusal({ ...base, ...change });
     expect(refusal).toContain(named);
@@ -149,12 +152,14 @@ describe("wake sub-agent limits", () => {
       "cron",
       "gateway",
       "browser",
+      "web_fetch",
+      "web_search",
     ]) {
       expect(tools).not.toContain(writer);
     }
-    expect(resolveWakeSubagentToolAllowlist(["read", "exec", "Web_Search"])).toEqual([
+    expect(resolveWakeSubagentToolAllowlist(["read", "exec", "Memory_Get"])).toEqual([
       "read",
-      "web_search",
+      "memory_get",
     ]);
     expect(resolveWakeSubagentToolAllowlist(["exec"])).toEqual([]);
   });

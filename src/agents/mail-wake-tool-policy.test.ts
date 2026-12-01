@@ -11,46 +11,34 @@ describe("mail wake tool refusal", () => {
       resolveMailWakeToolRefusal({
         toolName,
         toolParams: { action: "record_result", outcome: "no_change" },
-        readOnlySpawn: false,
       }),
     ).toBeUndefined();
   });
 
-  it.each([{ action: "add" }, { action: "next_check" }, { action: "run" }, {}, undefined])(
-    "refuses other automations calls (%j) and says what is possible",
-    (toolParams) => {
-      expect(
-        resolveMailWakeToolRefusal({ toolName: "automations", toolParams, readOnlySpawn: true }),
-      ).toBe(MAIL_WAKE_AUTOMATIONS_REFUSAL);
-    },
-  );
-
-  it("allows only a read-only helper spawn", () => {
-    expect(
-      resolveMailWakeToolRefusal({
-        toolName: "sessions_spawn",
-        toolParams: {},
-        readOnlySpawn: true,
-      }),
-    ).toBeUndefined();
-    expect(
-      resolveMailWakeToolRefusal({
-        toolName: "sessions_spawn",
-        toolParams: {},
-        readOnlySpawn: false,
-      }),
-    ).toBe(MAIL_WAKE_CONTINUATION_REFUSAL);
-  });
-
-  it.each(["sessions_send", "subagents"])("refuses %s even for a wake", (toolName) => {
-    expect(resolveMailWakeToolRefusal({ toolName, toolParams: {}, readOnlySpawn: true })).toBe(
-      MAIL_WAKE_CONTINUATION_REFUSAL,
+  it.each([
+    { action: "add" },
+    { action: "next_check" },
+    { action: "run" },
+    { action: " record_result" },
+    { action: "RECORD_RESULT" },
+    {},
+    undefined,
+  ])("refuses other automations calls (%j) and says what is possible", (toolParams) => {
+    expect(resolveMailWakeToolRefusal({ toolName: "automations", toolParams })).toBe(
+      MAIL_WAKE_AUTOMATIONS_REFUSAL,
     );
   });
 
+  it.each(["sessions_spawn", "sessions_create", "sessions_send", "subagents"])(
+    "refuses %s: its work could outlive the custody run",
+    (toolName) => {
+      expect(resolveMailWakeToolRefusal({ toolName, toolParams: {} })).toBe(
+        MAIL_WAKE_CONTINUATION_REFUSAL,
+      );
+    },
+  );
+
   it("leaves other tools to their own policy", () => {
-    expect(
-      resolveMailWakeToolRefusal({ toolName: "read", toolParams: {}, readOnlySpawn: false }),
-    ).toBeUndefined();
+    expect(resolveMailWakeToolRefusal({ toolName: "read", toolParams: {} })).toBeUndefined();
   });
 });
