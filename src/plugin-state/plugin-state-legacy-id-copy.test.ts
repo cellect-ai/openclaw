@@ -38,8 +38,8 @@ describe("legacy plugin id state copy", () => {
     expect(await renamed.lookup("ABC123")).toEqual({ id: "ABC123", status: "pending" });
     const [copied] = await renamed.entries();
     expect(copied?.createdAt).toBe(legacyEntry?.createdAt);
-    expect(copied?.expiresAt).toBeGreaterThan(Date.now());
-    expect(copied?.expiresAt).toBeLessThanOrEqual(legacyEntry!.expiresAt!);
+    // The remaining TTL is carried over; the write itself may add a few milliseconds.
+    expect(Math.abs(copied!.expiresAt! - legacyEntry!.expiresAt!)).toBeLessThan(1_000);
 
     await renamed.register("ABC123", { id: "ABC123", status: "approved", decidedBy: "U1" });
     expect(await renamed.lookup("ABC123")).toMatchObject({ status: "approved" });
