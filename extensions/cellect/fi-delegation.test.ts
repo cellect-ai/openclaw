@@ -1,7 +1,9 @@
 import type { OpenClawPluginApi, OpenClawPluginToolContext } from "openclaw/plugin-sdk/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  configFromRuntime,
   exchange,
+  hasOnlyLegacyFiPluginConfig,
   lookupDelegation,
   lookupRequesterEmail,
   resetResolveRouteAvailability,
@@ -10,6 +12,20 @@ import { mailWakeCredential } from "./mail-wake-fixture.test-support.js";
 
 const connection = { baseUrl: "https://fi.example.test", brokerTokenEnv: "TEST_BROKER_TOKEN" };
 const requester = { requesterSenderId: "U12345678" };
+
+it("reads an openclaw.json still keyed fi-user until the key is renamed", () => {
+  const settings = { ...connection, tenantOrgId: "org-a" };
+  const at = (entries: Record<string, unknown>) => {
+    const config = { plugins: { entries } };
+    return { config, runtime: { config: { current: () => config } } } as unknown as OpenClawPluginApi;
+  };
+  const legacy = at({ "fi-user": { config: settings } });
+  expect(configFromRuntime(legacy)).toMatchObject({ baseUrl: connection.baseUrl, tenantOrgId: "org-a" });
+  expect(hasOnlyLegacyFiPluginConfig(legacy.config)).toBe(true);
+  const renamed = at({ cellect: { config: settings }, "fi-user": { config: { tenantOrgId: "org-b" } } });
+  expect(configFromRuntime(renamed)).toMatchObject({ tenantOrgId: "org-a" });
+  expect(hasOnlyLegacyFiPluginConfig(renamed.config)).toBe(false);
+});
 
 it("retains the incoming private review grant exchange without requesting a generic mail credential", async () => {
   const config = {

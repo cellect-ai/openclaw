@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/core";
-import { brokerToken, resolveFiUserPluginConfig, type PluginConfig } from "./fi-delegation.js";
+import { brokerToken, rawFiPluginConfig, resolveFiUserPluginConfig } from "./fi-delegation.js";
 
 /** No requester is selected here: Fi verifies the opaque grant and accepted report digest. */
 export async function resolvePersonalReviewDelivery(
@@ -17,7 +17,7 @@ export async function resolvePersonalReviewDelivery(
   jobId: string;
   presentation?: { body: string; openUI: Record<string, unknown> };
 }> {
-  const raw = cfg.plugins?.entries?.cellect?.config as PluginConfig | undefined;
+  const raw = rawFiPluginConfig(cfg);
   // Delivery requires explicit private routing; resolver defaults do not enroll it.
   // Reject raw operator configuration before normalization can discard unknown values.
   if (!raw?.baseUrl?.trim() || !raw.brokerTokenEnv?.trim() || raw.operatorAgentId !== undefined) {

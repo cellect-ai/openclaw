@@ -38,6 +38,7 @@ import {
   isAdminAgent,
   exchange,
   FI_ADMIN_DELEGATION_AGENT_ID,
+  hasOnlyLegacyFiPluginConfig,
   isFiUserShadowTurn,
   isFiUserTurn,
   rememberWebchatContext,
@@ -346,6 +347,12 @@ export default definePluginEntry({
   name: "Fi User Delegation",
   description: "Requester-bound Gmail, Google Drive, and Fi operations",
   register(api) {
+    if (hasOnlyLegacyFiPluginConfig(api.runtime.config?.current?.() ?? api.config)) {
+      // Still served from the fallback, but the key must be renamed before A3-R removes it.
+      api.logger.error(
+        'cellect: openclaw.json names this plugin only as plugins.entries["fi-user"]; rename the key to "cellect" (agent_boundaries.py rename-fi-plugin)',
+      );
+    }
     registerAdminActionRpc(api);
     registerAdminActionSlackHandler(api);
     registerGuestTurnReporting(api);
