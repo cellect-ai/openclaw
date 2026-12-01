@@ -296,9 +296,7 @@ export function pluginConfig(
 ): ResolvedPluginConfig {
   const cfg = context.getRuntimeConfig?.() ?? context.runtimeConfig ?? context.config;
   const resolved = cfg
-    ? resolveFiUserPluginConfig(
-        cfg.plugins?.entries?.cellect?.config as PluginConfig | undefined,
-      )
+    ? resolveFiUserPluginConfig(cfg.plugins?.entries?.cellect?.config as PluginConfig | undefined)
     : configFromRuntime(api);
   if (context.hostHookFiEnvironment) {
     // A hook run answers to the Fi that sent it, whatever channel it reports.
