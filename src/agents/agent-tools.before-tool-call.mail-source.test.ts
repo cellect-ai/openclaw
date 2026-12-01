@@ -3,6 +3,7 @@ import { registerMailWakeSourceLock } from "../infra/mail-wake-source-lock.js";
 import { resetGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
+import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 describe("mail source requester continuation admission", () => {
   afterEach(() => resetGlobalHookRunner());
@@ -49,6 +50,88 @@ describe("mail source requester continuation admission", () => {
       }
     },
   );
+
+  it.each(["automations", "cron"])(
+    "lets %s record this mail run's own result, and nothing else",
+    async (name) => {
+      const sessionKey = "agent:cellect-fi-admin:hook:fi-mail:thread";
+      const release = registerMailWakeSourceLock({
+        runId: "mail-run",
+        sessionKey,
+        capability: `slw:carrier:${"a".repeat(43)}`,
+      });
+      const execute = vi.fn(async () => ({
+        content: [{ type: "text" as const, text: "recorded" }],
+        details: {},
+      }));
+      const tool = wrapToolWithBeforeToolCallHook(
+        {
+          name,
+          label: name,
+          description: name,
+          parameters: { type: "object", properties: {} },
+          execute,
+        },
+        { agentId: "cellect-fi-admin", sessionKey, runId: "mail-run" },
+      );
+      try {
+        const recorded = await tool.execute("record", {
+          action: "record_result",
+          outcome: "no_change",
+        });
+        expect(readToolExecutionRefusal(recorded)).toBeUndefined();
+        expect(execute).toHaveBeenCalledTimes(1);
+        const scheduled = await tool.execute("add", { action: "add" });
+        expect(readToolExecutionRefusal(scheduled)).toBeDefined();
+        expect(execute).toHaveBeenCalledTimes(1);
+      } finally {
+        release();
+      }
+    },
+  );
+
+  it("lets a mail wake with no person behind it open a read-only helper", async () => {
+    const sessionKey = "agent:cellect-fi-admin:hook:fi-mail:thread";
+    const release = registerMailWakeSourceLock({
+      runId: "mail-run",
+      sessionKey,
+      capability: `slw:carrier:${"a".repeat(43)}`,
+    });
+    const execute = vi.fn(async () => ({
+      content: [{ type: "text" as const, text: "helper started" }],
+      details: {},
+    }));
+    const spawn = wrapToolWithBeforeToolCallHook(
+      {
+        name: "sessions_spawn",
+        label: "spawn",
+        description: "spawn",
+        parameters: { type: "object", properties: {} },
+        execute,
+      },
+      { agentId: "cellect-fi-admin", sessionKey, runId: "mail-run" },
+    );
+    const caller = (requesterOrigin: Record<string, unknown>) =>
+      ({ agentId: "cellect-fi-admin", sessionKey, requesterOrigin }) as Parameters<
+        typeof withGatewayToolCallerIdentity
+      >[0];
+    try {
+      const wake = await withGatewayToolCallerIdentity(caller({ sessionKey }), () =>
+        spawn.execute("wake", { task: "read the hook history" }),
+      );
+      expect(readToolExecutionRefusal(wake)).toBeUndefined();
+      expect(execute).toHaveBeenCalledTimes(1);
+      // A person's requester keeps the existing refusal in a mail wake.
+      const person = await withGatewayToolCallerIdentity(
+        caller({ sessionKey, messageProvider: "slack", senderId: "U12345678" }),
+        () => spawn.execute("person", { task: "act" }),
+      );
+      expect(readToolExecutionRefusal(person)).toBeDefined();
+      expect(execute).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
+    }
+  });
 
   it("also blocks isolated mail runs without receipts, and leaves unrelated manual sessions available", async () => {
     const sessionKey = "agent:cellect-fi-admin:cron:projection:run:isolated";

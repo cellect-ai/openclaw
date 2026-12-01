@@ -51,9 +51,11 @@ import {
   getCodeModeExecBeforeHookMetadataForToolKind,
   reconcileCodeModeExecBeforeHookParams,
 } from "./code-mode-control-tools.js";
+import { resolveMailWakeToolRefusal } from "./mail-wake-tool-policy.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
 import { isCurrentSourcePlainMessageReply } from "./tools/current-source-message-reply.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
+import { resolveWakeTurnOwner } from "./wake-turn-subagent-policy.js";
 
 const BEFORE_TOOL_CALL_HOOK_FAILURE_REASON =
   "Tool call blocked because before_tool_call hook failed";
@@ -150,16 +152,26 @@ export async function runBeforeToolCallHook(args: {
   // A requester continuation does not yet carry the Fi mail source receipt.
   // Refuse its creation before any child/session authority is minted. The
   // exact active host run owns this check; tool parameters cannot clear it.
-  if (
-    ["sessions_spawn", "sessions_send", "subagents", "automations"].includes(toolName) &&
-    lookupMailWakeSessionKey(args.ctx?.runId, args.ctx?.sessionKey)
-  ) {
+  // Recording this run's own result and opening a read-only helper stay allowed.
+  const mailWakeRefusal = lookupMailWakeSessionKey(args.ctx?.runId, args.ctx?.sessionKey)
+    ? resolveMailWakeToolRefusal({
+        toolName,
+        toolParams: params,
+        readOnlySpawn:
+          toolName === "sessions_spawn" &&
+          resolveWakeTurnOwner({
+            caller: getGatewayToolCallerIdentity(),
+            agentSessionKey: args.ctx?.sessionKey,
+            mailWake: true,
+          }) !== undefined,
+      })
+    : undefined;
+  if (mailWakeRefusal) {
     return {
       blocked: true,
       kind: "veto",
       deniedReason: "plugin-before-tool-call",
-      reason:
-        "This mail wake must keep its source custody in the current turn; requester continuations are unavailable for this source.",
+      reason: mailWakeRefusal,
       params,
     };
   }
