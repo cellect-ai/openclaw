@@ -40,7 +40,7 @@ import {
   guardRequesterTool,
 } from "./matrix-turn.js";
 import { createPersonalMailHttpHandler, PERSONAL_MAIL_PATH } from "./personal-mail-http.js";
-import { PLUGIN_ID, pluginEntryConfig } from "./plugin-id.js";
+import { fiPluginConfig, PLUGIN_ID, pluginEntryConfig } from "./plugin-id.js";
 import {
   createRfiPrepareDraftTool,
   RFI_PREPARE_DRAFT_TOOL,
@@ -271,9 +271,9 @@ export async function resolveInvocationTarget(
       "Google tools require the original verified Matrix event and requester",
     );
   }
-  const fi = runtimeConfig(api, context)?.plugins?.entries?.["fi-user"]?.config;
+  const fi = fiPluginConfig(runtimeConfig(api, context));
   const proof = beginFiProof(
-    () => runtimeConfig(api, context)?.plugins?.entries?.["fi-user"]?.config,
+    () => fiPluginConfig(runtimeConfig(api, context)),
     context,
   );
   if (!proof.available) throw new RequesterRefusal("Matrix Google environment is unavailable");

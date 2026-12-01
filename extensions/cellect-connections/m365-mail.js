@@ -11,6 +11,7 @@ import {
   nativeInvocationGuard,
   requesterFetch,
 } from "./matrix-turn.js";
+import { fiPluginConfig } from "./plugin-id.js";
 
 const EMAIL = /^[a-z0-9][a-z0-9._%+-]*@[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/;
 const MESSAGE_ID = /^[^/\s]{8,400}$/;
@@ -150,13 +151,13 @@ export async function resolveM365Requester(api, config, context, deps = {}) {
     throw new M365MailRefusal("M365 mail is not enabled for this agent");
   if (context.messageChannel === "slack") {
     const readFi = () =>
-      (
+      fiPluginConfig(
         context.getRuntimeConfig?.() ??
-        context.runtimeConfig ??
-        context.config ??
-        api.runtime?.config?.current?.() ??
-        api.config
-      )?.plugins?.entries?.["fi-user"]?.config;
+          context.runtimeConfig ??
+          context.config ??
+          api.runtime?.config?.current?.() ??
+          api.config,
+      );
     const fi = readFi();
     if (fi && context.agentId !== "cellect-main")
       return resolveFiSlackRequester(readFi, context, deps);
@@ -186,16 +187,16 @@ export async function resolveM365Requester(api, config, context, deps = {}) {
     context.config ??
     api.runtime?.config?.current?.() ??
     api.config;
-  const fi = runtime?.plugins?.entries?.["fi-user"]?.config;
+  const fi = fiPluginConfig(runtime);
   const proof = beginFiProof(
     () =>
-      (
+      fiPluginConfig(
         context.getRuntimeConfig?.() ??
-        context.runtimeConfig ??
-        context.config ??
-        api.runtime?.config?.current?.() ??
-        api.config
-      )?.plugins?.entries?.["fi-user"]?.config,
+          context.runtimeConfig ??
+          context.config ??
+          api.runtime?.config?.current?.() ??
+          api.config,
+      ),
     context,
   );
   if (!proof.available) throw new M365MailRefusal("M365 requester environment is unavailable");

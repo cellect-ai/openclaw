@@ -2,7 +2,7 @@ import { audit, textResult } from "./cellect-mail.js";
 import { convertAttachment } from "./gmail-attachments.js";
 import { createPersonalMailSession } from "./m365-personal-session.js";
 import { invocationSignal, requesterFetch, requesterInvocation } from "./matrix-turn.js";
-import { pluginEntryConfig } from "./plugin-id.js";
+import { fiPluginConfig, pluginEntryConfig } from "./plugin-id.js";
 
 // Background ("shadow") turn of a Fi agent acting for one user. Fi mints an
 // opaque attestation for the wake; the gateway hands it to this plugin only as
@@ -444,7 +444,7 @@ export function createM365ShadowMailTool(api, capturedContext, deps = {}) {
       function fiConnection() {
         const binding = readConfig().personalMail;
         if (binding?.enabled !== true) refuse("Background mail is not enabled on this gateway");
-        const fi = readRuntime()?.plugins?.entries?.["fi-user"]?.config;
+        const fi = fiPluginConfig(readRuntime());
         const entry =
           binding.environment === "prod" ? fi : fi?.matrixEnvironments?.[binding.environment];
         const credential = entry?.brokerTokenEnv;

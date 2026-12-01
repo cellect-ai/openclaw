@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { audit } from "./cellect-mail.js";
 import { createPersonalMailSession, DIRECT_ATTESTATION } from "./m365-personal-session.js";
-import { pluginEntryConfig } from "./plugin-id.js";
+import { fiPluginConfig, pluginEntryConfig } from "./plugin-id.js";
 
 export const PERSONAL_MAIL_PATH = "/plugins/cellect/personal-mail";
 const fail = (code) => {
@@ -126,7 +126,7 @@ export function createPersonalMailHttpHandler(api, overrides = {}) {
           JSON.stringify(c.personalMail) !== capturedBinding
         )
           fail("personal_mail_configuration_changed");
-        const fi = current.plugins?.entries?.["fi-user"]?.config;
+        const fi = fiPluginConfig(current);
         const connection =
           binding.environment === "prod" ? fi : fi?.matrixEnvironments?.[binding.environment];
         const credential = connection?.brokerTokenEnv;
