@@ -7,8 +7,8 @@ export const databaseWorkerExtensionTestRoots = [
 ];
 
 export const databaseWorkerExtensionTestFiles = [
-  "extensions/fi-user/admin-action-notice-operation.test.ts",
-  "extensions/fi-user/admin-action-slack-notice.test.ts",
+  "extensions/cellect/admin-action-notice-operation.test.ts",
+  "extensions/cellect/admin-action-slack-notice.test.ts",
   "extensions/google/research-gateway.test.ts",
   "extensions/deep-research/src/jobs.test.ts",
   "extensions/deep-research/src/jobs.cancel.test.ts",
@@ -103,7 +103,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/discord/src/monitor/native-command.interaction-boundary.test.ts",
   "extensions/feishu/src/monitor.message-handler.ingress.test.ts",
   "extensions/feishu/src/doctor.test.ts",
-  "extensions/fi-user/shadow-requester.test.ts",
+  "extensions/cellect/shadow-requester.test.ts",
   "extensions/googlechat/src/monitor-ingress.test.ts",
   "extensions/googlechat/src/monitor.test.ts",
   "extensions/imessage/src/monitor/ingress.test.ts",

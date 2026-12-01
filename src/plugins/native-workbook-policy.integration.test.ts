@@ -59,9 +59,9 @@ it("advertises an admitted workbook reader through actual operator policy and Co
         },
       },
       plugins: {
-        allow: ["fi-user"],
+        allow: ["cellect"],
         entries: {
-          "fi-user": {
+          cellect: {
             enabled: true,
             config: {
               operatorAgentId: "cellect-main",
@@ -101,7 +101,7 @@ it("advertises an admitted workbook reader through actual operator policy and Co
     setRuntimeConfigSnapshot(config);
     registry = loadOpenClawPlugins({
       config,
-      onlyPluginIds: ["fi-user"],
+      onlyPluginIds: ["cellect"],
       activate: false,
       throwOnLoadError: true,
     });

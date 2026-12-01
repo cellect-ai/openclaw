@@ -12,7 +12,7 @@ import {
   slackThread,
   SLACK_THREAD,
   TOKEN,
-} from "../extensions/fi-user/test-api.js";
+} from "../extensions/cellect/test-api.js";
 import { wrapToolWithBeforeToolCallHook } from "../src/agents/agent-tools.before-tool-call.js";
 import { createExecTool } from "../src/agents/bash-tools.exec-run.js";
 import { createRunExit } from "../src/agents/bash-tools.exec-runtime.test-support.js";
@@ -60,7 +60,7 @@ describe("registered Codex sandbox execution requester custody", () => {
     for (const [hookName, handlers] of turn.registrations.hooks) {
       for (const handler of handlers) {
         prepared.typedHooks.push({
-          pluginId: "fi-user",
+          pluginId: "cellect",
           source: "fixture",
           hookName,
           handler,
@@ -69,7 +69,7 @@ describe("registered Codex sandbox execution requester custody", () => {
     }
     prepared.agentEventSubscriptions.push(
       ...turn.registrations.subscriptions.map((subscription) => ({
-        pluginId: "fi-user",
+        pluginId: "cellect",
         source: "fixture",
         subscription,
       })),
@@ -77,7 +77,7 @@ describe("registered Codex sandbox execution requester custody", () => {
     const root = createEmptyPluginRegistry();
     const rootCleanup = vi.fn();
     root.agentEventSubscriptions.push({
-      pluginId: "fi-user",
+      pluginId: "cellect",
       source: "fixture-root",
       subscription: {
         id: "admin-delegation-turn-retirement",

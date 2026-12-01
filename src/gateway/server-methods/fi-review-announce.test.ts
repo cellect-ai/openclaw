@@ -8,7 +8,7 @@ import { handleGatewayRequest } from "../server-methods.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
 const { resolve, deliver } = vi.hoisted(() => ({ resolve: vi.fn(), deliver: vi.fn() }));
-vi.mock("../../../extensions/fi-user/api.js", () => ({ resolvePersonalReviewDelivery: resolve }));
+vi.mock("../../../extensions/cellect/api.js", () => ({ resolvePersonalReviewDelivery: resolve }));
 vi.mock("./fi-review-publication.js", () => ({ publishPersonalReviewReport: deliver }));
 const owner = {
   ownerEmail: "owner@example.test",

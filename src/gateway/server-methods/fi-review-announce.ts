@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { resolvePersonalReviewDelivery } from "../../../extensions/fi-user/api.js";
+import { resolvePersonalReviewDelivery } from "../../../extensions/cellect/api.js";
 import {
   ErrorCodes,
   errorShape,

@@ -165,7 +165,7 @@ describe("hook background admission", () => {
         },
         plugins: {
           entries: {
-            "fi-user": {
+            cellect: {
               config: {
                 matrixEnvironments: {
                   prod: { baseUrl: "https://prod.fi.example", brokerTokenEnv: "BROKER_PROD" },

@@ -66,9 +66,11 @@ export function createPluginRecord(params: {
   controlUi?: PluginManifestControlUi;
   uiCapabilities?: PluginRecord["uiCapabilities"];
   mcpServers?: Record<string, PluginManifestMcpServer>;
+  legacyPluginIds?: readonly string[];
 }): PluginRecord {
   return {
     id: params.id,
+    ...(params.legacyPluginIds?.length ? { legacyPluginIds: [...params.legacyPluginIds] } : {}),
     generationOverlap: params.generationOverlap,
     nativeSessionCatalog: params.nativeSessionCatalog,
     ...(params.agentSkillsDir ? { agentSkillsDir: params.agentSkillsDir } : {}),

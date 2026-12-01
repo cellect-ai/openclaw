@@ -1042,7 +1042,7 @@ else process.stdout.write(a[4]==='a@fixture.test'?${JSON.stringify("User,threadI
         forcedRuntime: "openclaw",
         controlUiEnabled: false,
         baseEnv: gatewayEnv,
-        enabledPluginIds: [...transport.requiredPluginIds, "fi-user", "cellect-requester-google"],
+        enabledPluginIds: [...transport.requiredPluginIds, "cellect", "cellect-requester-google"],
         runtimeEnvPatch: transport.createRuntimeEnvPatch(),
         mutateConfig: (cfg) => ({
           ...cfg,
@@ -1158,10 +1158,10 @@ else process.stdout.write(a[4]==='a@fixture.test'?${JSON.stringify("User,threadI
           plugins: {
             ...cfg.plugins,
             load: { paths: [fixture.pluginRoot] },
-            allow: [...(cfg.plugins?.allow ?? []), "fi-user", "cellect-requester-google"],
+            allow: [...(cfg.plugins?.allow ?? []), "cellect", "cellect-requester-google"],
             entries: {
               ...cfg.plugins?.entries,
-              "fi-user": {
+              cellect: {
                 enabled: true,
                 config: {
                   baseUrl: apiUrl,

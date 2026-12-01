@@ -63,7 +63,7 @@ export function hasHookFiRoute(cfg: unknown, environment: HookFiEnvironment): bo
     cfg as
       | { plugins?: { entries?: Record<string, { config?: { matrixEnvironments?: unknown } }> } }
       | undefined
-  )?.plugins?.entries?.["fi-user"]?.config?.matrixEnvironments;
+  )?.plugins?.entries?.cellect?.config?.matrixEnvironments;
   if (!routes || typeof routes !== "object" || !Object.hasOwn(routes, environment)) {
     return false;
   }

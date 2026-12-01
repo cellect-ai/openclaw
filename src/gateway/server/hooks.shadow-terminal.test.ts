@@ -27,7 +27,7 @@ const loadConfigMock = vi.fn(
       // A hook naming a Fi environment is admitted only with that environment's route.
       plugins: {
         entries: {
-          "fi-user": {
+          cellect: {
             config: {
               matrixEnvironments: {
                 dev: { baseUrl: "https://dev.fi.example", brokerTokenEnv: "BROKER_DEV" },

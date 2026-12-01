@@ -26,7 +26,7 @@ describe("hook Fi environment", () => {
 
   it("finds a route only in the explicit matrixEnvironments entry", () => {
     const cfg = (routes: unknown) => ({
-      plugins: { entries: { "fi-user": { config: { matrixEnvironments: routes } } } },
+      plugins: { entries: { cellect: { config: { matrixEnvironments: routes } } } },
     });
     const dev = { baseUrl: "https://dev.fi.example", brokerTokenEnv: "BROKER_DEV" };
     expect(hasHookFiRoute(cfg({ dev }), "dev")).toBe(true);
