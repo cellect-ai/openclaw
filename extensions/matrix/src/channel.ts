@@ -397,6 +397,11 @@ export const matrixPlugin: ChannelPlugin<ResolvedMatrixAccount, MatrixProbe> =
         },
       },
       approvalCapability: matrixApprovalCapability,
+      agentPrompt: {
+        // Matrix presentations carry question buttons, and replies can target the
+        // original question event through the authenticated room and thread.
+        questionInputMode: "buttons",
+      },
       groups: {
         resolveRequireMention: (params) =>
           resolveScopeRequireMention(resolveMatrixGroupScope(params)),
