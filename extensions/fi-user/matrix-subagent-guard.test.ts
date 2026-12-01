@@ -16,7 +16,7 @@ describe("Matrix sub-agent guard", () => {
         blockReason: MATRIX_SUBAGENT_REFUSAL,
       });
     }
-    expect(MATRIX_SUBAGENT_REFUSAL).toContain("fi_user_desk_handoff");
+    expect(MATRIX_SUBAGENT_REFUSAL).toContain("desk_handoff");
   });
   it("decides by the run's channel: a source-linked Matrix turn on a Slack key is blocked", () => {
     const slackKey = "agent:cellect-fi-user:slack:channel:c1:thread:1.2";

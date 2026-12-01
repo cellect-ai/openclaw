@@ -120,7 +120,7 @@ describe("fi-user on a Fi shadow hook turn", () => {
       hookRequesterAttestation: ATTESTATION,
     });
     const api = tools.find((tool) => tool.name === "fi_user_api");
-    expect(tools.map((tool) => tool.name)).toEqual(["fi_user_api"]);
+    expect(tools.map((tool) => tool.name)).toEqual(["fi_api", "fi_user_api"]);
     const result = await api?.execute("s1", { path: "82-sussex/budget/text" });
     expect(result?.details).toMatchObject({ status: 200 });
     expect(delegationRequest()).toEqual({
@@ -148,7 +148,7 @@ describe("fi-user on a Fi shadow hook turn", () => {
       sessionKey: SHADOW_SESSION,
       hookRequesterAttestation: ATTESTATION,
     });
-    expect(shadow.map((tool) => tool.name)).toEqual(["fi_user_api"]);
+    expect(shadow.map((tool) => tool.name)).toEqual(["fi_api", "fi_user_api"]);
     const normal = shadowTools({
       sessionKey: "agent:cellect-fi-user:matrix:room:!private",
       messageChannel: "matrix",
@@ -156,6 +156,7 @@ describe("fi-user on a Fi shadow hook turn", () => {
       nativeChannelId: "!private:threads.example",
       agentAccountId: "fi-user",
     });
+    expect(normal.map((tool) => tool.name)).toContain("desk_mail_items");
     expect(normal.map((tool) => tool.name)).toContain("fi_user_mail_items");
   });
 

@@ -26,7 +26,7 @@ function orgRoot(orgSlug: string) {
   return `/api/${encodeURIComponent(orgSlug)}`;
 }
 
-// ── fi_user_deliver_file ─────────────────────────────────────────────
+// ── files ─────────────────────────────────────────────
 
 const DeliverSchema = Type.Object(
   {
@@ -97,10 +97,10 @@ export function createDeliverFileTool(
   context: OpenClawPluginToolContext,
 ): AnyAgentTool {
   return {
-    name: "fi_user_deliver_file",
+    name: "files",
     label: "Send me a file",
     description:
-      "Deliver a file in the current conversation. For a new workbook/PDF/CSV: action=prepare returns this session's outputDirectory; generate and validate the file there; action=register with fileName returns artifactId; action=deliver with artifactId attaches it in the current Slack channel/thread and returns a receipt; this works in Slack only — in Matrix, including a Matrix reply in a Slack thread, file it with fi_user_dataroom instead. An existing DM stays in that DM. Use via=dm only after an explicit requester instruction. action=inspect with fileName displays a PNG/JPEG preview generated in that directory. Existing Fi documents use documentId + project and default to an authenticated link outside a DM; own Drive files use driveFileId. via=link requires an existing Fi document. Never silently switch destinations, expose internal paths as downloads, or claim delivery before a successful receipt. Retain artifacts for retry.",
+      "Deliver a file in the current conversation. For a new workbook/PDF/CSV: action=prepare returns this session's outputDirectory; generate and validate the file there; action=register with fileName returns artifactId; action=deliver with artifactId attaches it in the current Slack channel/thread and returns a receipt; this works in Slack only — in Matrix, including a Matrix reply in a Slack thread, file it with the rooms tool instead. An existing DM stays in that DM. Use via=dm only after an explicit requester instruction. action=inspect with fileName displays a PNG/JPEG preview generated in that directory. Existing Fi documents use documentId + project and default to an authenticated link outside a DM; own Drive files use driveFileId. via=link requires an existing Fi document. Never silently switch destinations, expose internal paths as downloads, or claim delivery before a successful receipt. Retain artifacts for retry.",
     parameters: DeliverSchema,
     async execute(_toolCallId, raw) {
       const input = raw as DeliverInput;

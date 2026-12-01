@@ -802,6 +802,7 @@ describe("google-meet plugin", () => {
     expect(agentRequest.thinkLevel).toBe("high");
     expect(agentRequest.toolsAllow).toStrictEqual([
       "read",
+      "fi_api",
       "fi_user_api",
       "sessions_history",
       "sessions_search",

@@ -572,6 +572,7 @@ defineDiscordVoiceTests(
       const commandArgs = lastAgentCommandArgs();
       expect(commandArgs.toolsAllow).toEqual([
         "read",
+        "fi_api",
         "fi_user_api",
         "sessions_history",
         "sessions_search",
@@ -713,6 +714,7 @@ defineDiscordVoiceTests(
         expect(commandArgs.senderIsOwner).toBe(false);
         expect(commandArgs.toolsAllow).toEqual([
           "read",
+          "fi_api",
           "fi_user_api",
           "sessions_history",
           "sessions_search",

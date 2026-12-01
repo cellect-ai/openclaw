@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import { resolveReplyPublication } from "openclaw/plugin-sdk/reply-runtime";
 import { matchesArtifactReceipt } from "./file-upload-custody.js";
+import { isTool } from "./tool-aliases.js";
 
 type RunObservation = {
   started: true;
@@ -85,10 +86,10 @@ export function registerGeneratedArtifactCompletion(api: OpenClawPluginApi) {
     const action = string(event.params.action);
     const artifactId = string(event.params.artifactId);
     const isDelivery =
-      event.toolName === "fi_user_deliver_file" &&
+      isTool(event.toolName, "files") &&
       (action === "prepare" || action === "register" || artifactId !== undefined);
     const isFiling =
-      event.toolName === "fi_user_dataroom" &&
+      isTool(event.toolName, "rooms") &&
       artifactId !== undefined &&
       (action === "upload_file" ||
         action === "upload_generated_artifact" ||

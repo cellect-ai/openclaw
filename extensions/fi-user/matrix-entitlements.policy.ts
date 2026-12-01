@@ -6,6 +6,7 @@ import {
   type ResolvedPluginConfig,
 } from "./fi-delegation.js";
 import { logEntitlements, turnIds, type MatrixTurnOrigin } from "./matrix-turn-origin.js";
+import { DEPRECATED_TOOL_ALIASES } from "./tool-aliases.js";
 
 export const UNAVAILABLE = "Access verification is temporarily unavailable. Please retry shortly.";
 
@@ -263,7 +264,7 @@ export const actionIn =
  * action not named here is refused, so a tool added later is held until it is
  * listed. `true` allows every call of the tool; a list allows those actions.
  */
-export const BRIEF_ALLOWED: Readonly<Record<string, BriefRule>> = {
+const BRIEF_RULES: Readonly<Record<string, BriefRule>> = {
   // Core reads.
   read: true,
   ls: true,
@@ -306,26 +307,25 @@ export const BRIEF_ALLOWED: Readonly<Record<string, BriefRule>> = {
   automations: ["list", "status"],
   cron: ["list", "status"],
   // Fi, as the requester.
-  fi_user_api: true,
-  read_conversation: true,
-  fi_user_review_sources: true,
+  fi_api: true,
+  threads_read: true,
+  desk_review_sources: true,
   fi_user_gdrive: ["search", "read"],
   fi_user_gmail: ["search", "read", "draft", "search_shared_inbox", "read_shared_inbox"],
   // The first send_envelope call only previews the route.
-  fi_user_esign: (params) =>
+  esign: (params) =>
     actionIn(["list", "status", "prepare"])(params) ||
     (params.action === "send_envelope" && params.confirmRoute === undefined),
   // Without an action the tool delivers a Fi or Drive document.
-  fi_user_deliver_file: ["prepare", "register", "inspect"],
-  fi_user_dataroom: ["list", "get", "available_docs"],
-  fi_user_mail_items: ["list"],
-  fi_user_work_items: ["list", "show"],
-  fi_user_agent_profile: ["show"],
-  fi_workbook: ["get"],
+  files: ["prepare", "register", "inspect"],
+  rooms: ["list", "get", "available_docs"],
+  desk_mail_items: ["list"],
+  desk_work_items: ["list", "show"],
+  desk_agent_profile: ["show"],
+  sheets: ["get"],
   // A brief must not start another Desk conversation: that could loop.
-  fi_user_desk_handoff: ["list"],
-  fi_admin_operation: (params) =>
-    params.action === "discover" || (params.action === "execute" && params.dryRun === true),
+  desk_handoff: ["list"],
+  // Both the administrator's and the member agent's operation tool.
   cellect_operation: (params) =>
     params.action === "discover" || (params.action === "execute" && params.dryRun === true),
   // The requester mail plugin (infra cellect-requester-google): reads and drafts only.
@@ -348,6 +348,20 @@ export const BRIEF_ALLOWED: Readonly<Record<string, BriefRule>> = {
   requester_gmail: ["account", "search", "read", "attachments", "read_attachment", "draft"],
   requester_gdrive: ["search", "read"],
   cellect_mail: ["search", "read"],
+};
+
+/**
+ * What a turn answering a Desk brief may do. Each renamed tool's deprecated
+ * alias (tool-aliases.ts) follows its new name's rule for the A2 window.
+ */
+export const BRIEF_ALLOWED: Readonly<Record<string, BriefRule>> = {
+  ...BRIEF_RULES,
+  ...Object.fromEntries(
+    Object.entries(DEPRECATED_TOOL_ALIASES).flatMap(([oldName, newName]) => {
+      const rule = BRIEF_RULES[newName];
+      return rule === undefined ? [] : [[oldName, rule]];
+    }),
+  ),
 };
 
 /** Whether a call may run under a Desk brief. Unknown tools and actions are refused. */

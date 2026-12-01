@@ -1244,8 +1244,8 @@ describe("resolvePluginTools optional tools", () => {
           "utf8",
         ),
       ) as { id: string; contracts: { tools: string[] } };
-      const reviewNames = REVIEW_HOOK_TOOL_ALLOWLIST.filter((name) => name.startsWith("fi_user_"));
-      expect(reviewNames).toHaveLength(4);
+      const reviewNames = REVIEW_HOOK_TOOL_ALLOWLIST.filter((name) => !name.startsWith("m365_"));
+      expect(reviewNames).toHaveLength(8);
       const declaredNames =
         scenario === "original omission"
           ? manifest.contracts.tools.filter((name) => !reviewNames.includes(name))
