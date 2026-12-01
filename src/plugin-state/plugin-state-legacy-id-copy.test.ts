@@ -96,6 +96,24 @@ describe("legacy plugin id state copy", () => {
     expect(await open("cellect").lookup("AAA111")).toMatchObject({ status: "approved" });
   });
 
+  it("does not take an expired legacy key for a deletion made during a rollback", async () => {
+    const legacy = open("fi-user");
+    await legacy.register("EXP111", { id: "EXP111", status: "pending" }, { ttlMs: 50 });
+    copy();
+    // Decided under the new id with a fresh TTL, after which the legacy row expires.
+    await open("cellect").register("EXP111", { id: "EXP111", status: "approved", decidedBy: "U1" });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(await legacy.lookup("EXP111")).toBeUndefined();
+
+    resetLegacyPluginStateCopyForTests();
+    copy();
+    expect(await open("cellect").lookup("EXP111")).toMatchObject({ status: "approved" });
+    // The expired key leaves the snapshot, so later opens keep it too.
+    resetLegacyPluginStateCopyForTests();
+    copy();
+    expect(await open("cellect").lookup("EXP111")).toMatchObject({ status: "approved" });
+  });
+
   it("refuses the open and leaves no marker when the copy fails, then copies on retry", async () => {
     const legacyOptions = { ...ADMIN_ACTIONS, namespace: "small" };
     const renamedOptions = { ...legacyOptions, maxEntries: 2 };
