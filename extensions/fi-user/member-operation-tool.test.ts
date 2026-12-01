@@ -1,6 +1,6 @@
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createAdminOperationTool, MEMBER_OPERATION_FLAVOR } from "./admin-operation-tool.js";
+import { createAdminOperationTool, MEMBER_OPERATION_FLAVOR, resetShownDryRunsForTest } from "./admin-operation-tool.js";
 import type { ProvenRequester } from "./requester-proof.js";
 import type { Delegation, ResolvedPluginConfig } from "./fi-delegation.js";
 
@@ -11,6 +11,7 @@ beforeEach(() => vi.stubGlobal("fetch", fetchMock));
 afterEach(() => {
   fetchMock.mockReset();
   readArtifact.mockClear();
+  resetShownDryRunsForTest();
   vi.unstubAllGlobals();
 });
 
@@ -34,7 +35,7 @@ const delegation = {
   fi: { token: "aaa.bbb.ccc", expiresAt: Math.floor(Date.now() / 1000) + 600 },
 } as Delegation;
 const config = { baseUrl: BASE } as ResolvedPluginConfig;
-const context = { assertInvocationCurrent: vi.fn() } as unknown as OpenClawPluginToolContext<2>;
+const context = { assertInvocationCurrent: vi.fn(), sessionKey: "agent:cellect-fi-user:matrix:room-1" } as unknown as OpenClawPluginToolContext<2>;
 const readArtifact = vi.fn(async (artifactId: string) => ({
   bytes: new TextEncoder().encode('[{"costCode":"201","description":"Concrete","amount":1}]'),
   fileName: "rows.json",
@@ -67,7 +68,7 @@ describe("cellect_operation for the member agent", () => {
     fetchMock.mockImplementation(async (url: string, init: RequestInit) =>
       init.method === "POST" ? json({ ok: true, result: {} }) : json({ ok: true, operations: [row()], nextOffset: null }));
     await tool().execute("d", { ...execute, dryRun: true });
-    const result = await tool().execute("e", execute);
+    const result = await tool().execute("e", { ...execute, confirmApply: true });
     expect(String(fetchMock.mock.calls.at(-1)![0])).toBe(`${ROOT}/build.budget.import/default`);
     expect(result.details).toMatchObject({ dispatched: true, httpStatus: 200 });
   });
@@ -86,20 +87,58 @@ describe("cellect_operation for the member agent", () => {
     expect(result.details).toMatchObject({ httpStatus: 403, hint: expect.stringMatching(/owner or admin/) });
   });
 
-  it("applies a write only after a dry run of the same input and file in this session", async () => {
+  it("applies a write only after a dry run of the same input and file in this session, once, with confirmApply", async () => {
     fetchMock.mockImplementation(async (_url: string, init: RequestInit) =>
       init.method === "POST" ? json({ ok: true, result: {} }) : json({ ok: true, operations: [fileRow()], nextOffset: null }));
     const input = { project: "tower", label: "Rev 9", note: "why" };
-    const call = { ...execute, input, artifactId: ARTIFACT };
+    const call = { ...execute, input, artifactId: ARTIFACT, confirmApply: true };
     await expect(tool().execute("a1", call)).rejects.toThrow(/dryRun: true/);
     expect(posted()).toHaveLength(0);
-    await tool().execute("a2", { ...call, dryRun: true });
+    await tool().execute("a2", { ...call, confirmApply: undefined, dryRun: true });
     await expect(tool().execute("a3", { ...call, input: { ...input, label: "Other" } })).rejects.toThrow(/dryRun: true/);
     await expect(tool().execute("a4", { ...call, artifactId: ARTIFACT.replace(/1$/, "2") })).rejects.toThrow(/dryRun: true/);
-    await tool().execute("a5", call);
+    await expect(tool().execute("a4b", { ...call, confirmApply: undefined })).rejects.toThrow(/confirmApply/);
+    // Same input in another key order is the same input.
+    await tool().execute("a5", { ...call, input: { note: "why", label: "Rev 9", project: "tower" } });
     expect(posted()).toHaveLength(2);
     // The apply consumed the dry run: a second apply needs a new one.
     await expect(tool().execute("a6", call)).rejects.toThrow(/dryRun: true/);
+  });
+
+  it("consumes the dry run even when the apply's outcome is unconfirmed", async () => {
+    fetchMock.mockImplementation(async (_url: string, init: RequestInit) => {
+      if (init.method !== "POST") return json({ ok: true, operations: [row()], nextOffset: null });
+      if ((init.body as FormData).get("dryRun") === "true") return json({ ok: true, result: {} });
+      throw new Error("network");
+    });
+    await tool().execute("u1", { ...execute, dryRun: true });
+    const unconfirmed = await tool().execute("u2", { ...execute, confirmApply: true });
+    expect(unconfirmed.details).toMatchObject({ dispatched: true, recovery: { outcome: "unconfirmed" } });
+    await expect(tool().execute("u3", { ...execute, confirmApply: true })).rejects.toThrow(/dryRun: true/);
+  });
+
+  it("keeps dry runs per session and per requester, and gates nothing for a read", async () => {
+    fetchMock.mockImplementation(async (_url: string, init: RequestInit) =>
+      init.method === "POST" ? json({ ok: true, result: {} }) : json({ ok: true, operations: [row()], nextOffset: null }));
+    await tool().execute("s1", { ...execute, dryRun: true });
+    const other = createAdminOperationTool(
+      { ...context, sessionKey: "agent:cellect-fi-user:matrix:room-2" } as unknown as OpenClawPluginToolContext<2>,
+      () => undefined as ProvenRequester | undefined, async () => ({ delegation, config }), { ...MEMBER_OPERATION_FLAVOR, readArtifact });
+    await expect(other.execute("s2", { ...execute, confirmApply: true })).rejects.toThrow(/dryRun: true/);
+    const noSession = createAdminOperationTool(
+      { assertInvocationCurrent: vi.fn() } as unknown as OpenClawPluginToolContext<2>,
+      () => undefined as ProvenRequester | undefined, async () => ({ delegation, config }), { ...MEMBER_OPERATION_FLAVOR, readArtifact });
+    await expect(noSession.execute("s3", { ...execute, dryRun: true })).rejects.toThrow(/no session/);
+    fetchMock.mockImplementation(async (_url: string, init: RequestInit) =>
+      init.method === "POST" ? json({ ok: true, result: {} }) : json({ ok: true, operations: [{ ...row(), mutates: false }], nextOffset: null }));
+    const read = await tool().execute("s4", execute);
+    expect(read.details).toMatchObject({ dispatched: true, httpStatus: 200 });
+  });
+
+  it("leaves the administrator's tool without artifactId or confirmApply", () => {
+    const admin = createAdminOperationTool(context, () => undefined as ProvenRequester | undefined, async () => ({ delegation, config }));
+    const executeBranch = (admin.parameters as { anyOf: { properties: Record<string, unknown> }[] }).anyOf[1]!;
+    expect(Object.keys(executeBranch.properties).sort()).toEqual(["action", "dryRun", "input", "operation", "variant"]);
   });
 
   it("sends a registered artifact as the variant's file, never a path, within the variant's byte limit", async () => {

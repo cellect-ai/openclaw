@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { AnyAgentTool, OpenClawPluginToolContext } from "openclaw/plugin-sdk/core";
 import { jsonResult } from "openclaw/plugin-sdk/tool-results";
 import { Type, type Static } from "typebox";
@@ -42,27 +43,44 @@ const executeSchema = Type.Object(
     variant,
     input: Type.Record(Type.String(), Type.Unknown()),
     dryRun: Type.Optional(Type.Boolean()),
+  },
+  { additionalProperties: false },
+);
+/** The member flavor's execute schema: also a registered file and the requester's confirmation of an apply. */
+const memberExecuteSchema = Type.Object(
+  {
+    ...executeSchema.properties,
     artifactId: Type.Optional(
       Type.String({
         pattern: "^ga_[0-9a-f-]{36}$",
         description:
-          "Opaque artifact ID of a file registered in this session (files register, or a mail attachment download) for a variant whose catalog row takes a file. Never a workspace path.",
+          "Opaque artifact ID of a file registered in this session (the file tool's register, or a mail attachment download) for a variant whose catalog row takes a file. Never a workspace path.",
+      }),
+    ),
+    confirmApply: Type.Optional(
+      Type.Boolean({
+        description: "true only after the requester explicitly approved the dry-run result; required to apply a write.",
       }),
     ),
   },
   { additionalProperties: false },
 );
 const schema = Type.Union([discoverSchema, executeSchema]);
+const memberSchema = Type.Union([discoverSchema, memberExecuteSchema]);
 const DISCOVER_HINT =
   'Execute needs operation, variant and input: call {action:"discover", operation:"<area.noun.verb>"} for its variants and input schema; discover without operation lists them.';
 
 /** Why the call failed the schema: the field, the rejected value and how to find valid ones. */
-function invalidRequest(raw: unknown): string {
-  const detail = firstSchemaError(actionBranch([discoverSchema, executeSchema], schema, raw), raw);
+function invalidRequest(raw: unknown, member = false): string {
+  const detail = member
+    ? firstSchemaError(actionBranch([discoverSchema, memberExecuteSchema], memberSchema, raw), raw)
+    : firstSchemaError(actionBranch([discoverSchema, executeSchema], schema, raw), raw);
   return `Invalid Fi operation request${detail ? ` (${detail})` : ""}; no operation was dispatched. ${DISCOVER_HINT}`;
 }
 const FILE_UNSUPPORTED =
   "This typed tool does not transfer files. Use the existing requester-bound CLI or verified artifact workflow for this variant; never supply a gateway or sandbox file path here.";
+const MEMBER_FILE_UNSUPPORTED =
+  "This operation's files are not available to this agent; tag an organization owner or admin to bring in the Admin agent.";
 const JWT = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 
 function isRecord(value: unknown): value is JsonRecord {
@@ -100,14 +118,31 @@ export type ReadOperationArtifact = (artifactId: string) => Promise<OperationArt
 
 /** A dry run this session has shown, by requester, variant, input and file: an apply needs one first. */
 const DRY_RUN_TTL_MS = 2 * 60 * 60 * 1000;
+const DRY_RUN_MAX_ENTRIES = 1000;
 const shownDryRuns = new Map<string, number>();
+/** JSON with object keys sorted, so the same input in another key order is the same input. */
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (isRecord(value)) return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]));
+  return value;
+}
 function dryRunKey(parts: unknown[]): string {
-  return JSON.stringify(parts);
+  return createHash("sha256").update(JSON.stringify(canonical(parts))).digest("hex");
 }
 function rememberDryRun(key: string): void {
   const now = Date.now();
   for (const [seen, at] of shownDryRuns) if (now - at > DRY_RUN_TTL_MS) shownDryRuns.delete(seen);
+  shownDryRuns.delete(key);
   shownDryRuns.set(key, now);
+  // Insertion order is age order: drop the oldest beyond the cap.
+  for (const seen of shownDryRuns.keys()) {
+    if (shownDryRuns.size <= DRY_RUN_MAX_ENTRIES) break;
+    shownDryRuns.delete(seen);
+  }
+}
+/** Test-only: forget every shown dry run. */
+export function resetShownDryRunsForTest(): void {
+  shownDryRuns.clear();
 }
 
 /** The input path (dotted, as Fi reads it) is present. */
@@ -221,7 +256,7 @@ export const MEMBER_OPERATION_FLAVOR: OperationToolFlavor = {
   name: "cellect_operation",
   label: "Cellect operation",
   description:
-    "Discover and run Cellect operations that Fi offers this member agent, as the verified requester, without shell commands. Discover lists only the operations your account may run through this agent (the list can be empty); continue with response.nextOffset, or give the exact operation and variant for its schema. Execute takes that operation, variant, structured input and optional dryRun; Fi applies the requester's own permissions. A variant whose catalog row has a file takes artifactId: register the file with the file tool first. A write runs only after a dry run of the same input and file in this session: show the requester the dry-run result and apply only after they confirm. Never supply URLs, headers, credentials, tenant overrides or local paths. Preserve warnings and receipts. An unconfirmed or partially completed operation must be reconciled before retry; this tool never retries a write. An operation that is not in the list needs the Admin agent: tag an organization owner or admin.",
+    "Discover and run Cellect operations that Fi offers this member agent, as the verified requester, without shell commands. Discover lists only the operations your account may run through this agent (the list can be empty); continue with response.nextOffset, or give the exact operation and variant for its schema. Execute takes that operation, variant, structured input and optional dryRun; Fi applies the requester's own permissions. A variant whose catalog row has a file takes artifactId: register the file with the file tool first. A write runs only after a dry run of the same input and file in this session: show the requester the dry-run result and apply (with confirmApply: true) only after they explicitly approve it. Never supply URLs, headers, credentials, tenant overrides or local paths. Preserve warnings and receipts. An unconfirmed or partially completed operation must be reconciled before retry; this tool never retries a write. An operation that is not in the list needs the Admin agent: tag an organization owner or admin.",
   root: "operations",
   dryRunBeforeApply: true,
   escalationHint:
@@ -243,14 +278,14 @@ export function createAdminOperationTool(
     name: flavor.name,
     label: flavor.label,
     description: flavor.description,
-    parameters: schema,
+    parameters: flavor.readArtifact ? memberSchema : schema,
     async execute(_toolCallId, raw, signal) {
       context.assertInvocationCurrent();
       signal?.throwIfAborted();
-      if (!Value.Check(schema, raw)) {
-        throw new Error(invalidRequest(raw));
+      if (!Value.Check(flavor.readArtifact ? memberSchema : schema, raw)) {
+        throw new Error(invalidRequest(raw, Boolean(flavor.readArtifact)));
       }
-      const input = raw as Static<typeof schema>;
+      const input = raw as Static<typeof memberSchema>;
       if (input.action === "discover" && input.variant && !input.operation) {
         throw new Error("A variant filter requires its operation.");
       }
@@ -353,7 +388,9 @@ export function createAdminOperationTool(
         throw new Error("This variant takes no file through this tool; remove artifactId. No operation was dispatched.");
       }
       const support: ReturnType<typeof filelessSupport> = sendsArtifact ? { supported: true } : filelessSupport(row);
-      if (!support.supported) throw new Error(support.reason);
+      if (!support.supported) {
+        throw new Error(flavor.readArtifact && support.reason === FILE_UNSUPPORTED ? MEMBER_FILE_UNSUPPORTED : support.reason);
+      }
       const named = (support.refusedInputFields ?? []).filter((key) => hasField(input.input, key));
       if (named.length > 0) {
         throw new Error(
@@ -377,22 +414,33 @@ export function createAdminOperationTool(
           artifact.fileName,
         );
       }
+      const gated = Boolean(flavor.dryRunBeforeApply) && row.mutates !== false;
+      if (gated && !context.sessionKey) {
+        throw new Error("This conversation has no session to hold a dry run; no operation was dispatched.");
+      }
       const shownKey = dryRunKey([
         context.sessionKey ?? "",
         delegation.user.email,
         delegation.user.orgSlug,
         input.operation,
         input.variant,
-        serialized,
+        input.input,
         artifactSha,
       ]);
-      if (flavor.dryRunBeforeApply && row.mutates !== false && input.dryRun !== true) {
+      if (gated && input.dryRun !== true) {
         const seen = shownDryRuns.get(shownKey);
         if (seen === undefined || Date.now() - seen > DRY_RUN_TTL_MS) {
           throw new Error(
             "Run this operation with dryRun: true and the same input and file first, show the requester the result, and apply only after they confirm. No operation was dispatched.",
           );
         }
+        if (input.confirmApply !== true) {
+          throw new Error(
+            "confirmApply: true is required, and only after the requester explicitly approved the dry-run result. No operation was dispatched.",
+          );
+        }
+        // One dry run authorises one apply, whatever its outcome (an unconfirmed apply may have written).
+        shownDryRuns.delete(shownKey);
       }
       assertCurrent();
       const path = `${root}/${encodeURIComponent(input.operation)}/${encodeURIComponent(input.variant)}`;
@@ -426,10 +474,7 @@ export function createAdminOperationTool(
         !Object.hasOwn(reply, "result") &&
         reply.outputUnconfirmed !== true;
       const confirmed = result.ok && reply?.ok === true && reply.outputUnconfirmed !== true;
-      if (flavor.dryRunBeforeApply) {
-        if (confirmed && input.dryRun === true) rememberDryRun(shownKey);
-        else if (input.dryRun !== true) shownDryRuns.delete(shownKey);
-      }
+      if (gated && confirmed && input.dryRun === true) rememberDryRun(shownKey);
       return jsonResult({
         httpStatus: result.status,
         ...(reply ? { response: reply } : {}),
