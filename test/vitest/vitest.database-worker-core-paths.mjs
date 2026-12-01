@@ -1430,6 +1430,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/infra/database-engine/session-reaction-quota.conformance.test.ts",
   "src/plugin-state/plugin-state-store.test.ts",
   "src/plugin-state/plugin-state-store.retained.test.ts",
+  "src/plugin-state/plugin-state-legacy-id-copy.test.ts",
   "src/plugin-state/plugin-state-store.runtime.test.ts",
   "test/e2e/qa-lab/runtime/gateway-tls-pinning.test.ts",
   "src/plugin-state/plugin-state-operation.test.ts",
