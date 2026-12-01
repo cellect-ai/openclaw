@@ -14,7 +14,7 @@ function orgRoot(orgSlug: string) {
   return `/api/${encodeURIComponent(orgSlug)}`;
 }
 
-// ── fi_user_esign ────────────────────────────────────────────────────
+// ── esign ────────────────────────────────────────────────────
 
 const Recipient = Type.Object(
   {
@@ -216,7 +216,7 @@ export function createEsignTool(
   context: OpenClawPluginToolContext,
 ): AnyAgentTool {
   return {
-    name: "fi_user_esign",
+    name: "esign",
     label: "E-sign (as you)",
     description:
       "For package discovery/status, omit project and company: list searches all eligible packages (query=title or recipient; continue with before=nextBefore until exhausted). Members see packages they created or participate in; org owners/admins see all packages of their org, including provider-native packages not filed to a Fi document. Status reads never return signing links or send anything. E-sign through Fi as the verified requester, for project documents they can read on their documents or construction grant, and (prepare/send_envelope with company) company documents they can read on the company's documents grant, where ownerRole/ownerEmail name the signer the document calls for: list envelopes and reviewed templates; status of an envelope; resend the provider's reminder to a signer already on the envelope (once a day); prepare a private signing template from the reviewed preparation manifest (action=prepare; sends nothing); create an envelope from that template with an explicit route (action=send_envelope: owner signatory, any further signers such as an internal admin or a counterparty named in the document, viewers, completion copies) — the first call returns the exact route and a routeCode, show it to the requester verbatim, and call again with confirmRoute only after they approve; delivery is hold unless docuseal is chosen. action=send still sends a reviewed template with its stored defaults (confirmSend=true). Changing a signer on an existing envelope, archiving and filing stay administrator actions (request_admin_action).",

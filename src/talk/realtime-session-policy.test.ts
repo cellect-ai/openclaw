@@ -107,6 +107,7 @@ it("normalizes configured wake names instead of adding defaults", () => {
   expect(policy.toolPolicy).toBe("safe-read-only");
   const tools = [
     "read",
+    "fi_api",
     "fi_user_api",
     "sessions_history",
     "sessions_search",

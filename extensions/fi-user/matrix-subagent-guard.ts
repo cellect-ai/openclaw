@@ -15,7 +15,7 @@ const SUBAGENT_SESSION = /^agent:[^:]+:(?:subagent:|acp:(?!binding:))/;
 const COLLECTOR_PARAMS = ["collect", "outputSchema", "fastMode", "groupId"];
 
 export const MATRIX_SUBAGENT_REFUSAL =
-  "A sub-agent can work for a person in a Fi conversation only as a one-off run of this same agent whose result comes back to you, started from a turn Fi admitted for that person's own message, and it can't start sub-agents of its own. This spawn is not one, so it would be refused. Do the work in this turn; or spawn with completionTarget \"parent\" (no agentId, mode, thread or collector options) and then call sessions_yield to wait for its result; or start a new conversation for it with fi_user_desk_handoff if that tool is available to you.";
+  "A sub-agent can work for a person in a Fi conversation only as a one-off run of this same agent whose result comes back to you, started from a turn Fi admitted for that person's own message, and it can't start sub-agents of its own. This spawn is not one, so it would be refused. Do the work in this turn; or spawn with completionTarget \"parent\" (no agentId, mode, thread or collector options) and then call sessions_yield to wait for its result; or start a new conversation for it with desk_handoff if that tool is available to you.";
 
 export const SUBAGENT_RUN_REFUSAL =
   "This sub-agent can't act for a person in a Fi conversation, so its task did not run.";

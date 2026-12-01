@@ -244,7 +244,7 @@ export type OperationToolFlavor = {
 };
 
 const ADMIN_FLAVOR: OperationToolFlavor = {
-  name: "fi_admin_operation",
+  name: "cellect_operation",
   label: "Fi administrator operation",
   description:
     "Discover and execute existing Fi operations as this turn's verified requester, without shell commands. Discover lists current server operations in pages of at most 50; continue with response.nextOffset, or provide the exact operation and variant for their schema and constraints. Execute accepts that operation, variant, structured input and optional dryRun. Fi applies the requester's current permissions and binds their actor identity. Never supply URLs, headers, credentials, tenant overrides, local paths or attachments. File variants need the existing CLI or verified artifact workflow. Preserve warnings and receipts. An unconfirmed or partially completed operation must be reconciled before retry; this tool never retries a write.",

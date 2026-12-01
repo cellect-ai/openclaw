@@ -208,7 +208,7 @@ describe("registered Matrix agent entitlement hooks", () => {
     );
     expect(blocked).toMatchObject({
       block: true,
-      blockReason: expect.stringContaining("fi_user_desk_handoff"),
+      blockReason: expect.stringContaining("desk_handoff"),
     });
     expect(fetchMock).not.toHaveBeenCalled();
     // A source-linked Matrix turn on a Slack key is still a Matrix-origin spawn.

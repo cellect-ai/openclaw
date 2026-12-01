@@ -99,7 +99,7 @@ export function createWorkbookTool(
   transport: WorkbookTransport,
 ): AnyAgentTool {
   return {
-    name: "fi_workbook",
+    name: "sheets",
     label: "Fi workbook",
     description:
       "Read, create, import or edit a room workbook through the authenticated API as the current verified requester. Get returns a bounded tab summary, optional cell range, unitId and collaboration revision. Edit submits native Univer mutations (including cell values, formatting and structure) to the same collaboration owner as the editor; use the returned unitId in mutation params. Import tabs only from a document registered in the same room. Create accepts native Univer workbook data or an empty workbook, default visibility internal. Preview edits/imports with dryRun true. Preserve the exact operationId and payload on retry; reconcile unknown outcomes before another attempt. No automatic retries. No tenant, actor, URL, method or credentials may be supplied.",

@@ -1,6 +1,7 @@
 import type { OpenClawPluginApi, OpenClawPluginToolContext } from "openclaw/plugin-sdk/core";
 import { delegatedFetch, exchange, readFiResponse } from "./fi-delegation.js";
 import { mailItemsPrivateRoomId } from "./mail-items-tool.js";
+import { toolNames } from "./tool-aliases.js";
 
 /** Fi owns the wording: its Desk rules, plus the review loop's return context when enrolled. */
 export function personalAgentTurnContext(value: unknown): string | undefined {
@@ -10,7 +11,7 @@ export function personalAgentTurnContext(value: unknown): string | undefined {
     : undefined;
 }
 
-/** Tool-authorized retrieval, not ambient memory: only a fresh human requester in their canonical Main. */
+/** Tool-authorized retrieval, not ambient memory: only a fresh human requester in their canonical Desk. */
 export function registerPersonalAgentContext(api: OpenClawPluginApi) {
   api.on(
     "before_prompt_build",
@@ -21,8 +22,9 @@ export function registerPersonalAgentContext(api: OpenClawPluginApi) {
         !context.senderId ||
         !context.runId ||
         !context.sessionKey ||
-        !authority?.allows("fi_user_agent_profile") ||
-        !authority.allows("fi_user_work_items")
+        !authority ||
+        !toolNames("desk_agent_profile").some((name) => authority.allows(name)) ||
+        !toolNames("desk_work_items").some((name) => authority.allows(name))
       ) {
         return;
       }
