@@ -400,21 +400,22 @@ export async function executePreparedReplyRun(
     InputProvenance: inputProvenance,
   });
   const channelOwnerAuthority = getCommandOwnerAuthority(sessionCtx);
-  const authorityRunId =
-    freshChannelCronAuthorityTurn && command.senderIsOwner
-      ? (opts?.runId ?? crypto.randomUUID())
-      : undefined;
   const inheritedCronCreatorAuthorityCapability = opts?.cronCreatorAuthorityCapability;
   const createChannelCronAuthority =
     !inheritedCronCreatorAuthorityCapability && freshChannelCronAuthorityTurn && messageProvider
-      ? createReplyCronAuthorityFactory(sessionCtx, {
+      ? createReplyCronAuthorityFactory(command.senderIsOwner ? sessionCtx : undefined, {
           channel: messageProvider,
           senderId: sessionCtx.SenderId,
           accountId: ctx.AccountId ?? sessionCtx.AccountId,
           sourceTurnId,
           chatId: normalizeOptionalString(sessionCtx.ChannelContext?.chat?.id),
           eventId: normalizeOptionalString(sessionCtx.ChannelContext?.chat?.eventId),
+          matrixContext: messageProvider === "matrix" ? ctx : undefined,
         })
+      : undefined;
+  const authorityRunId =
+    freshChannelCronAuthorityTurn && (command.senderIsOwner || createChannelCronAuthority)
+      ? (opts?.runId ?? crypto.randomUUID())
       : undefined;
   const followupRun = {
     createChannelCronAuthority,

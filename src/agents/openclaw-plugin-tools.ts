@@ -363,6 +363,7 @@ function* resolveOpenClawPluginToolSteps(
           sessionKey: pluginToolInputs.context.sessionKey,
           sessionId: pluginToolInputs.context.sessionId,
           agentId: pluginToolInputs.context.agentId,
+          commandOwnerOnly: true,
         });
   const delivery = createPluginToolDelivery({
     options: params.options,
