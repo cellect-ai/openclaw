@@ -228,11 +228,26 @@ export function isAdminAgent(
   return id === config.adminAgentId.toLowerCase() || id === "cellect-main";
 }
 
+type PluginEntriesConfig = { plugins?: { entries?: Record<string, { config?: unknown }> } };
+
+/**
+ * This plugin's raw settings. Until every gateway's openclaw.json is renamed,
+ * the pre-rename key "fi-user" is read when "cellect" is absent (remove in A3-R).
+ */
+export function rawFiPluginConfig(cfg: PluginEntriesConfig | undefined): PluginConfig | undefined {
+  const entries = cfg?.plugins?.entries;
+  return (entries?.cellect?.config ?? entries?.["fi-user"]?.config) as PluginConfig | undefined;
+}
+
+/** Whether the config still names this plugin only under its pre-rename id. */
+export function hasOnlyLegacyFiPluginConfig(cfg: PluginEntriesConfig | undefined): boolean {
+  const entries = cfg?.plugins?.entries;
+  return entries?.cellect === undefined && entries?.["fi-user"] !== undefined;
+}
+
 export function configFromRuntime(api: OpenClawPluginApi): ResolvedPluginConfig {
   const cfg = api.runtime.config?.current?.() ?? api.config;
-  return resolveFiUserPluginConfig(
-    cfg.plugins?.entries?.cellect?.config as PluginConfig | undefined,
-  );
+  return resolveFiUserPluginConfig(rawFiPluginConfig(cfg));
 }
 
 /** Resolve an environment only from the host-proven inbound Matrix account. */
@@ -296,7 +311,7 @@ export function pluginConfig(
 ): ResolvedPluginConfig {
   const cfg = context.getRuntimeConfig?.() ?? context.runtimeConfig ?? context.config;
   const resolved = cfg
-    ? resolveFiUserPluginConfig(cfg.plugins?.entries?.cellect?.config as PluginConfig | undefined)
+    ? resolveFiUserPluginConfig(rawFiPluginConfig(cfg))
     : configFromRuntime(api);
   if (context.hostHookFiEnvironment) {
     // A hook run answers to the Fi that sent it, whatever channel it reports.

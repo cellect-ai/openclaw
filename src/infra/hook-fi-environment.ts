@@ -59,11 +59,13 @@ export function normalizeHookRequesterAndFiEnvironment(
 
 /** Whether this gateway has an explicit Fi route for the environment. */
 export function hasHookFiRoute(cfg: unknown, environment: HookFiEnvironment): boolean {
-  const routes = (
+  const entries = (
     cfg as
       | { plugins?: { entries?: Record<string, { config?: { matrixEnvironments?: unknown } }> } }
       | undefined
-  )?.plugins?.entries?.cellect?.config?.matrixEnvironments;
+  )?.plugins?.entries;
+  // The pre-rename key "fi-user" is read while "cellect" is absent (remove in A3-R).
+  const routes = (entries?.cellect ?? entries?.["fi-user"])?.config?.matrixEnvironments;
   if (!routes || typeof routes !== "object" || !Object.hasOwn(routes, environment)) {
     return false;
   }
