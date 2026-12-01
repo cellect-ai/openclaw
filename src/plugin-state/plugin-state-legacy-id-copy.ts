@@ -8,7 +8,7 @@
 // by hand; the next open then snapshots the legacy rows and changes nothing:
 //   INSERT INTO plugin_state_entries (plugin_id, namespace, entry_key, value_json, created_at)
 //   VALUES ('cellect', 'legacy-plugin-id-copies', '<namespace>',
-//           '{"from":null,"rows":0,"decidedAt":0}', CAST(unixepoch('subsec') * 1000 AS INTEGER));
+//           '{"from":null,"rows":0,"decidedAt":0}', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER));
 // To decide again instead (copies only while the new namespace is empty):
 //   DELETE FROM plugin_state_entries
 //   WHERE plugin_id = 'cellect' AND namespace = 'legacy-plugin-id-copies' AND entry_key = '<namespace>';
