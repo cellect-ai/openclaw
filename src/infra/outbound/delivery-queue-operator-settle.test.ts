@@ -195,6 +195,31 @@ describe("operator delivery settlement", () => {
     expect(freshTerminals).not.toContain("unknown");
   });
 
+  it("treats platformSendStartedAt alone as an unknown outcome in settlement, owner and audit", async () => {
+    const id = "audit-started-only";
+    await enqueueMatrixPendingFinal(id);
+    updateDeliveryQueueEntryInDatabase(database(), OUTBOUND_DELIVERY_QUEUE_NAME, id, (entry) => ({
+      ...entry,
+      platformSendStartedAt: Date.now() - 60_000,
+    }));
+    closeOpenClawStateDatabaseForTest();
+    closeOpenClawAgentDatabasesForTest();
+    const loaded = await queue.loadPendingDelivery(id, tmpDir());
+    expect(loaded?.recoveryState).toBeUndefined();
+    const emit = vi.spyOn(audit, "emitOutboundAuditTerminals");
+    const settleOwner = vi.spyOn(completion, "settleDurableDelivery");
+    expect((await settle({ id })).status).toBe("settled");
+    const call = emit.mock.calls.at(-1)?.[0];
+    const terminals = typeof call?.terminals === "function" ? call.terminals() : call?.terminals;
+    expect(JSON.stringify(terminals)).toContain('"outcome":"unknown"');
+    expect(settleOwner).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "pending-final" }),
+      { platformSendStarted: true },
+      expect.anything(),
+      expect.anything(),
+    );
+  });
+
   it("settles an unknown_after_send needs_review Slack row without a publication owner", async () => {
     const id = "slack-unknown";
     await queue.enqueueDeliveryOnce(
@@ -293,6 +318,27 @@ describe("operator delivery settlement", () => {
       expect(
         (await queue.loadUnfinishedDelivery("staged-cleanup", tmpDir()))?.settlement,
       ).toBeDefined();
+      expect(resolveAdapter).not.toHaveBeenCalled();
+    });
+
+    it("refuses delivered on a staged settlement, dry-run included, without suggesting unsent after cleanup", async () => {
+      await stage("staged-delivered-plain", false);
+      await stage("staged-delivered-cleanup", true);
+      for (const dryRun of [true, false]) {
+        const plain = await settle(
+          { id: "staged-delivered-plain", outcome: "delivered", eventId: SLACK_TS },
+          { dryRun },
+        );
+        expect(plain.status).toBe("refused");
+        expect(plain.detail).toContain("settle it as unsent");
+        const cleanup = await settle(
+          { id: "staged-delivered-cleanup", outcome: "delivered", eventId: SLACK_TS },
+          { dryRun },
+        );
+        expect(cleanup.status).toBe("refused");
+        expect(cleanup.detail).toContain("finish through the Gateway");
+        expect(cleanup.detail).not.toContain("unsent");
+      }
       expect(resolveAdapter).not.toHaveBeenCalled();
     });
 
@@ -412,13 +458,14 @@ describe("operator delivery settlement", () => {
         "shape-slack",
         tmpDir(),
       );
-      for (const [id, eventId] of [
-        ["shape-matrix", "event-without-dollar"],
-        ["shape-matrix", "$has space"],
-        ["shape-slack", "not-a-ts"],
+      for (const [id, eventId, detail] of [
+        ["shape-matrix", "event-without-dollar", "matrix event id must look like"],
+        ["shape-matrix", "$has space", "must not contain whitespace"],
+        ["shape-slack", "not-a-ts", "slack event id must be a message ts"],
       ] as const) {
         const result = await settle({ id, outcome: "delivered", eventId });
         expect(result.status).toBe("refused");
+        expect(result.detail).toContain(detail);
         expect(status(id)).toBe("pending");
       }
     });
@@ -456,10 +503,150 @@ describe("operator delivery settlement", () => {
       });
       const result = await settle({ id, outcome: "delivered", eventId: "$e" });
       expect(result.status).toBe("partial");
-      expect(result.detail).toContain("do not start the Gateway");
+      expect(result.detail).toContain("row moved to failed");
       expect(status(id)).toBe("failed");
       vi.restoreAllMocks();
       await expectNoRecoveryActivity();
+    });
+
+    describe("ack failure", () => {
+      const enqueuePlain = (id: string) =>
+        queue.enqueueDeliveryOnce(
+          { channel: "matrix", to: "!room:example.org", payloads: [{ text: "x" }] },
+          id,
+          tmpDir(),
+        );
+      const mockOwner = (patch: (owner: ownerState.QueuedDeliveryOwner) => void) => {
+        const create = ownerState.createQueuedDeliveryOwner;
+        vi.spyOn(ownerState, "createQueuedDeliveryOwner").mockImplementation((...args) => {
+          const owner = create(...args);
+          patch(owner);
+          return owner;
+        });
+      };
+
+      it("reports not-found when the ack error is ENOENT, without retiring", async () => {
+        const id = "ack-enoent";
+        await enqueuePlain(id);
+        const retire = vi.fn();
+        mockOwner((owner) => {
+          owner.ack = async () => {
+            throw Object.assign(new Error("gone"), { code: "ENOENT" });
+          };
+          owner.retire = retire;
+        });
+        const result = await settle({ id, outcome: "delivered", eventId: "$e" });
+        expect(result.status).toBe("not-found");
+        expect(retire).not.toHaveBeenCalled();
+      });
+
+      it("reports not-found when the row vanished before retire", async () => {
+        const id = "retire-vanished";
+        await enqueuePlain(id);
+        mockOwner((owner) => {
+          owner.ack = async () => {
+            throw new Error("ack exploded");
+          };
+          owner.retire = async () => {
+            throw new Error(`No pending outbound delivery queue entry ${id}`);
+          };
+        });
+        const result = await settle({ id, outcome: "delivered", eventId: "$e" });
+        expect(result.status).toBe("not-found");
+        expect(result.detail).toContain("already gone");
+      });
+
+      it("drops the do-not-start warning once the row is terminal", async () => {
+        const id = "retire-ok";
+        await enqueuePlain(id);
+        mockOwner((owner) => {
+          owner.ack = async () => {
+            throw new Error("ack exploded");
+          };
+        });
+        const result = await settle({ id, outcome: "delivered", eventId: "$e" });
+        expect(result.status).toBe("partial");
+        expect(result.detail).toContain("row moved to failed");
+        expect(result.detail).not.toContain("do not start the Gateway");
+        expect(status(id)).toBe("failed");
+      });
+
+      it("keeps the warning when retire itself fails", async () => {
+        const id = "retire-fails";
+        await enqueuePlain(id);
+        mockOwner((owner) => {
+          owner.ack = async () => {
+            throw new Error("ack exploded");
+          };
+          owner.retire = async () => {
+            throw new Error("disk full");
+          };
+        });
+        const result = await settle({ id, outcome: "delivered", eventId: "$e" });
+        expect(result.status).toBe("partial");
+        expect(result.detail).toContain("could not retire the row (disk full)");
+        expect(result.detail).toContain("do not start the Gateway");
+        expect(status(id)).toBe("pending");
+      });
+
+      it("retires the row when the completion owner throws before the ack", async () => {
+        const id = "owner-throws";
+        await enqueuePlain(id);
+        updateDeliveryQueueEntryInDatabase(
+          database(),
+          OUTBOUND_DELIVERY_QUEUE_NAME,
+          id,
+          (entry) => ({
+            ...entry,
+            deliveryCompletion: { kind: "pending-final" } as never,
+          }),
+        );
+        closeOpenClawStateDatabaseForTest();
+        vi.spyOn(completion, "settleDurableDelivery").mockRejectedValue(new Error("owner down"));
+        const result = await settle({ id, outcome: "delivered", eventId: "$e" });
+        expect(result.status).toBe("partial");
+        expect(result.detail).toContain("owner down");
+        expect(status(id)).toBe("failed");
+      });
+
+      it("retires the row when the ack throws after the completion owner was told sent", async () => {
+        const id = "owner-told-ack-throws";
+        await enqueuePlain(id);
+        updateDeliveryQueueEntryInDatabase(
+          database(),
+          OUTBOUND_DELIVERY_QUEUE_NAME,
+          id,
+          (entry) => ({
+            ...entry,
+            deliveryCompletion: { kind: "pending-final" } as never,
+          }),
+        );
+        closeOpenClawStateDatabaseForTest();
+        const told = vi.spyOn(completion, "settleDurableDelivery").mockResolvedValue(undefined);
+        mockOwner((owner) => {
+          owner.ack = async () => {
+            throw new Error("ack exploded");
+          };
+        });
+        const result = await settle({ id, outcome: "delivered", eventId: "$e" });
+        expect(told).toHaveBeenCalledOnce();
+        expect(result.status).toBe("partial");
+        expect(result.detail).toContain("ack exploded");
+        expect(status(id)).toBe("failed");
+      });
+    });
+
+    it("logs the event id in the audit line for delivered", async () => {
+      const id = "audit-event";
+      await queue.enqueueDeliveryOnce(
+        { channel: "matrix", to: "!room:example.org", payloads: [{ text: "x" }] },
+        id,
+        tmpDir(),
+      );
+      const logger = log();
+      const result = await settle({ id, outcome: "delivered", eventId: "$ev1" }, { logger });
+      expect(result.status).toBe("settled");
+      expect(logger.info.mock.calls[0]?.[0]).toContain(`eventId=${JSON.stringify("$ev1")}`);
     });
 
     it("acks a row with no publication requirement and records the receipt", async () => {

@@ -98,9 +98,19 @@ async function runSettle(opts: DeliveriesSettleOptions): Promise<void> {
         warn: (message: string) => defaultRuntime.error(message),
       };
       const settled: OperatorSettleResult[] = [];
+      const skipRest = (from: number, detail: string) => {
+        for (const rest of targets.slice(from)) {
+          settled.push({ id: rest.id, outcome, status: "refused", detail });
+        }
+      };
       for (const [index, target] of targets.entries()) {
         try {
           assertCurrent();
+        } catch {
+          skipRest(index, "refused: lost state ownership; not attempted");
+          break;
+        }
+        try {
           const request: OperatorSettleRequest = {
             id: target.id,
             outcome,
@@ -108,14 +118,17 @@ async function runSettle(opts: DeliveriesSettleOptions): Promise<void> {
             reason: opts.reason!,
             operator,
           };
-          settled.push(
-            await settleQueuedDeliveryByOperator(request, {
-              cfg: config,
-              log,
-              stateDir: env.OPENCLAW_STATE_DIR,
-              dryRun,
-            }),
-          );
+          const result = await settleQueuedDeliveryByOperator(request, {
+            cfg: config,
+            log,
+            stateDir: env.OPENCLAW_STATE_DIR,
+            dryRun,
+          });
+          settled.push(result);
+          if (result.status === "partial") {
+            skipRest(index + 1, "not attempted after an earlier partial settle");
+            break;
+          }
         } catch (error) {
           settled.push({
             id: target.id,
@@ -123,14 +136,7 @@ async function runSettle(opts: DeliveriesSettleOptions): Promise<void> {
             status: "partial",
             detail: `unexpected error; inspect the row before retrying: ${error instanceof Error ? error.message : String(error)}`,
           });
-          for (const rest of targets.slice(index + 1)) {
-            settled.push({
-              id: rest.id,
-              outcome,
-              status: "refused",
-              detail: "not attempted after an earlier error",
-            });
-          }
+          skipRest(index + 1, "not attempted after an earlier error");
           break;
         }
       }

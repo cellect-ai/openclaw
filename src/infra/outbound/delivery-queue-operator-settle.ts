@@ -103,6 +103,13 @@ function eventIdShapeError(channel: string, eventId: string): string | undefined
 const ACK_FAILED_NOTICE =
   "do not start the Gateway until the row has been inspected; the message may already be recorded as delivered";
 
+/** moveToFailed throws a plain Error (no errno code) when the pending row is gone. */
+function isVanishedPendingRowError(error: unknown): boolean {
+  return (
+    error instanceof Error && error.message.startsWith("No pending outbound delivery queue entry")
+  );
+}
+
 /**
  * Settle one row. `dryRun` reads and plans only. Refusals leave the row untouched:
  * a delivered claim needs the row's frozen publication owner whenever the row
@@ -141,6 +148,13 @@ export async function settleQueuedDeliveryByOperator(
   const staged = entry.settlement;
   if (request.outcome === "unsent" && staged?.unknownSendCleanup) {
     return refuse("staged settlement present; finish through the Gateway");
+  }
+  if (request.outcome === "delivered" && staged) {
+    return refuse(
+      staged.unknownSendCleanup
+        ? "row already has a staged failure settlement that needs adapter cleanup; finish through the Gateway"
+        : "row already has a staged failure settlement; settle it as unsent or finish through the Gateway",
+    );
   }
 
   let evidence: ReturnType<typeof captureDeliveryPublicationEvidence>;
@@ -189,7 +203,9 @@ export async function settleQueuedDeliveryByOperator(
   } catch (error) {
     outcome = { ...base, status: "partial", detail: formatErrorMessage(error) };
   }
-  const logLine = `delivery settle id=${JSON.stringify(request.id)} outcome=${request.outcome} status=${outcome.status} operator=${JSON.stringify(request.operator)} reason=${JSON.stringify(request.reason)}`;
+  const eventIdField =
+    request.outcome === "delivered" ? ` eventId=${JSON.stringify(request.eventId!.trim())}` : "";
+  const logLine = `delivery settle id=${JSON.stringify(request.id)} outcome=${request.outcome}${eventIdField} status=${outcome.status} operator=${JSON.stringify(request.operator)} reason=${JSON.stringify(request.reason)}`;
   if (outcome.status === "settled" || outcome.status === "settled-projection-pending") {
     params.log.info(logLine);
   } else {
@@ -222,7 +238,7 @@ async function settleUnsent(
       log: { ...params.log, error: params.log.warn },
       stateDir: stateContext.stateDir,
       error,
-      ...(neverStarted ? { rejectionError: error } : {}),
+      ...(neverStarted ? { rejectionError: error } : { outcome: "unknown" as const }),
       skipUnknownSendCleanup: true,
     },
     stateContext,
@@ -254,14 +270,6 @@ async function settleDelivered(
   stateContext: ReturnType<typeof captureDeliveryQueueStateContext>,
 ): Promise<OperatorSettleResult> {
   const base = { id: entry.id, outcome: "delivered" } as const;
-  if (entry.settlement) {
-    return {
-      ...base,
-      status: "refused",
-      detail:
-        "row already has a staged failure settlement; settle it as unsent or finish through the Gateway",
-    };
-  }
   const owner = createQueuedDeliveryOwner(
     {
       queueId: entry.id,
@@ -270,58 +278,63 @@ async function settleDelivered(
     },
     stateContext,
   );
-  if (entry.deliveryCompletion) {
-    await settleDurableDelivery(
-      entry.deliveryCompletion,
-      {
-        result,
-        finalPhysicalReceipt: entry.preparedBatch.sourcePayloadCount === 1 ? evidence : undefined,
-        batch: {
-          results: [result],
-          payloadCount: entry.preparedBatch.sourcePayloadCount,
-          payloadOutcomes: [{ index: 0, status: "sent", results: [result] }],
-        },
-      },
-      stateContext.stateDir,
-      stateContext,
-    );
-  }
+  let projectionPending = false;
   try {
-    await owner.ack(
-      evidence
-        ? {
-            publicationEvidence: evidence,
-            completionReceipt: { platformMessageId: evidence.platformMessageId },
-          }
-        : undefined,
-    );
+    if (entry.deliveryCompletion) {
+      await settleDurableDelivery(
+        entry.deliveryCompletion,
+        {
+          result,
+          finalPhysicalReceipt: evidence,
+          batch: {
+            results: [result],
+            payloadCount: entry.preparedBatch.sourcePayloadCount,
+            payloadOutcomes: [{ index: 0, status: "sent", results: [result] }],
+          },
+        },
+        stateContext.stateDir,
+        stateContext,
+      );
+    }
+    try {
+      await owner.ack(
+        evidence
+          ? {
+              publicationEvidence: evidence,
+              completionReceipt: { platformMessageId: evidence.platformMessageId },
+            }
+          : undefined,
+      );
+    } catch (error) {
+      if (!(error instanceof DeliveryPublicationPendingError)) throw error;
+      // Custody and ACK committed together; the projection is replayed by the next gateway start.
+      projectionPending = true;
+    }
   } catch (error) {
-    if (!(error instanceof DeliveryPublicationPendingError)) {
-      // The completion owner already saw "sent", so the row must not stay pending where a
-      // later Gateway start could send it again: retire it to failed (terminal, never retried).
-      const message = `failed to ack operator-settled delivery: ${formatErrorMessage(error)}`;
-      try {
-        await owner.retire();
-      } catch (retireError) {
-        if (getErrnoCode(retireError) === "ENOENT") {
-          return { ...base, status: "not-found", detail: `${message}; row is already gone` };
-        }
-        return {
-          ...base,
-          status: "partial",
-          detail: `${message}; could not retire the row (${formatErrorMessage(retireError)}); ${ACK_FAILED_NOTICE}`,
-        };
+    // The completion owner may already have seen "sent", so the row must not stay pending where
+    // a later Gateway start could send it again: retire it to failed (terminal, never retried).
+    const message = `failed to ack operator-settled delivery: ${formatErrorMessage(error)}`;
+    if (getErrnoCode(error) === "ENOENT") {
+      return { ...base, status: "not-found", detail: `${message}; row is already gone` };
+    }
+    try {
+      await owner.retire();
+    } catch (retireError) {
+      if (isVanishedPendingRowError(retireError) || getErrnoCode(retireError) === "ENOENT") {
+        return { ...base, status: "not-found", detail: `${message}; row is already gone` };
       }
       return {
         ...base,
         status: "partial",
-        detail: `${message}; row moved to failed; ${ACK_FAILED_NOTICE}`,
+        detail: `${message}; could not retire the row (${formatErrorMessage(retireError)}); ${ACK_FAILED_NOTICE}`,
       };
     }
-    // Custody and ACK committed together; the projection is replayed by the next gateway start.
-    await commitRecoveredVisibleMessages({ cfg: params.cfg, entry, log: params.log }, stateContext);
-    return { ...base, status: "settled-projection-pending" };
+    return {
+      ...base,
+      status: "partial",
+      detail: `${message}; row moved to failed and will not be retried; inspect it before relying on the delivery record`,
+    };
   }
   await commitRecoveredVisibleMessages({ cfg: params.cfg, entry, log: params.log }, stateContext);
-  return { ...base, status: "settled" };
+  return { ...base, status: projectionPending ? "settled-projection-pending" : "settled" };
 }

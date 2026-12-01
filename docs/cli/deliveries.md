@@ -22,20 +22,28 @@ openclaw deliveries settle --id <uuid> --outcome delivered --event-id '<provider
 
 - `--outcome unsent`: moves the row to failed with `operator_settled_unsent: <reason>`.
   It is a proven no-send rejection only when nothing was started (no platform send
-  attempt recorded). If a send may have started, the row is still settled and never
+  attempt recorded and no `platformSendStartedAt`). If a send may have started (that
+  timestamp is set, or the row is in `send_attempt_started` / `unknown_after_send`), the
+  row is still settled and never
   retried, but its outcome is recorded as **unknown** (row, completion owner and audit
   terminals), and no channel adapter cleanup runs. Check the provider before relying on it.
   A row that already carries a staged settlement is handled conservatively: one that still
   needs adapter cleanup is refused ("finish through the Gateway"); one without it is
   finished with its earlier error kept (your `--reason` is then not recorded in the row).
   `--dry-run` shows whether a staged settlement exists.
+  `--outcome delivered` is refused for any row with a staged settlement, in a dry run as
+  well; when the staged settlement still needs adapter cleanup the only way forward is
+  through the Gateway.
 - `--outcome delivered`: acknowledges the row with the provider event id as its receipt,
   through the normal ACK and publication-evidence path. Only single-payload rows are
   accepted. Rows that carry a final publication must hold their frozen admission owner;
   otherwise the command refuses and the row stays untouched (it can still be settled as
   `unsent`). A pending publication projection is replayed by the next Gateway start. If the
-  ACK itself fails after the completion owner was told "sent", the row is moved to failed
-  and the command reports `partial`; do not start the Gateway until you have inspected it.
+  ACK itself fails (or the completion owner throws), the row is moved to failed and the
+  command reports `partial`; the row is then terminal and never retried, so inspect it
+  before relying on the delivery record. If the row cannot be moved to failed, the command
+  reports `partial` and you must not start the Gateway until it has been inspected. A row
+  that vanished meanwhile is reported as `not-found`.
 - `--event-id`: valid only with `--outcome delivered` and exactly one `--id` (no
   `--ids-file`). Shape rules: Matrix `$<opaque id>`, Slack a message ts like
   `1700000000.000100`, other channels any non-empty id without whitespace. Beyond that
@@ -50,5 +58,8 @@ openclaw deliveries settle --id <uuid> --outcome delivered --event-id '<provider
 still holds the state, so stop the process completely before settling, and start it again
 only after the results are reviewed.
 
-Each real settle logs one line with id, outcome, status, operator and reason. Message
-content is never logged. Exit code is 1 if any row was refused, missing or partial.
+Each real settle logs one line with id, outcome (and the event id for `delivered`),
+status, operator and reason. Message content is never logged. Exit code is 1 if any row
+was refused, missing or partial. With several rows, processing stops at the first `partial`
+result or unexpected error (or if the state owner is lost); the remaining rows are reported
+as refused / not attempted.

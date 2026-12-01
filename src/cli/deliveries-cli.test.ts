@@ -66,3 +66,59 @@ describe("deliveries settle while the gateway owns the state", () => {
     expect(errors.join("\n")).toMatch(/offline|No local mutation/);
   });
 });
+
+describe("deliveries settle batch loop", () => {
+  const saved = { ...process.env };
+  afterEach(() => {
+    process.env = { ...saved };
+    vi.restoreAllMocks();
+    vi.doUnmock("../infra/gateway-lock.js");
+  });
+
+  it("stops after a partial result and reports the rest as not attempted", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-deliveries-cli-batch-"));
+    process.env.OPENCLAW_STATE_DIR = dir;
+    try {
+      const gateway = await import("../infra/gateway-lock.js");
+      vi.spyOn(gateway, "readActiveGatewayLockIdentity").mockResolvedValue(null as never);
+      const settle = vi
+        .spyOn(settleModule, "settleQueuedDeliveryByOperator")
+        .mockResolvedValue({ id: "a", outcome: "unsent", status: "partial", detail: "staged" });
+      let json: unknown;
+      vi.spyOn(defaultRuntime, "writeJson").mockImplementation(((v: unknown) => {
+        json = v;
+      }) as never);
+      vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
+      vi.spyOn(defaultRuntime, "error").mockImplementation(() => undefined);
+      const exit = vi.spyOn(defaultRuntime, "exit").mockImplementation((() => undefined) as never);
+      const program = new Command();
+      registerDeliveriesCli(program);
+      await program.parseAsync(
+        [
+          "deliveries",
+          "settle",
+          "--id",
+          "a",
+          "--id",
+          "b",
+          "--outcome",
+          "unsent",
+          "--reason",
+          "r",
+          "--json",
+        ],
+        { from: "user" },
+      );
+      expect(settle).toHaveBeenCalledTimes(1);
+      expect(exit).toHaveBeenCalledWith(1);
+      expect(json).toMatchObject({
+        results: [
+          { id: "a", status: "partial" },
+          { id: "b", status: "refused", detail: expect.stringContaining("not attempted") },
+        ],
+      });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
