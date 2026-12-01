@@ -5,8 +5,12 @@
  * hook-mapped job (a `:hook:` session) or the session event a hook leaves in
  * the agent's own session. It has no human requester and no operator. Such a
  * turn may open hidden sub-agents, but only read-only ones: the child runs
- * under the `read-only` permission mode, may call only the read tools below,
- * and is attributed to the wake's own session, never to a person.
+ * under the `read-only` permission mode and may call only the read tools
+ * below. It is attributed through the turn's own requester origin, which names
+ * the wake's session and no person; selecting a participant is refused.
+ *
+ * A Fi mail wake under source custody opens no helper at all (see
+ * `mail-wake-tool-policy.ts`): a completion could outlive the custody run.
  *
  * Every other turn (a person's message, an operator run, a scheduled job, a
  * sub-agent orchestrating its own children) keeps its existing spawn policy.
@@ -16,9 +20,9 @@ import { resolveRequesterPrincipalKey, type RequesterOrigin } from "./requester-
 import type { PreparedSessionPermissionPolicy } from "./tool-fs-policy.types.js";
 
 /**
- * Tools a wake sub-agent may call. Each reads only: files, memory, session
- * history, the web, images and skill text. No exec, write, send, scheduling,
- * session control or plugin tool is listed, so none is offered.
+ * Tools a wake sub-agent may call. Each reads only local state: files, memory,
+ * session history, images and skill text. No exec, write, send, web,
+ * scheduling, session control or plugin tool is listed, so none is offered.
  */
 export const WAKE_SUBAGENT_READ_TOOLS: readonly string[] = Object.freeze([
   "read",
@@ -32,8 +36,6 @@ export const WAKE_SUBAGENT_READ_TOOLS: readonly string[] = Object.freeze([
   "sessions_list",
   "sessions_history",
   "sessions_search",
-  "web_search",
-  "web_fetch",
   "view_image",
   "pdf",
   "get_goal",
@@ -72,31 +74,31 @@ export function resolveWakeTurnOwner(params: {
   agentSessionKey?: string;
   trigger?: string;
   inputProvenance?: { kind?: string; sourceTool?: string };
-  /** The host's mail-wake custody names this run (its run key may be a cron projection). */
-  mailWake?: boolean;
 }): WakeTurnOwner | undefined {
   const { caller } = params;
-  if (!caller || caller.operatorAuthority) {
+  if (caller?.operatorAuthority) {
     return undefined;
   }
-  if (resolveRequesterPrincipalKey({ requesterOrigin: caller.requesterOrigin }) !== undefined) {
+  if (resolveRequesterPrincipalKey({ requesterOrigin: caller?.requesterOrigin }) !== undefined) {
     return undefined;
   }
-  const sessionKey = params.agentSessionKey?.trim() || caller.sessionKey;
+  // A missing caller on a hook key or hook event still counts: fail toward read-only.
+  const sessionKey = params.agentSessionKey?.trim() || caller?.sessionKey || "";
   // A sub-agent's own children follow the sub-agent policy it was given.
   if (isSubagentSessionKey(sessionKey)) {
     return undefined;
   }
   // Either key naming a hook session makes this a wake: fail toward read-only.
-  const hookRun =
-    params.mailWake === true || isHookSessionKey(sessionKey) || isHookSessionKey(caller.sessionKey);
+  const hookRun = isHookSessionKey(sessionKey) || isHookSessionKey(caller?.sessionKey);
   const hookEvent =
     isHostSystemTurn({ trigger: params.trigger, inputProvenance: params.inputProvenance }) &&
     params.inputProvenance?.sourceTool === "hook";
   if (!hookRun && !hookEvent) {
     return undefined;
   }
-  return Object.freeze({ ownerSessionKey: caller.requesterOrigin?.sessionKey ?? sessionKey });
+  return Object.freeze({
+    ownerSessionKey: caller?.requesterOrigin?.sessionKey || sessionKey || "wake",
+  });
 }
 
 export type WakeSubagentSpawnRequest = {
@@ -107,6 +109,13 @@ export type WakeSubagentSpawnRequest = {
   worktree: boolean;
   requesterAgentId: string;
   targetAgentId?: string;
+  /** A model override can select a runtime with its own native tools. */
+  model?: string;
+  cwd?: string;
+  /** The read-only root the helper will run under. */
+  root?: string;
+  /** The call selected a participant (personal tool user) with its own authority. */
+  participantSelected?: boolean;
 };
 
 /** The reason a wake may not open this child, or undefined when it may. */
@@ -126,7 +135,13 @@ export function resolveWakeSubagentSpawnRefusal(
               ? "worktree=true"
               : request.targetAgentId && request.targetAgentId !== request.requesterAgentId
                 ? "another agent"
-                : undefined;
+                : request.model
+                  ? "a model override"
+                  : request.cwd && request.cwd !== request.root
+                    ? "another working directory"
+                    : request.participantSelected
+                      ? "acting as another participant"
+                      : undefined;
   return notAvailable
     ? `This turn was started by a wake, not by a person, so it can only open a hidden read-only helper of this agent; ${notAvailable} is not available. Spawn again without it, or do the work in this turn.`
     : undefined;

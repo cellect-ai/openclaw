@@ -24,6 +24,8 @@ import {
   formatAcpInheritedToolAllowError,
   formatAcpInheritedToolDenyError,
 } from "../inherited-tool-deny.js";
+import { MAIL_WAKE_CONTINUATION_REFUSAL } from "../mail-wake-tool-policy.js";
+import { resolveRequesterPrincipalKey } from "../requester-origin.js";
 import { resolveSenderRestrictedSpawnError } from "../spawn-requester-policy.js";
 import { withParentExecutionIdentity } from "../subagents/spawn/execution-identity-spawn-context.js";
 import { resolveAcpSessionsSpawnImageAttachments } from "../subagents/spawn/subagent-attachments.js";
@@ -330,9 +332,19 @@ export function createSessionsSpawnTool(
               ? { ...result, role: requestedAgentId }
               : result,
           );
+        // A Fi mail wake under source custody opens no helper: its completion
+        // could start a later turn after the custody run ends. Checked here too,
+        // so the tool that mints the child refuses on its own.
+        const wakeCaller = getGatewayToolCallerIdentity();
+        if (
+          !opts?.independent &&
+          (lookupMailWakeSessionKey(opts?.requesterRunId, opts?.agentSessionKey) !== undefined ||
+            lookupMailWakeSessionKey(opts?.requesterRunId, wakeCaller?.sessionKey) !== undefined)
+        ) {
+          return spawnResult({ status: "forbidden", error: MAIL_WAKE_CONTINUATION_REFUSAL });
+        }
         // A turn no person started (a hook run or a hook's session event) may open
         // only a hidden read-only helper of this agent, attributed to the wake itself.
-        const wakeCaller = getGatewayToolCallerIdentity();
         const wakeOwner = opts?.independent
           ? undefined
           : resolveWakeTurnOwner({
@@ -340,15 +352,14 @@ export function createSessionsSpawnTool(
               agentSessionKey: opts?.agentSessionKey,
               trigger: opts?.trigger,
               inputProvenance: opts?.inputProvenance,
-              mailWake:
-                lookupMailWakeSessionKey(opts?.requesterRunId, opts?.agentSessionKey) !==
-                  undefined ||
-                lookupMailWakeSessionKey(opts?.requesterRunId, wakeCaller?.sessionKey) !==
-                  undefined,
             });
         let wakeToolAllowlist: string[] | undefined;
         let wakePermissionPolicy: ReturnType<typeof resolveWakeSubagentPermissionPolicy>;
         if (wakeOwner) {
+          wakePermissionPolicy = resolveWakeSubagentPermissionPolicy({
+            parent: opts?.sessionPermissionPolicy,
+            workspaceDir: opts?.workspaceDir,
+          });
           const refusal = resolveWakeSubagentSpawnRefusal({
             runtime,
             mode,
@@ -357,10 +368,14 @@ export function createSessionsSpawnTool(
             worktree: params.worktree === true,
             requesterAgentId: requesterAgentId ? normalizeAgentId(requesterAgentId) : "",
             targetAgentId: requestedAgentId ? normalizeAgentId(requestedAgentId) : undefined,
-          });
-          wakePermissionPolicy = resolveWakeSubagentPermissionPolicy({
-            parent: opts?.sessionPermissionPolicy,
-            workspaceDir: opts?.workspaceDir,
+            model: modelOverride,
+            cwd,
+            root: wakePermissionPolicy?.root,
+            participantSelected:
+              operatorSelection.operatorAuthority !== undefined ||
+              resolveRequesterPrincipalKey({
+                requesterOrigin: operatorSelection.requesterOrigin,
+              }) !== undefined,
           });
           wakeToolAllowlist = resolveWakeSubagentToolAllowlist(opts?.inheritedToolAllowlist);
           if (refusal || !wakePermissionPolicy || wakeToolAllowlist.length === 0) {
