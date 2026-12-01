@@ -254,14 +254,14 @@ function readLegacyRows(
   namespace: string,
   now: number,
 ): LegacyRow[] {
-  return [
-    ...iteratePluginStateEntries(store.db, { pluginId: legacyPluginId, namespace, now }),
-  ].map((row) => ({
-    key: row.entry_key,
-    valueJson: row.value_json,
-    createdAt: coerceRequiredSqliteNumber(row.created_at),
-    expiresAt: normalizeSqliteNumber(row.expires_at) ?? null,
-  }));
+  return [...iteratePluginStateEntries(store.db, { pluginId: legacyPluginId, namespace, now })].map(
+    (row) => ({
+      key: row.entry_key,
+      valueJson: row.value_json,
+      createdAt: coerceRequiredSqliteNumber(row.created_at),
+      expiresAt: normalizeSqliteNumber(row.expires_at) ?? null,
+    }),
+  );
 }
 
 function digest(valueJson: string): string {

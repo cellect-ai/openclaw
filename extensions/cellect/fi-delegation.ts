@@ -310,9 +310,7 @@ export function pluginConfig(
   context: OpenClawPluginToolContext,
 ): ResolvedPluginConfig {
   const cfg = context.getRuntimeConfig?.() ?? context.runtimeConfig ?? context.config;
-  const resolved = cfg
-    ? resolveFiUserPluginConfig(rawFiPluginConfig(cfg))
-    : configFromRuntime(api);
+  const resolved = cfg ? resolveFiUserPluginConfig(rawFiPluginConfig(cfg)) : configFromRuntime(api);
   if (context.hostHookFiEnvironment) {
     // A hook run answers to the Fi that sent it, whatever channel it reports.
     const routed = withHookFiRoute(resolved, context.hostHookFiEnvironment);

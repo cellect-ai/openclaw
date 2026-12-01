@@ -35,10 +35,14 @@ describe("hook Fi environment", () => {
     expect(hasHookFiRoute(cfg(Object.create({ dev })), "dev")).toBe(false);
     expect(hasHookFiRoute({}, "prod")).toBe(false);
     // An openclaw.json not yet renamed still routes; the new key wins once present.
-    const legacy = { plugins: { entries: { "fi-user": { config: { matrixEnvironments: { dev } } } } } };
+    const legacy = {
+      plugins: { entries: { "fi-user": { config: { matrixEnvironments: { dev } } } } },
+    };
     expect(hasHookFiRoute(legacy, "dev")).toBe(true);
     const both = {
-      plugins: { entries: { ...legacy.plugins.entries, cellect: { config: { matrixEnvironments: {} } } } },
+      plugins: {
+        entries: { ...legacy.plugins.entries, cellect: { config: { matrixEnvironments: {} } } },
+      },
     };
     expect(hasHookFiRoute(both, "dev")).toBe(false);
   });
