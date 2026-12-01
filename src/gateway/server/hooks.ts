@@ -34,6 +34,7 @@ import { normalizeMailWakeSourceLock } from "../../infra/mail-wake-source-lock.j
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import type { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
+import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import type { PluginRuntime } from "../../plugins/runtime/types.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { CommandLane } from "../../process/lanes.js";
@@ -342,13 +343,22 @@ export function createGatewayHookDispatcher(params: {
           });
           return;
         }
-        const receipt = enqueueSessionEventForHost(text, {
-          agentId: eventAgentId,
-          sessionKey: eventSessionKey,
-          source: "hook",
-          expectedTarget,
-          createIfMissing: true,
-        });
+        // The event's turn runs from this call. Give it the hook's Gateway, as
+        // the hook run had, so Gateway-backed tools (sessions_spawn) dispatch in
+        // process instead of failing for want of a trusted Gateway.
+        const enqueue = () =>
+          enqueueSessionEventForHost(text, {
+            agentId: eventAgentId,
+            sessionKey: eventSessionKey,
+            source: "hook",
+            expectedTarget,
+            createIfMissing: true,
+          });
+        const receipt = scheduledGatewayContextResolver
+          ? withPluginRuntimeGatewayContextResolver(scheduledGatewayContextResolver, enqueue, {
+              inheritRequestScope: false,
+            })
+          : enqueue();
         void receipt.settled.then((outcome) => {
           if (outcome.status !== "completed") {
             logHooks.warn("hook terminal event not delivered", {

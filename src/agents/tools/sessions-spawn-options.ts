@@ -43,6 +43,10 @@ export type SessionsSpawnToolOptions = {
   parentTurnMedia?: readonly MediaFact[];
   /** Host-owned sessions_create mode: a visible session without supervision or completion. */
   independent?: boolean;
+  /** What started the parent run; with `inputProvenance`, identifies a wake turn. */
+  trigger?: string;
+  /** Host-recorded provenance of the parent turn's input, never model input. */
+  inputProvenance?: { kind?: string; sourceTool?: string };
   signal?: AbortSignal;
 } & SpawnedToolContext;
 
