@@ -10,7 +10,7 @@ import { getAgentRunLifecycleGeneration } from "../../infra/agent-run-registry.j
 import type { SessionControllerInput } from "../../sessions/session-controller.mailbox.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
-import { captureActiveCronManagementAuthority } from "../cron-creator-authority-context.js";
+import { captureActiveRequesterContinuationAuthority } from "../cron-creator-authority-context.js";
 import type { FollowupRequesterAuthority } from "./completion/session-followup-completion.types.js";
 import type { SubagentRunRecord } from "./registry/subagent-registry.types.js";
 import {
@@ -111,6 +111,7 @@ function discard(authority: RequesterCronAuthority): void {
 function isCurrent(authority: RequesterCronAuthority): boolean {
   if (
     !authority.active ||
+    authority.requesterOwner?.isCurrent() === false ||
     (authority.managementEntitlement?.source === "channel-owner" &&
       !authority.managementEntitlement.isCurrent()) ||
     authority.lifecycleGeneration !== getAgentRunLifecycleGeneration() ||
@@ -119,7 +120,7 @@ function isCurrent(authority: RequesterCronAuthority): boolean {
     return false;
   }
   if (authority.kind === "followup") {
-    if (!authority.isFollowupCurrent() || authority.requesterOwner?.isCurrent() !== true) {
+    if (!authority.isFollowupCurrent() || !authority.requesterOwner) {
       return false;
     }
     const binding = authority.binding;
@@ -187,7 +188,7 @@ export type PreparedRequesterCronAuthority = {
   release(): void | Promise<void>;
 };
 
-/** Capture automation management before registry hydration can yield. */
+/** Capture the requester and any automation grant before registry hydration can yield. */
 export function prepareRequesterCronAuthority(params: {
   requesterSessionKey: string;
   requesterAgentId?: string;
@@ -197,7 +198,7 @@ export function prepareRequesterCronAuthority(params: {
   if (!requesterAgentId) {
     return undefined;
   }
-  const capture = captureActiveCronManagementAuthority({
+  const capture = captureActiveRequesterContinuationAuthority({
     runId: params.requesterTurnRunId,
     sessionKey: params.requesterSessionKey,
     agentId: requesterAgentId,
@@ -559,7 +560,7 @@ export function captureRequesterFollowupAuthority(params: {
   isCurrent: () => boolean;
   release: () => void;
 }): FollowupRequesterAuthority | undefined {
-  const capture = captureActiveCronManagementAuthority({
+  const capture = captureActiveRequesterContinuationAuthority({
     runId: params.requesterTurnRunId,
     sessionKey: params.requesterSessionKey,
     agentId: params.requesterAgentId,
@@ -636,7 +637,7 @@ export function consumeRequesterCronAuthorityAdmission(params: RequesterAdmissio
   | {
       runId: string;
       callerOrigin: { kind: "unknown" };
-      managementEntitlement: NonNullable<CronCreatorAuthorityCapability["managementEntitlement"]>;
+      managementEntitlement?: CronCreatorAuthorityCapability["managementEntitlement"];
       requesterOwner?: CronCreatorAuthorityCapability["requesterOwner"];
       isCurrent: () => boolean;
       bindRunScope: (scope: CronCreatorAuthorityCapability) => void;
@@ -654,7 +655,7 @@ export function consumeRequesterCronAuthorityAdmission(params: RequesterAdmissio
     return undefined;
   }
   dispatch.consumed = true;
-  if (!dispatch.authority.managementEntitlement) {
+  if (!dispatch.authority.managementEntitlement && !dispatch.authority.requesterOwner) {
     return undefined;
   }
   if (!dispatch.pause) {

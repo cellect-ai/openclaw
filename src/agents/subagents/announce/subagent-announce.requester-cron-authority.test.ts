@@ -49,7 +49,11 @@ vi.mock("../../../gateway/session-sharing-preparation.js", () => ({
 const { maybeWakeRequesterAfterAllChildrenSettled } =
   await import("./subagent-announce.requester-settle-wake.js");
 
-it("keeps bound automation management after the old cohort is explicitly removed", async () => {
+const requesterKinds = ["automation manager", "Fi Matrix requester"] as const;
+
+it.each(requesterKinds)("retains only the original access for a yielded %s", verifyRequesterYield);
+
+async function verifyRequesterYield(kind: (typeof requesterKinds)[number]) {
   const { withCronManagementGrant } =
     await import("../../../gateway/cron-creator-authority-grant.js");
   const { cronJobMatchesCallerScope, readCronCallerScope } =
@@ -66,8 +70,18 @@ it("keeps bound automation management after the old cohort is explicitly removed
   const { createTestAdmittedRunContext } =
     await import("../../admitted-run-context.test-support.js");
   const {
+    getAdmittedRunDelegatedAuthority,
+    prepareSystemAgentRunAdmission,
+    resolveAdmittedRunRequesterContinuation,
+  } = await import("../../admitted-run-context.js");
+  const {
+    bindActiveCronCreatorAuthorityResolver,
+    bindActiveOperatorTurnAuthority,
     bindCronManagementGrant,
+    bindCronRequesterGrant,
+    bindRequesterOwnerIdentity,
     createCronCreatorAuthorityCapability,
+    runWithCronCreatorAuthorityResolver,
     runWithCronCreatorAuthorityCapability,
   } = await import("../../cron-creator-authority-context.js");
   const { withGatewayToolCallerIdentity } = await import("../../tools/gateway-caller-context.js");
@@ -94,15 +108,51 @@ it("keeps bound automation management after the old cohort is explicitly removed
   onTestFinished(() => {
     releaseAgentRunDelegatedAuthority(originalAuthority);
   });
+  const requesterOwner =
+    kind === "Fi Matrix requester"
+      ? {
+          channel: "matrix",
+          accountId: "shapeadmin",
+          senderId: "@requester:matrix.test",
+          sourceTurnId: "original-source",
+          chatId: "!close:matrix.test",
+          eventId: "$close-request",
+          isCurrent: () => true,
+        }
+      : undefined;
   const originalCapability = createCronCreatorAuthorityCapability(
     sourceRunId,
-    { kind: "unknown" },
-    { source: "control-ui-admin" },
+    requesterOwner ? { kind: "external", channel: "matrix" } : { kind: "unknown" },
+    requesterOwner ? undefined : { source: "control-ui-admin" },
+    undefined,
+    undefined,
+    requesterOwner,
   )!;
   await runWithCronCreatorAuthorityCapability(originalCapability, () =>
     withGatewayToolCallerIdentity(
       { agentId: "main", sessionKey: REQUESTER, approvalAuthority: originalAuthority },
       async () => {
+        if (requesterOwner) {
+          expect(
+            bindRequesterOwnerIdentity({
+              runId: sourceRunId,
+              sessionKey: REQUESTER,
+              sessionId: "sess-main",
+              agentId: "main",
+            }),
+          ).toBeUndefined();
+          expect(bindActiveOperatorTurnAuthority(sourceRunId)).toBeUndefined();
+          expect(bindCronRequesterGrant(sourceRunId)).toBeUndefined();
+          expect(
+            runWithCronCreatorAuthorityResolver({
+              runId: sourceRunId,
+              resolve: async () => {
+                throw new Error("must not mint a cron grant");
+              },
+              run: () => bindActiveCronCreatorAuthorityResolver(sourceRunId),
+            }),
+          ).toBeUndefined();
+        }
         const requester = {
           requesterSessionKey: REQUESTER,
           requesterAgentId: "main",
@@ -144,6 +194,7 @@ it("keeps bound automation management after the old cohort is explicitly removed
     scheduledToolPolicy: { version: 1, mode: "trusted" },
   });
   let canManage = false;
+  let observedRequester = false;
   deliverSpy.mockImplementationOnce(async (params) => {
     const dispatch = async () => {
       const runId = String(params.directIdempotencyKey);
@@ -161,8 +212,16 @@ it("keeps bound automation management after the old cohort is explicitly removed
         isOneShotModelRun: false,
       });
       if (admission) {
-        const operationalRunInstance = createTestAdmittedRunContext(runId).operationalRunInstance;
-        const authority = claimAgentRunDelegatedAuthority(operationalRunInstance);
+        const prepared = prepareSystemAgentRunAdmission({}, runId, "main", "requester-settlement");
+        const context = await prepared.admit("embedded");
+        const { operationalRunInstance } = context;
+        const authority = getAdmittedRunDelegatedAuthority(context)!;
+        registerAgentRunContext(runId, {
+          agentId: "main",
+          sessionKey: REQUESTER,
+          sessionId: "sess-main",
+          delegatedAuthority: authority,
+        });
         const identity: AgentRuntimeIdentity = {
           kind: "agentRuntime",
           agentId: "main",
@@ -180,6 +239,8 @@ it("keeps bound automation management after the old cohort is explicitly removed
           admission.callerOrigin,
           admission.managementEntitlement,
           admission.isCurrent,
+          undefined,
+          admission.requesterOwner,
         )!;
         admission.bindRunScope?.(capability);
         try {
@@ -189,6 +250,57 @@ it("keeps bound automation management after the old cohort is explicitly removed
               async () => {
                 child.requesterSettleWake = undefined;
                 runs.delete(child.runId);
+                if (requesterOwner) {
+                  expect(capability.requesterOwner).toBe(requesterOwner);
+                  expect(capability.requesterOwner?.isCurrent()).toBe(true);
+                  const proof = resolveAdmittedRunRequesterContinuation({
+                    runId,
+                    sessionKey: REQUESTER,
+                    sessionId: "sess-main",
+                  });
+                  expect(proof).toMatchObject({
+                    channel: requesterOwner.channel,
+                    accountId: requesterOwner.accountId,
+                    senderId: requesterOwner.senderId,
+                    chatId: requesterOwner.chatId,
+                    eventId: requesterOwner.eventId,
+                    sourceTurnId: requesterOwner.sourceTurnId,
+                    runId,
+                    sessionKey: REQUESTER,
+                    sessionId: "sess-main",
+                  });
+                  expect(proof?.assertCurrent).not.toThrow();
+                  expect(
+                    resolveAdmittedRunRequesterContinuation({
+                      runId,
+                      sessionKey: REQUESTER,
+                      sessionId: "replacement",
+                    }),
+                  ).toBeUndefined();
+                  expect(
+                    bindRequesterOwnerIdentity({
+                      runId,
+                      sessionKey: REQUESTER,
+                      sessionId: "sess-main",
+                      agentId: "main",
+                      commandOwnerOnly: true,
+                    }),
+                  ).toBeUndefined();
+                  expect(bindCronManagementGrant(runId)).toBeUndefined();
+                  expect(bindCronRequesterGrant(runId)).toBeUndefined();
+                  expect(bindActiveOperatorTurnAuthority(runId)).toBeUndefined();
+                  expect(
+                    runWithCronCreatorAuthorityResolver({
+                      runId,
+                      resolve: async () => {
+                        throw new Error("must not mint a cron grant");
+                      },
+                      run: () => bindActiveCronCreatorAuthorityResolver(runId),
+                    }),
+                  ).toBeUndefined();
+                  observedRequester = true;
+                  return;
+                }
                 const management = bindCronManagementGrant(runId)!;
                 expect(management.managementOnly).toBe(true);
                 await withCronManagementGrant(
@@ -206,7 +318,7 @@ it("keeps bound automation management after the old cohort is explicitly removed
             ),
           );
         } finally {
-          releaseAgentRunDelegatedAuthority(authority);
+          prepared.close();
         }
       }
       return { delivered: true as const, path: "direct" as const };
@@ -216,5 +328,6 @@ it("keeps bound automation management after the old cohort is explicitly removed
     return caller ? caller.run(dispatch) : dispatch();
   });
   expect(await maybeWakeRequesterAfterAllChildrenSettled(wakeParams())).toBe(true);
-  expect(canManage).toBe(true);
-});
+  expect(canManage).toBe(!requesterOwner);
+  expect(observedRequester).toBe(Boolean(requesterOwner));
+}

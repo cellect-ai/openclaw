@@ -6,7 +6,10 @@ import {
 } from "../../channels/message-access/host-ingress.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
-import { resolveReplyCronChannelRequester } from "./get-reply-run.cron-requester.js";
+import {
+  createReplyMatrixRequesterFactory,
+  resolveReplyCronChannelRequester,
+} from "./get-reply-run.cron-requester.js";
 
 it.each(
   ["telegram", "discord", "slack"].flatMap((channel) =>
@@ -73,4 +76,53 @@ it.each(["telegram", "discord", "slack"])("rejects an unbound %s owner", (channe
   expect(
     resolveReplyCronChannelRequester({}, { channel, senderId: "123", accountId: "work" }),
   ).toBeUndefined();
+});
+
+it("retains the admitted Matrix sender without a command-owner grant", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const host = createHostIngressFixture("matrix");
+    const senderId = "@requester:matrix.test";
+    const roomId = "!close:matrix.test";
+    const eventId = "$close-request";
+    try {
+      const message = ingressMessage("matrix", "agent:main:matrix:channel:close", senderId, {
+        accountId: "shapeadmin",
+        messageId: eventId,
+        conversation: { kind: "channel", id: roomId, nativeChannelId: roomId },
+        channelContext: { sender: { id: senderId }, chat: { id: roomId, eventId } },
+      });
+      const input = ingressInput(message, { groupPolicy: "open" });
+      const channelIngress = await host.ingress.resolveStable({
+        ...input,
+        contextBinding: { ...input.contextBinding!, nativeChannelId: roomId },
+      });
+      const context = host.buildContext({ ...message, channelIngress });
+      expect(getCommandOwnerAuthority(context)).toBeUndefined();
+      const factory = createReplyMatrixRequesterFactory(context, "original-source");
+      const capability = factory?.("original-run");
+      expect(capability?.requesterOwner).toMatchObject({
+        accountId: "shapeadmin",
+        senderId,
+        chatId: roomId,
+        eventId,
+        sourceTurnId: "original-source",
+      });
+      expect(capability?.managementEntitlement).toBeUndefined();
+      expect(capability?.callerOrigin).toEqual({ kind: "external", channel: "matrix" });
+      expect(
+        createReplyMatrixRequesterFactory(
+          { ...context, SenderId: "@other:matrix.test" },
+          "original-source",
+        ),
+      ).toBeUndefined();
+      expect(
+        createReplyMatrixRequesterFactory({ ...context, SenderIsBot: true }, "original-source"),
+      ).toBeUndefined();
+      host.retire();
+      expect(factory?.("another-run")).toBeUndefined();
+      expect(capability?.requesterOwner?.isCurrent()).toBe(false);
+    } finally {
+      host.retire();
+    }
+  });
 });
