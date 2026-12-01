@@ -15,7 +15,7 @@ type ToolFactory = (context: OpenClawPluginToolContext) => AnyAgentTool[] | null
 const runtimeConfig = {
   plugins: {
     entries: {
-      "fi-user": {
+      cellect: {
         config: {
           baseUrl: "https://fi.example.test",
           brokerTokenEnv: "TEST_BROKER_TOKEN",
