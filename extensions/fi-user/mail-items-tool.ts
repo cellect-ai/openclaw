@@ -136,7 +136,7 @@ export function createMailItemsTool(
   context: OpenClawPluginToolContext,
 ): AnyAgentTool {
   return {
-    name: "fi_user_mail_items",
+    name: "desk_mail_items",
     label: "Mail work items (as you)",
     description:
       "List the requester's own mail work items, or control one as the requester: pause, drop, note (an instruction for the next background pass), reprioritize, resume. Acts only with the requester's own Fi delegation; Fi enforces ownership and revisions.",

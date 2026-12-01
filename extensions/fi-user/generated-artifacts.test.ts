@@ -759,7 +759,7 @@ describe("generated artifact delivery outside Slack", () => {
     );
     await expect(
       createDeliverFileTool(api, context).execute("projected", { action: "deliver", artifactId }),
-    ).rejects.toThrow(/Matrix copy of a Slack conversation.*fi_user_dataroom.*Nothing was sent/);
+    ).rejects.toThrow(/Matrix copy of a Slack conversation.*the rooms tool.*Nothing was sent/);
     expect(mocks.sendMedia).not.toHaveBeenCalled();
   });
 
@@ -768,7 +768,7 @@ describe("generated artifact delivery outside Slack", () => {
     await expect(
       createDeliverFileTool(api, context).execute("matrix", { action: "deliver", artifactId }),
     ).rejects.toThrow(
-      /attached only in a Slack conversation\. In Matrix, file it with fi_user_dataroom/,
+      /attached only in a Slack conversation\. In Matrix, file it with the rooms tool/,
     );
     expect(mocks.sendMedia).not.toHaveBeenCalled();
   });

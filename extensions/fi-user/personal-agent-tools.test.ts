@@ -40,9 +40,7 @@ describe("personal review tools", () => {
       runId: "run-2",
       messageChannel: "matrix",
     } as OpenClawPluginToolContext;
-    const handoff = createPersonalAgentTools(api, main).find(
-      (t) => t.name === "fi_user_desk_handoff",
-    )!;
+    const handoff = createPersonalAgentTools(api, main).find((t) => t.name === "desk_handoff")!;
     await handoff.execute("1", {
       action: "start",
       input: {
@@ -67,7 +65,7 @@ describe("personal review tools", () => {
     ).rejects.toThrow("bound by Fi");
   });
   it("lets a scheduled review list handed-off tasks but never start one", async () => {
-    const handoff = tool("fi_user_desk_handoff");
+    const handoff = tool("desk_handoff");
     await expect(
       handoff.execute("1", { action: "start", input: { task: "wilson-secondary-booking" } }),
     ).rejects.toThrow("requires the person's instruction");
@@ -95,8 +93,8 @@ describe("personal review tools", () => {
       [...tools.find((t) => t.name === name)!.description.matchAll(/Example: (\{.*\})/g)].map((m) =>
         JSON.parse(m[1]!),
       );
-    const report = tools.find((t) => t.name === "fi_user_review_report")!;
-    const [reportExample] = examples("fi_user_review_report");
+    const report = tools.find((t) => t.name === "desk_review_report")!;
+    const [reportExample] = examples("desk_review_report");
     expect(Value.Check(report.parameters as TSchema, reportExample)).toBe(true);
     expect(report.description).toContain("at most 300 characters");
     const status = { id: "own-main", status: "partial" as const };
@@ -112,24 +110,24 @@ describe("personal review tools", () => {
     }
     const byAction = (name: string, action: string) =>
       examples(name).find((e) => e.action === action);
-    const items = tools.find((t) => t.name === "fi_user_work_items")!;
+    const items = tools.find((t) => t.name === "desk_work_items")!;
     for (const action of ["list", "review", "transition"]) {
-      expect(Value.Check(items.parameters as TSchema, byAction("fi_user_work_items", action))).toBe(
+      expect(Value.Check(items.parameters as TSchema, byAction("desk_work_items", action))).toBe(
         true,
       );
     }
-    expect(byAction("fi_user_work_items", "review")).toMatchObject({
+    expect(byAction("desk_work_items", "review")).toMatchObject({
       input: { review: { state: "deferred" } },
     });
-    expect(byAction("fi_user_work_items", "transition")).toMatchObject({
+    expect(byAction("desk_work_items", "transition")).toMatchObject({
       input: { status: "parked" },
     });
-    expect(byAction("fi_user_work_items", "list")!.input.limit).toBeLessThanOrEqual(100);
+    expect(byAction("desk_work_items", "list")!.input.limit).toBeLessThanOrEqual(100);
     expect(items.description).toContain("up to 5 of open, working, parked, resolved, dismissed");
     expect(items.description).toContain("limit? (1-100");
     expect(items.description).toContain("status is one of open, resolved, dismissed, parked");
-    const profile = tools.find((t) => t.name === "fi_user_agent_profile")!;
-    const checkpoint = byAction("fi_user_agent_profile", "checkpoint")!;
+    const profile = tools.find((t) => t.name === "desk_agent_profile")!;
+    const checkpoint = byAction("desk_agent_profile", "checkpoint")!;
     expect(Value.Check(profile.parameters as TSchema, checkpoint)).toBe(true);
     // Every checkpoint field is nested inside `checkpoint`; nothing else sits beside it.
     expect(Object.keys(checkpoint.input)).toEqual(["checkpoint"]);
@@ -149,7 +147,7 @@ describe("personal review tools", () => {
     expect(items.description).toContain("never send null");
   });
   it("fills the current owner and dispatches the actual operation envelope", async () => {
-    await tool("fi_user_work_items").execute("call-1", {
+    await tool("desk_work_items").execute("call-1", {
       action: "list",
       input: { statuses: ["open"], limit: 20 },
     });
@@ -165,7 +163,7 @@ describe("personal review tools", () => {
       }),
     );
     await expect(
-      tool("fi_user_work_items").execute("call-2", {
+      tool("desk_work_items").execute("call-2", {
         action: "capture",
         input: { actor: "other@example.test" },
       }),
@@ -173,7 +171,7 @@ describe("personal review tools", () => {
   });
   it("refuses background enrollment changes and malformed host context", async () => {
     await expect(
-      tool("fi_user_agent_profile").execute("call-1", { action: "configure", input: {} }),
+      tool("desk_agent_profile").execute("call-1", { action: "configure", input: {} }),
     ).rejects.toThrow("interactive");
     expect(
       createPersonalAgentTools(api, { ...review, hookRequesterAttestation: undefined }),
@@ -183,15 +181,15 @@ describe("personal review tools", () => {
   it("passes a full sweep report through unchanged without an operation envelope", async () => {
     const openUI = { placement: "inline", program: 'root = View("Desk", [])' };
     const report = { disposition: "briefing", text: "x".repeat(5000), sourceStatus: [], openUI };
-    await tool("fi_user_review_report").execute("call-1", report);
-    expect(Value.Check(tool("fi_user_review_report").parameters as TSchema, report)).toBe(true);
+    await tool("desk_review_report").execute("call-1", report);
+    expect(Value.Check(tool("desk_review_report").parameters as TSchema, report)).toBe(true);
     expect(delegatedFetch.mock.calls[0]![2]).toBe("/api/shape/personal-agent/report");
     expect(JSON.parse(delegatedFetch.mock.calls[0]![3].body)).toEqual(report);
   });
   it("fills a stable per-turn source request id instead of a model-selected one", async () => {
     const context = { ...review, runId: "e4e3c1ef-5853-41f5-b9ce-0e302545b7db" };
     const source = createPersonalAgentTools(api, context).find(
-      (t) => t.name === "fi_user_review_sources",
+      (t) => t.name === "desk_review_sources",
     )!;
     await source.execute("call-1", { sourceId: "agents", requestId: "caller-selected" });
     await source.execute("call-2", { sourceId: "agents" });

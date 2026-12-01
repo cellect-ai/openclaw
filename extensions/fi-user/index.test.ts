@@ -147,18 +147,22 @@ describe("Fi user requester-bound Google Drive", () => {
 
   it("registers the requester-bound tools for verified Fi-user Slack, Matrix and webchat turns", () => {
     const names = [
-      "fi_user_api",
+      "fi_api",
       "fi_user_gmail",
       "fi_user_gdrive",
-      "fi_user_dataroom",
-      "fi_user_deliver_file",
-      "fi_user_esign",
+      "rooms",
+      "files",
+      "esign",
       "cellect_operation",
       "request_admin_action",
     ];
+    // Each renamed tool's old name follows as its alias for one release (A2).
+    const aliases = ["fi_user_api", "fi_user_dataroom", "fi_user_deliver_file", "fi_user_esign"];
     expect(registeredTools(slackContext()).map((tool) => tool.name)).toEqual([
-      "fi_workbook",
+      "sheets",
       ...names,
+      "fi_workbook",
+      ...aliases,
     ]);
     expect(
       registeredTools(
@@ -168,17 +172,17 @@ describe("Fi user requester-bound Google Drive", () => {
           requesterSenderId: "@member:threads.example",
         }),
       ).map((tool) => tool.name),
-    ).toEqual(names);
+    ).toEqual([...names, ...aliases]);
     expect(
       registeredTools(
         slackContext({ messageChannel: "webchat", requesterSenderId: undefined }),
       ).map((tool) => tool.name),
-    ).toEqual(names);
+    ).toEqual([...names, ...aliases]);
     expect(registeredTools(slackContext({ requesterSenderId: undefined }))).toEqual([]);
     expect(registeredTools(slackContext({ messageChannel: "telegram" }))).toEqual([]);
     expect(
       registeredTools(slackContext({ agentId: "cellect-fi-admin" })).map((tool) => tool.name),
-    ).toEqual(["read_conversation", "fi_admin_operation"]);
+    ).toEqual(["threads_read", "cellect_operation", "read_conversation", "fi_admin_operation"]);
   });
 
   it.each(["cellect-fi-user", "cellect-fi-admin", "cellect-main"])(

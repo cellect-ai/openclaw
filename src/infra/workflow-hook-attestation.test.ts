@@ -44,9 +44,13 @@ describe("separate construction hook custody", () => {
       "rfi_prepare_draft",
     ]);
     expect(capBackgroundHookToolsAllow([review], ["*"])).toEqual([
+      "desk_work_items",
       "fi_user_work_items",
+      "desk_agent_profile",
       "fi_user_agent_profile",
+      "desk_review_sources",
       "fi_user_review_sources",
+      "desk_review_report",
       "fi_user_review_report",
       "m365_review_read",
     ]);

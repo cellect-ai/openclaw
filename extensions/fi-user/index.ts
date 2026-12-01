@@ -84,6 +84,7 @@ import { projectionFailureKind } from "./projection-failure.js";
 import { createReadConversationTool, registerReadConversationCap } from "./read-conversation.js";
 import { reviewRunAgent, reviewRunClaimed, reviewToolAttestation } from "./review-requester.js";
 import { registerSourceReplyAuthorization } from "./source-reply-authorization.js";
+import { withDeprecatedToolAliases, withoutDeprecatedAlias } from "./tool-aliases.js";
 import { createWorkbookTool } from "./workbook-tool.js";
 import {
   delegatedWorkbookTransport,
@@ -570,7 +571,8 @@ export default definePluginEntry({
     );
     api.registerTool({
       contextVersion: 2,
-      create: (context: OpenClawPluginToolContext<2>) => {
+      // Each renamed tool also answers to its old name for one release (A2).
+      create: withDeprecatedToolAliases((context: OpenClawPluginToolContext<2>) => {
         // A guest conversation turn gets its one guest-bound tool and nothing else.
         if (isGuestHookSessionKey(context.sessionKey)) {
           const attestation = guestToolAttestation(context);
@@ -638,16 +640,23 @@ export default definePluginEntry({
           createDataRoomTool(api, context),
           createDeliverFileTool(api, context),
           createEsignTool(api, context),
-          createAdminOperationTool(context, () => undefined, () => exchange(api, context), {
-            ...MEMBER_OPERATION_FLAVOR,
-            readArtifact: (artifactId) => readGeneratedArtifact(api, context, artifactId),
-          }),
+          withoutDeprecatedAlias(
+            createAdminOperationTool(
+              context,
+              () => undefined,
+              () => exchange(api, context),
+              {
+                ...MEMBER_OPERATION_FLAVOR,
+                readArtifact: (artifactId) => readGeneratedArtifact(api, context, artifactId),
+              },
+            ),
+          ),
           createRequestAdminActionTool(api, context),
           ...(offersMailItemsTool(context) ? [createMailItemsTool(api, context)] : []),
           ...createPersonalAgentTools(api, context),
         ];
         return tools;
-      },
+      }),
     });
   },
 });

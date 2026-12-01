@@ -54,9 +54,13 @@ it("keeps a review hook isolated with an exact active pra context and its separa
   );
   expect(shadowHookRunParams(call.sessionKey, { toolsAllow: ["*"] })).toMatchObject({
     toolsAllow: [
+      "desk_work_items",
       "fi_user_work_items",
+      "desk_agent_profile",
       "fi_user_agent_profile",
+      "desk_review_sources",
       "fi_user_review_sources",
+      "desk_review_report",
       "fi_user_review_report",
       "m365_review_read",
     ],
@@ -139,7 +143,7 @@ it("keeps an isolated shadow hook run on its agent-qualified shadow session", as
   });
   // ... and the gateway caps the same run to the two shadow tools.
   expect(shadowHookRunParams(call.sessionKey, { toolsAllow: ["*"] })).toMatchObject({
-    toolsAllow: ["fi_user_api", "m365_shadow_mail"],
+    toolsAllow: ["fi_api", "fi_user_api", "m365_shadow_mail"],
     disableMessageTool: true,
     disableToolSearch: true,
   });
@@ -212,7 +216,7 @@ it("reuses one persistent shadow transcript and isolates each turn's attestation
   }
   for (const entry of seen) {
     expect(shadowHookRunParams(entry.sessionKey, { toolsAllow: ["*"] })).toMatchObject({
-      toolsAllow: ["fi_user_api", "m365_shadow_mail"],
+      toolsAllow: ["fi_api", "fi_user_api", "m365_shadow_mail"],
       disableMessageTool: true,
       disableToolSearch: true,
     });
