@@ -322,7 +322,6 @@ export const BRIEF_ALLOWED: Readonly<Record<string, BriefRule>> = {
   fi_user_work_items: ["list", "show"],
   fi_user_agent_profile: ["show"],
   fi_workbook: ["get"],
-  fi_user_budget_import: (params) => params.mode === undefined || params.mode === "dry-run",
   // A brief must not start another Desk conversation: that could loop.
   fi_user_desk_handoff: ["list"],
   fi_admin_operation: (params) =>

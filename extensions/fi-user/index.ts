@@ -55,6 +55,7 @@ import {
 } from "./gam.js";
 import { registerGeneratedArtifactCompletion } from "./generated-artifact-completion.js";
 import {
+  readGeneratedArtifact,
   registerFileArtifactRuntime,
   withoutInternalDownloadLinks,
 } from "./generated-artifacts.js";
@@ -68,7 +69,7 @@ import { registerLetMeKnow } from "./let-me-know.js";
 import { createMailItemsTool, offersMailItemsTool } from "./mail-items-tool.js";
 import { registerMatrixEntitlements } from "./matrix-entitlements.js";
 import { matrixSubagentSpawnBlock } from "./matrix-subagent-guard.js";
-import { createBudgetImportTool, createDeliverFileTool } from "./member-tools.js";
+import { createDeliverFileTool } from "./member-tools.js";
 import {
   ON_BEHALF_OF_AGENTS,
   ON_BEHALF_OF_TOOLS,
@@ -637,8 +638,10 @@ export default definePluginEntry({
           createDataRoomTool(api, context),
           createDeliverFileTool(api, context),
           createEsignTool(api, context),
-          createBudgetImportTool(api, context),
-          createAdminOperationTool(context, () => undefined, () => exchange(api, context), MEMBER_OPERATION_FLAVOR),
+          createAdminOperationTool(context, () => undefined, () => exchange(api, context), {
+            ...MEMBER_OPERATION_FLAVOR,
+            readArtifact: (artifactId) => readGeneratedArtifact(api, context, artifactId),
+          }),
           createRequestAdminActionTool(api, context),
           ...(offersMailItemsTool(context) ? [createMailItemsTool(api, context)] : []),
           ...createPersonalAgentTools(api, context),
