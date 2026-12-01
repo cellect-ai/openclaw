@@ -14,22 +14,34 @@ import {
 } from "../infra/hook-requester-attestation.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
 
-export const SHADOW_HOOK_TOOL_ALLOWLIST: readonly string[] = ["fi_user_api", "m365_shadow_mail"];
+// Each renamed fi-user tool keeps its old name as an alias for one release (A2);
+// the second name of each pair is the alias, removed with it (A2-R).
+export const SHADOW_HOOK_TOOL_ALLOWLIST: readonly string[] = [
+  "fi_api",
+  "fi_user_api",
+  "m365_shadow_mail",
+];
 export const REVIEW_HOOK_TOOL_ALLOWLIST: readonly string[] = [
+  "desk_work_items",
   "fi_user_work_items",
+  "desk_agent_profile",
   "fi_user_agent_profile",
+  "desk_review_sources",
   "fi_user_review_sources",
+  "desk_review_report",
   "fi_user_review_report",
   "m365_review_read",
 ];
 const ADMIN_REVIEW_HOOK_TOOL_ALLOWLIST: readonly string[] = [
   ...REVIEW_HOOK_TOOL_ALLOWLIST,
+  "cellect_operation",
   "fi_admin_operation",
+  "sheets",
   "fi_workbook",
 ];
 
 /** A guest turn reaches the outside person's own data through one requester-bound API tool. */
-export const GUEST_HOOK_TOOL_ALLOWLIST: readonly string[] = ["guest_api"];
+export const GUEST_HOOK_TOOL_ALLOWLIST: readonly string[] = ["access_api", "guest_api"];
 
 export const SHADOW_CLI_REFUSAL =
   "hook:fi-shadow: sessions cannot run on a CLI backend (its native tools sit outside the shadow tool cap)";

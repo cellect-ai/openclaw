@@ -549,6 +549,7 @@ it("keeps read-only Talk operator consult scaffolding out of chat and later cont
   const run = expectDefined(runEmbeddedAgent.mock.calls[0]?.[0], "consult model invocation");
   expect(run.toolsAllow).toEqual([
     "read",
+    "fi_api",
     "fi_user_api",
     "sessions_history",
     "sessions_search",

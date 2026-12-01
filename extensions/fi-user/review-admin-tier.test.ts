@@ -114,8 +114,11 @@ afterEach(() => vi.unstubAllEnvs());
 describe("admin-tier personal review run", () => {
   it("gives a user review run no admin tools", () => {
     const names = tools(context("cellect-fi-user")).map((t) => t.name);
+    expect(names).toContain("desk_review_report");
     expect(names).toContain("fi_user_review_report");
+    expect(names).not.toContain("cellect_operation");
     expect(names).not.toContain("fi_admin_operation");
+    expect(names).not.toContain("sheets");
     expect(names).not.toContain("fi_workbook");
   });
 
@@ -123,9 +126,13 @@ describe("admin-tier personal review run", () => {
     const names = tools(context("cellect-fi-admin")).map((t) => t.name);
     expect(names).toEqual(
       expect.arrayContaining([
+        "desk_work_items",
         "fi_user_work_items",
+        "desk_review_report",
         "fi_user_review_report",
+        "cellect_operation",
         "fi_admin_operation",
+        "sheets",
         "fi_workbook",
       ]),
     );

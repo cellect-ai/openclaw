@@ -11,7 +11,7 @@ describe("fi_user_api body bounds", () => {
       headers: { "content-type": "text/html", "content-length": String(800_001) },
     });
     await expect(readBoundedFiResponse(response, PATH)).rejects.toThrow(
-      `${PATH} is too large to read here; use fi_user_deliver_file`,
+      `${PATH} is too large to read here; use the files tool`,
     );
     expect(cancel).toHaveBeenCalled();
     expect(pull).not.toHaveBeenCalled();

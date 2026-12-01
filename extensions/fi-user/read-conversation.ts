@@ -8,9 +8,10 @@ import type { PluginHookToolContext } from "openclaw/plugin-sdk/types";
 import { Type } from "typebox";
 import { brokerToken, configFromRuntime, FI_ADMIN_DELEGATION_AGENT_ID } from "./fi-delegation.js";
 import type { RequesterProofReader } from "./requester-proof.js";
+import { isTool } from "./tool-aliases.js";
 
 /**
- * `read_conversation`: read another Fi conversation for the verified sender of
+ * `threads_read` (formerly `read_conversation`): read another Fi conversation for the verified sender of
  * this turn. Fi decides everything (flag, the sender's right to disclose the
  * source, tiers, env/org, which bot reads) from a dedicated single-use
  * assertion signed here, inside `execute`, with the account environment's
@@ -19,7 +20,7 @@ import type { RequesterProofReader } from "./requester-proof.js";
  * on-behalf-of assertion is deliberately not reused (it is replayable and has
  * no room or jti).
  */
-export const READ_CONVERSATION_TOOL = "read_conversation";
+export const READ_CONVERSATION_TOOL = "threads_read";
 export const READS_PER_RUN = 2;
 const ASSERTION_TTL_SECONDS = 60;
 const CONVERSATION_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -164,12 +165,12 @@ export function createReadConversationTool(
     const proof = readRequester(context);
     if (!proof) {
       throw new Error(
-        "read_conversation needs a current host-verified requester; no conversation access decision was made",
+        "threads_read needs a current host-verified requester; no conversation access decision was made",
       );
     }
     if (!("requesterSenderId" in proof.body) && !("requesterMatrixUserId" in proof.body)) {
       throw new Error(
-        "read_conversation needs a Slack or Matrix requester; no conversation access decision was made",
+        "threads_read needs a Slack or Matrix requester; no conversation access decision was made",
       );
     }
     return { ...proof, body: proof.body };
@@ -196,7 +197,7 @@ export function createReadConversationTool(
       const agentId = context.agentId;
       const sessionKey = context.sessionKey?.trim();
       if (!destination || !agentId || !sessionKey || !context.runId) {
-        throw new Error("read_conversation cannot identify this active conversation");
+        throw new Error("threads_read cannot identify this active conversation");
       }
       const secret = brokerToken(proof.connection);
       if (!secret) {
@@ -209,7 +210,7 @@ export function createReadConversationTool(
       };
       reads += 1;
       if (reads > READS_PER_RUN) {
-        throw new Error(`read_conversation is limited to ${READS_PER_RUN} reads per turn`);
+        throw new Error(`threads_read is limited to ${READS_PER_RUN} reads per turn`);
       }
       const assertion = signConversationRead({
         secret,
@@ -267,18 +268,18 @@ export function registerReadConversationCap(api: OpenClawPluginApi) {
     }
   });
   return (toolName: string, context: PluginHookToolContext) => {
-    if (toolName !== READ_CONVERSATION_TOOL) {
+    if (!isTool(toolName, READ_CONVERSATION_TOOL)) {
       return undefined;
     }
     if (!context.runId) {
-      return { block: true as const, blockReason: "read_conversation needs an active turn" };
+      return { block: true as const, blockReason: "threads_read needs an active turn" };
     }
     const count = (counts.get(context.runId) ?? 0) + 1;
     counts.set(context.runId, count);
     return count > READS_PER_RUN
       ? {
           block: true as const,
-          blockReason: `read_conversation is limited to ${READS_PER_RUN} reads per turn`,
+          blockReason: `threads_read is limited to ${READS_PER_RUN} reads per turn`,
         }
       : undefined;
   };

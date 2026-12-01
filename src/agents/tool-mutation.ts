@@ -58,7 +58,13 @@ const MESSAGE_READ_ONLY_ACTIONS = new Set([
   "event_list",
 ]);
 
-const CUSTOM_REPLAY_SAFE_TOOL_NAMES = new Set(["fi_user_api", "tavily_search", "tavily_extract"]);
+// fi_user_api is fi_api's alias for one release (A2).
+const CUSTOM_REPLAY_SAFE_TOOL_NAMES = new Set([
+  "fi_api",
+  "fi_user_api",
+  "tavily_search",
+  "tavily_extract",
+]);
 const BROWSER_READ_ONLY_ACTIONS = new Set(["console", "profiles", "snapshot", "status", "tabs"]);
 // These tools use the same closed action set for mutation and replay decisions.
 // Missing and unknown actions remain mutating and cannot be replayed.

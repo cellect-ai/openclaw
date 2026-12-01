@@ -11,6 +11,7 @@ import {
 
 const SHADOW = "agent:cellect-fi-user:hook:fi-shadow:abc";
 const EVERYTHING = [
+  "fi_api",
   "fi_user_api",
   "m365_shadow_mail",
   "exec",
@@ -60,7 +61,9 @@ describe("Fi shadow hook tool cap", () => {
     const session = `agent:cellect-fi-admin:${bare}`;
     expect(capBackgroundHookToolsAllow([session, bare], ["*"])).toEqual([
       ...REVIEW_HOOK_TOOL_ALLOWLIST,
+      "cellect_operation",
       "fi_admin_operation",
+      "sheets",
       "fi_workbook",
     ]);
     expect(capBackgroundHookToolsAllow([session, `agent:cellect-fi-user:${bare}`], ["*"])).toEqual([
@@ -76,6 +79,7 @@ describe("Fi shadow hook tool cap", () => {
     expect(capShadowHookToolsAllow(undefined)).toEqual([...SHADOW_HOOK_TOOL_ALLOWLIST]);
     expect(capShadowHookToolsAllow(["*"])).toEqual([...SHADOW_HOOK_TOOL_ALLOWLIST]);
     expect(capShadowHookToolsAllow(["exec", "fi_user_api", "group:fs"])).toEqual(["fi_user_api"]);
+    expect(capShadowHookToolsAllow(["exec", "fi_api", "group:fs"])).toEqual(["fi_api"]);
     expect(capShadowHookToolsAllow(["exec", "browser"])).toEqual([]);
     expect(capShadowHookToolsAllow([])).toEqual([]);
   });
@@ -86,7 +90,7 @@ describe("Fi shadow hook tool cap", () => {
       toolExecutionAllow: ["exec", "fi_user_api"],
     });
     expect(params).toEqual({
-      toolsAllow: ["fi_user_api", "m365_shadow_mail"],
+      toolsAllow: ["fi_api", "fi_user_api", "m365_shadow_mail"],
       toolExecutionAllow: ["fi_user_api"],
       disableMessageTool: true,
       disableToolSearch: true,
@@ -118,7 +122,7 @@ describe("Fi shadow hook tool cap", () => {
       inheritRuntimeToolAllowlist: true,
     });
     expect(profile.policy.runtimeToolPolicyForInheritance).toEqual({
-      allow: ["fi_user_api", "m365_shadow_mail"],
+      allow: ["fi_api", "fi_user_api", "m365_shadow_mail"],
     });
     const none = resolveConversationCapabilityProfile({
       sessionKey: SHADOW,
@@ -126,7 +130,7 @@ describe("Fi shadow hook tool cap", () => {
       inheritRuntimeToolAllowlist: true,
     });
     expect(none.policy.runtimeToolPolicyForInheritance).toEqual({
-      allow: ["fi_user_api", "m365_shadow_mail"],
+      allow: ["fi_api", "fi_user_api", "m365_shadow_mail"],
     });
     const other = resolveConversationCapabilityProfile({
       sessionKey: "agent:cellect-fi-user:main",
@@ -139,7 +143,8 @@ describe("Fi shadow hook tool cap", () => {
 
   it("caps a guest session to the guest tool, whatever was asked", () => {
     const guest = `agent:cellect-fi-guest:hook:fi-guest:${"a".repeat(40)}`;
-    expect(capBackgroundHookToolsAllow([guest], ["*"])).toEqual(["guest_api"]);
+    expect(capBackgroundHookToolsAllow([guest], ["*"])).toEqual(["access_api", "guest_api"]);
+    expect(capBackgroundHookToolsAllow([guest], ["guest_api", "exec"])).toEqual(["guest_api"]);
     expect(capBackgroundHookToolsAllow([guest], ["fi_user_api", "exec"])).toEqual([]);
     expect(capBackgroundHookToolsAllow([guest, SHADOW])).toEqual([]);
   });

@@ -858,7 +858,7 @@ describe("fi_user_api", () => {
       plugin()
         .tool("fi_user_api", context())
         .execute("c-bin", { path: "305-third/docs/doc-1/file" }),
-    ).rejects.toThrow(/^binary: .*fi_user_deliver_file/);
+    ).rejects.toThrow(/^binary: .*the files tool/);
     expect(cancel).toHaveBeenCalled();
     expect(pull).not.toHaveBeenCalled();
   });

@@ -207,7 +207,7 @@ export function registerFileArtifactRuntime(
           if (context.agentId === FI_USER_AGENT_ID) {
             if (request?.importTo !== undefined) {
               throw new Error(
-                "Fi-user files a downloaded attachment with fi_user_dataroom; omit importTo, which is for Fi-admin. Nothing was downloaded.",
+                "Fi-user files a downloaded attachment with the rooms tool; omit importTo, which is for Fi-admin. Nothing was downloaded.",
               );
             }
             return {
@@ -302,7 +302,7 @@ export async function registerDownloadedArtifact(
     bytes: bytes.length,
     sha256,
     source: "downloaded_file",
-    next: "Upload this artifactId with fi_user_dataroom action=upload_file; retain it until filing is confirmed.",
+    next: "Upload this artifactId with the rooms tool, action=upload_file; retain it until filing is confirmed.",
   };
 }
 
@@ -377,8 +377,8 @@ export async function generatedFileAction(
     // thread is not where this person asked, so nothing is attached there.
     throw new Error(
       /^agent:[^:]+:slack:/i.test(context.sessionKey ?? "")
-        ? "This reply came from the Matrix copy of a Slack conversation, so the generated file cannot be attached in Slack from here. File it with fi_user_dataroom (upload_generated_artifact or upload_to_project_library) and tell the requester where it is, or ask them to repeat the request in the Slack thread. Nothing was sent."
-        : "Generated files are attached only in a Slack conversation. In Matrix, file it with fi_user_dataroom (upload_generated_artifact or upload_to_project_library) and tell the requester where it is. Nothing was sent.",
+        ? "This reply came from the Matrix copy of a Slack conversation, so the generated file cannot be attached in Slack from here. File it with the rooms tool (upload_generated_artifact or upload_to_project_library) and tell the requester where it is, or ask them to repeat the request in the Slack thread. Nothing was sent."
+        : "Generated files are attached only in a Slack conversation. In Matrix, file it with the rooms tool (upload_generated_artifact or upload_to_project_library) and tell the requester where it is. Nothing was sent.",
     );
   }
   if (input.via === "link") {
