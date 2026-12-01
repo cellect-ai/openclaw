@@ -272,10 +272,7 @@ export async function resolveInvocationTarget(
     );
   }
   const fi = fiPluginConfig(runtimeConfig(api, context));
-  const proof = beginFiProof(
-    () => fiPluginConfig(runtimeConfig(api, context)),
-    context,
-  );
+  const proof = beginFiProof(() => fiPluginConfig(runtimeConfig(api, context)), context);
   if (!proof.available) throw new RequesterRefusal("Matrix Google environment is unavailable");
   let result;
   let legacyOwnProof = false;
