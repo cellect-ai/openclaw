@@ -66,6 +66,53 @@ describe("legacy plugin id state copy", () => {
     expect(await renamed.lookup("NEW222")).toMatchObject({ status: "pending" });
   });
 
+  it("carries rollback decisions forward and keeps the new id's own decisions", async () => {
+    const legacy = open("fi-user");
+    for (const id of ["AAA111", "BBB222", "CCC333"]) {
+      await legacy.register(id, { id, status: "pending" });
+    }
+    copy();
+    // Decided under the new id before the rollback.
+    await open("cellect").register("AAA111", { id: "AAA111", status: "approved", decidedBy: "U1" });
+
+    // Rolled back: the old image decides and consumes under the old id.
+    await legacy.register("BBB222", { id: "BBB222", status: "approved", decidedBy: "U2" });
+    await legacy.delete("CCC333");
+    await legacy.register("DDD444", { id: "DDD444", status: "pending" });
+
+    resetLegacyPluginStateCopyForTests(); // rolled forward: a new process
+    copy();
+    const renamed = open("cellect");
+    expect(await renamed.lookup("AAA111")).toMatchObject({ status: "approved", decidedBy: "U1" });
+    expect(await renamed.lookup("BBB222")).toMatchObject({ status: "approved", decidedBy: "U2" });
+    expect(await renamed.lookup("CCC333")).toBeUndefined();
+    expect(await renamed.lookup("DDD444")).toEqual({ id: "DDD444", status: "pending" });
+
+    // An untouched legacy namespace changes nothing on later opens.
+    await renamed.delete("DDD444");
+    resetLegacyPluginStateCopyForTests();
+    copy();
+    expect(await open("cellect").lookup("DDD444")).toBeUndefined();
+    expect(await open("cellect").lookup("AAA111")).toMatchObject({ status: "approved" });
+  });
+
+  it("refuses the open and leaves no marker when the copy fails, then copies on retry", async () => {
+    const legacyOptions = { ...ADMIN_ACTIONS, namespace: "small" };
+    const renamedOptions = { ...legacyOptions, maxEntries: 2 };
+    const legacy = open("fi-user", legacyOptions);
+    for (const id of ["AAA111", "BBB222", "CCC333"]) {
+      await legacy.register(id, { id, status: "pending" });
+    }
+    expect(() => copy(renamedOptions)).toThrow(/legacy plugin state copy failed/);
+    // Nothing was committed: no partial copy and no marker.
+    expect(await open("cellect", renamedOptions).entries()).toEqual([]);
+
+    await legacy.delete("CCC333");
+    copy(renamedOptions);
+    const keys = (await open("cellect", renamedOptions).entries()).map((entry) => entry.key);
+    expect(keys.toSorted()).toEqual(["AAA111", "BBB222"]);
+  });
+
   it("does nothing for a plugin without legacy ids", async () => {
     await open("fi-user").register("ABC123", { id: "ABC123", status: "pending" });
     copyLegacyPluginStateNamespace({
