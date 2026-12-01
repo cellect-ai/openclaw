@@ -153,7 +153,6 @@ describe("Fi user requester-bound Google Drive", () => {
       "fi_user_dataroom",
       "fi_user_deliver_file",
       "fi_user_esign",
-      "fi_user_budget_import",
       "cellect_operation",
       "request_admin_action",
     ];
