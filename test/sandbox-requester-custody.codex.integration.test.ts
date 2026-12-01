@@ -1,9 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  createCodexDynamicToolBridge,
-  createSandboxShellProjection,
-} from "../extensions/codex/test-api.js";
-import {
   HELD,
   UNPROVEN_HOLD,
   installDelegationFixtures,
@@ -13,6 +9,10 @@ import {
   SLACK_THREAD,
   TOKEN,
 } from "../extensions/cellect/test-api.js";
+import {
+  createCodexDynamicToolBridge,
+  createSandboxShellProjection,
+} from "../extensions/codex/test-api.js";
 import { wrapToolWithBeforeToolCallHook } from "../src/agents/agent-tools.before-tool-call.js";
 import { createExecTool } from "../src/agents/bash-tools.exec-run.js";
 import { createRunExit } from "../src/agents/bash-tools.exec-runtime.test-support.js";
