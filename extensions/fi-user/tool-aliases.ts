@@ -53,7 +53,7 @@ export function deprecatedAlias(tool: AnyAgentTool, oldName: string): AnyAgentTo
   return {
     ...tool,
     name: oldName,
-    description: `Deprecated alias of ${tool.name}; use ${tool.name} when it is available. ${tool.description}`,
+    description: `Deprecated alias of ${tool.name}: the same tool and parameters. Use ${tool.name} when it is available.`,
   };
 }
 
