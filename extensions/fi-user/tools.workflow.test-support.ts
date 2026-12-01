@@ -170,40 +170,6 @@ export function registerFiUserWorkflowTests(harness: WorkflowHarness) {
     });
   });
 
-  describe("fi_user_budget_import", () => {
-    const rows = [{ costCode: "20-100", description: "Hardwood floors", amount: 40_000 }];
-
-    it("applies only the exact source the requester saw in a dry run, after confirmation", async () => {
-      routes.push((url) =>
-        url.pathname === "/api/shape/305-third/budget/revisions/import"
-          ? json({ ok: true })
-          : undefined,
-      );
-      const tool = plugin().tool("fi_user_budget_import", context());
-      const base = { project: "305-third", label: "Rev 4", changeNote: "Floors allowance" };
-      await expect(
-        tool.execute("b1", { ...base, rows, mode: "apply", confirmApply: true }),
-      ).rejects.toThrow(/dry-run/);
-      await tool.execute("b2", { ...base, rows });
-      await expect(tool.execute("b3", { ...base, rows, mode: "apply" })).rejects.toThrow(
-        /confirmApply/,
-      );
-      await expect(
-        tool.execute("b4", {
-          ...base,
-          rows: [{ ...rows[0], amount: 45_000 }],
-          mode: "apply",
-          confirmApply: true,
-        }),
-      ).rejects.toThrow(/dry-run/);
-      await tool.execute("b5", { ...base, rows, mode: "apply", confirmApply: true });
-      const modes = calls
-        .filter((entry) => entry.url.endsWith("/budget/revisions/import"))
-        .map((entry) => bodyJson(entry.init).mode);
-      expect(modes).toEqual(["dry-run", "apply"]);
-    });
-  });
-
   /** Requests stored before Slack cards existed: no origin, decided by a reply in the thread. */
   function seedLegacySlackRequest(
     instance: ReturnType<typeof plugin>,

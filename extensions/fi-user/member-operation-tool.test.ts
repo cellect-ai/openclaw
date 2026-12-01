@@ -10,6 +10,7 @@ const fetchMock = vi.fn();
 beforeEach(() => vi.stubGlobal("fetch", fetchMock));
 afterEach(() => {
   fetchMock.mockReset();
+  readArtifact.mockClear();
   vi.unstubAllGlobals();
 });
 
@@ -34,13 +35,22 @@ const delegation = {
 } as Delegation;
 const config = { baseUrl: BASE } as ResolvedPluginConfig;
 const context = { assertInvocationCurrent: vi.fn() } as unknown as OpenClawPluginToolContext<2>;
+const readArtifact = vi.fn(async (artifactId: string) => ({
+  bytes: new TextEncoder().encode('[{"costCode":"201","description":"Concrete","amount":1}]'),
+  fileName: "rows.json",
+  mimeType: "application/json",
+  sha256: `sha-${artifactId}`,
+}));
 const tool = () =>
   createAdminOperationTool(
     context,
     () => undefined as ProvenRequester | undefined,
     async () => ({ delegation, config }),
-    MEMBER_OPERATION_FLAVOR,
+    { ...MEMBER_OPERATION_FLAVOR, readArtifact },
   );
+const ARTIFACT = "ga_00000000-0000-4000-8000-000000000001";
+const fileRow = () => ({ ...row(), file: { maxBytes: 1024 } });
+const posted = () => fetchMock.mock.calls.filter(([, init]) => init.method === "POST");
 const execute = { action: "execute", operation: "build.budget.import", variant: "default", input: {} };
 
 describe("cellect_operation for the member agent", () => {
@@ -53,9 +63,10 @@ describe("cellect_operation for the member agent", () => {
     expect(new Headers(fetchMock.mock.calls[0]![1].headers).get("authorization")).toBe("Bearer aaa.bbb.ccc");
   });
 
-  it("executes only a variant Fi's catalog for this token offers, on the shared route", async () => {
+  it("executes only a variant Fi's catalog for this token offers, on the shared route, after a dry run", async () => {
     fetchMock.mockImplementation(async (url: string, init: RequestInit) =>
       init.method === "POST" ? json({ ok: true, result: {} }) : json({ ok: true, operations: [row()], nextOffset: null }));
+    await tool().execute("d", { ...execute, dryRun: true });
     const result = await tool().execute("e", execute);
     expect(String(fetchMock.mock.calls.at(-1)![0])).toBe(`${ROOT}/build.budget.import/default`);
     expect(result.details).toMatchObject({ dispatched: true, httpStatus: 200 });
@@ -71,7 +82,46 @@ describe("cellect_operation for the member agent", () => {
   it("adds the same hint when Fi refuses the call", async () => {
     fetchMock.mockImplementation(async (_url: string, init: RequestInit) =>
       init.method === "POST" ? json({ error: "no", code: "forbidden" }, 403) : json({ ok: true, operations: [row()], nextOffset: null }));
-    const result = await tool().execute("r", execute);
+    const result = await tool().execute("r", { ...execute, dryRun: true });
     expect(result.details).toMatchObject({ httpStatus: 403, hint: expect.stringMatching(/owner or admin/) });
+  });
+
+  it("applies a write only after a dry run of the same input and file in this session", async () => {
+    fetchMock.mockImplementation(async (_url: string, init: RequestInit) =>
+      init.method === "POST" ? json({ ok: true, result: {} }) : json({ ok: true, operations: [fileRow()], nextOffset: null }));
+    const input = { project: "tower", label: "Rev 9", note: "why" };
+    const call = { ...execute, input, artifactId: ARTIFACT };
+    await expect(tool().execute("a1", call)).rejects.toThrow(/dryRun: true/);
+    expect(posted()).toHaveLength(0);
+    await tool().execute("a2", { ...call, dryRun: true });
+    await expect(tool().execute("a3", { ...call, input: { ...input, label: "Other" } })).rejects.toThrow(/dryRun: true/);
+    await expect(tool().execute("a4", { ...call, artifactId: ARTIFACT.replace(/1$/, "2") })).rejects.toThrow(/dryRun: true/);
+    await tool().execute("a5", call);
+    expect(posted()).toHaveLength(2);
+    // The apply consumed the dry run: a second apply needs a new one.
+    await expect(tool().execute("a6", call)).rejects.toThrow(/dryRun: true/);
+  });
+
+  it("sends a registered artifact as the variant's file, never a path, within the variant's byte limit", async () => {
+    fetchMock.mockImplementation(async (_url: string, init: RequestInit) =>
+      init.method === "POST" ? json({ ok: true, result: {} }) : json({ ok: true, operations: [fileRow()], nextOffset: null }));
+    await tool().execute("f1", { ...execute, input: { project: "tower" }, artifactId: ARTIFACT, dryRun: true });
+    expect(readArtifact).toHaveBeenCalledWith(ARTIFACT);
+    const form = posted()[0]![1].body as FormData;
+    expect(form.get("dryRun")).toBe("true");
+    expect(JSON.parse(String(form.get("input")))).toEqual({ project: "tower" });
+    expect((form.get("file") as File).name).toBe("rows.json");
+    readArtifact.mockResolvedValueOnce({ bytes: new Uint8Array(2048), fileName: "big.xlsx", mimeType: undefined as never, sha256: "x" });
+    await expect(tool().execute("f2", { ...execute, input: {}, artifactId: ARTIFACT, dryRun: true })).rejects.toThrow(/byte limit/);
+    expect(posted()).toHaveLength(1);
+  });
+
+  it("refuses an artifact for a variant that takes no file, and lists attachment variants as supported", async () => {
+    fetchMock.mockResolvedValue(json({ ok: true, operations: [row()], nextOffset: null }));
+    await expect(tool().execute("n1", { ...execute, artifactId: ARTIFACT, dryRun: true })).rejects.toThrow(/takes no file/);
+    expect(readArtifact).not.toHaveBeenCalled();
+    fetchMock.mockResolvedValue(json({ ok: true, operations: [fileRow()], nextOffset: null }));
+    const listed = await tool().execute("n2", { action: "discover" });
+    expect(listed.details).toMatchObject({ typedExecution: [{ operation: "build.budget.import", supported: true, file: "artifactId" }] });
   });
 });
