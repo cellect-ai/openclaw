@@ -16,8 +16,14 @@ export function isDeliveryParked(stateDir: string | undefined, id: string): bool
   return parked.has(parkedKey(stateDir, id));
 }
 
+// ACK failures that no retry can change; any other ACK failure stays retryable.
+const UNACKABLE_ERRORS = [
+  "does not match its durable owner",
+  "Delivery publication lacks exact final provider evidence",
+];
+
 export function parkUnackableDelivery(stateDir: string | undefined, id: string, error: string) {
-  if (error.includes("does not match its durable owner")) {
+  if (UNACKABLE_ERRORS.some((unackable) => error.includes(unackable))) {
     parked.add(parkedKey(stateDir, id));
   }
 }

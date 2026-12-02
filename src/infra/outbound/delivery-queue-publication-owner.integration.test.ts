@@ -220,7 +220,7 @@ describe("admission-owned publication route across native worker registries", ()
     expect(await loadPendingDelivery(id, tmpDir())).toEqual(before);
   }
 
-  it("parks a stale owner row whose ACK cannot match its publication", async () => {
+  async function staleOwnerRow() {
     const { id, entry } = await queued();
     const database = openOpenClawStateDatabase({
       env: { ...process.env, OPENCLAW_STATE_DIR: tmpDir() },
@@ -234,13 +234,17 @@ describe("admission-owned publication route across native worker registries", ()
         deliveryCompletion: { kind: "conversation", agentId: "main", operationId: "op" },
       }),
     );
+    return id;
+  }
+
+  it.each([
+    "Delivery publication evidence does not match its durable owner",
+    "Delivery publication lacks exact final provider evidence",
+  ])("parks a stale owner row whose ACK cannot succeed: %s", async (message) => {
+    const id = await staleOwnerRow();
     const before = await loadPendingDelivery(id, tmpDir());
     vi.spyOn(completion, "markDurableDeliveryQueued").mockResolvedValueOnce({ state: "stale" });
-    const ack = vi
-      .spyOn(storage, "ackDelivery")
-      .mockRejectedValueOnce(
-        new Error("Delivery publication evidence does not match its durable owner"),
-      );
+    const ack = vi.spyOn(storage, "ackDelivery").mockRejectedValueOnce(new Error(message));
     const deliver = vi.fn(async () => []);
     const summary = await recoverPendingDeliveries({
       cfg: {},
@@ -251,6 +255,34 @@ describe("admission-owned publication route across native worker registries", ()
     expect(summary.failed).toBe(1);
     expect(ack).toHaveBeenCalledOnce();
     await expectParked(id, before, deliver);
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it("keeps retrying a stale owner row after a retryable ACK failure", async () => {
+    const id = await staleOwnerRow();
+    vi.spyOn(completion, "markDurableDeliveryQueued").mockResolvedValue({ state: "stale" });
+    const ack = vi.spyOn(storage, "ackDelivery").mockRejectedValue(new Error("database is locked"));
+    const deliver = vi.fn(async () => []);
+    const recover = () =>
+      recoverPendingDeliveries({
+        cfg: {},
+        stateDir: tmpDir(),
+        log: createRecoveryLog(),
+        deliver,
+      });
+    expect((await recover()).failed).toBe(1);
+    const selectEntry = vi.fn(() => ({ match: true }));
+    await drainPendingDeliveriesCore({
+      cfg: {},
+      stateDir: tmpDir(),
+      log: createRecoveryLog(),
+      deliver,
+      drainKey: id,
+      logLabel: "retryable",
+      selectEntry,
+    });
+    expect(ack).toHaveBeenCalledTimes(2);
+    expect(await loadPendingDelivery(id, tmpDir())).not.toBeNull();
     expect(deliver).not.toHaveBeenCalled();
   });
 });
