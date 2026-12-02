@@ -245,6 +245,7 @@ describe("admission-owned publication route across native worker registries", ()
     const before = await loadPendingDelivery(id, tmpDir());
     vi.spyOn(completion, "markDurableDeliveryQueued").mockResolvedValueOnce({ state: "stale" });
     const ack = vi.spyOn(storage, "ackDelivery").mockRejectedValueOnce(new Error(message));
+    ack.mockClear();
     const deliver = vi.fn(async () => []);
     const summary = await recoverPendingDeliveries({
       cfg: {},
@@ -262,6 +263,7 @@ describe("admission-owned publication route across native worker registries", ()
     const id = await staleOwnerRow();
     vi.spyOn(completion, "markDurableDeliveryQueued").mockResolvedValue({ state: "stale" });
     const ack = vi.spyOn(storage, "ackDelivery").mockRejectedValue(new Error("database is locked"));
+    ack.mockClear();
     const deliver = vi.fn(async () => []);
     const recover = () =>
       recoverPendingDeliveries({
