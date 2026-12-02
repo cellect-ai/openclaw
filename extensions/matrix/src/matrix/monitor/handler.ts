@@ -15,6 +15,7 @@ import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-local-r
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
 import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
 import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
+import { noteMatrixLetMeKnowRun } from "../let-me-know-runs.js";
 import { isPollEventType } from "../poll-types.js";
 import {
   admitMatrixProjectionExecution,
@@ -529,6 +530,15 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
                 ? () => draftController.previewLifecycle.observeDelivery({ visibleReplySent: true })
                 : undefined,
               onModelSelected,
+              // The run that answers this flagged message may reply from the
+              // follow-up queue through the routed outbound path, not this
+              // dispatcher; the reply_payload_sending hook marks it there.
+              onPreparedAgentRunStart: letMeKnowTriggerEventId
+                ? ({ runId }) => {
+                    noteMatrixLetMeKnowRun(runId, roomId, letMeKnowTriggerEventId);
+                    return undefined;
+                  }
+                : undefined,
             },
           }),
         },
