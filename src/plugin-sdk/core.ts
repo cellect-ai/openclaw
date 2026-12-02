@@ -29,6 +29,7 @@ import type { PluginRuntime } from "../plugins/runtime/types.js";
 import type { OpenClawPluginApi } from "../plugins/types.js";
 import { createAttachedChannelResultAdapter } from "./channel-send-result.js";
 import { createCachedLazyValueGetter } from "./lazy-value.js";
+export { readMatrixPluginToolInvocation } from "../plugins/runtime/tool-invocation-context.js";
 export type {
   OpenClawPluginService,
   OpenClawPluginServiceContext,

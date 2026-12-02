@@ -4,6 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createPluginRuntimeMock } from "../../src/plugin-sdk/test-helpers/plugin-runtime-mock.js";
+import { createTestPluginRegistry } from "../../src/plugins/registry-runtime.test-helpers.js";
+import { createPluginRecord } from "../../src/plugins/status.test-helpers.js";
+import { bindPluginToolCallbacks } from "../../src/plugins/tool-factory-runtime.js";
 import { adminActionSessions } from "./admin-action.js";
 import {
   AUTHORIZE_URL,
@@ -187,6 +191,86 @@ describe("Fi-admin mail attachment import", () => {
       turn: { roomId: "!dm:matrix.example", eventId: "$event" },
     });
   });
+
+  it.each(["current", "absent", "stale", "conflicting"] as const)(
+    "uses only the %s native Matrix invocation across the provider handoff",
+    async (proof) => {
+      vi.stubEnv("FI_THREADS_ENV_BY_ACCOUNT", JSON.stringify({ adminprod: "prod" }));
+      const turn = plugin();
+      if (proof !== "absent") {
+        await turn.arrive(matrix.arrive);
+        await turn.start(matrix.start);
+      }
+      respond();
+      const handoff = turn.runtimeContext("matrix", "fi-file-artifacts") as Handoff;
+      const host: OpenClawPluginToolContext = {
+        runId: "run-1",
+        agentId: "cellect-fi-admin",
+        sessionKey: MATRIX_SESSION,
+        messageChannel: "matrix",
+        requesterSenderId: "@admin:matrix.example",
+        agentAccountId: "adminprod",
+        assertInvocationCurrent: vi.fn(),
+      };
+      // Reproduce a provider's reduced handoff rather than passing the Fi tool's full context.
+      const projected = {
+        agentId: host.agentId,
+        sessionKey: host.sessionKey,
+        messageChannel: host.messageChannel,
+        ...(proof === "conflicting" ? { requesterSenderId: "@other:matrix.example" } : {}),
+      };
+      const download = vi.fn(async () => file);
+      const builder = createTestPluginRegistry(createPluginRuntimeMock());
+      const record = createPluginRecord({
+        id: "fixture-mail",
+        contracts: { tools: ["m365_mail"] },
+      });
+      builder.registry.plugins.push(record);
+      const api = builder.createApi(record, { config: {}, registrationMode: "full" });
+      const provider = {
+        name: "m365_mail",
+        label: "Fixture mail",
+        description: "Synthetic attachment provider",
+        parameters: { type: "object" },
+        async execute() {
+          const files = handoff.capture(projected, { importTo });
+          const result = await files.registerDownload(await download());
+          return { content: [], details: result };
+        },
+      };
+      api.registerTool(provider, { name: provider.name });
+      const execute = bindPluginToolCallbacks(
+        builder.registry.tools[0]!,
+        builder.registry,
+        provider,
+        host.assertInvocationCurrent,
+        undefined,
+        host,
+      );
+      if (proof === "stale") {
+        await turn.settle();
+      }
+      const result = execute.execute("fixture-tool-call", {});
+      if (proof === "current") {
+        expect((await result).details).toMatchObject({ documentId: "doc-1", sha256 });
+        expect(mintBody()).toMatchObject({
+          requesterMatrixUserId: "@admin:matrix.example",
+          turn: { roomId: "!dm:matrix.example", eventId: "$event" },
+        });
+        expect(download).toHaveBeenCalledOnce();
+        const form = (imports()[0]![1] as { body: FormData }).body;
+        expect(Buffer.from(await (form.get("file") as File).arrayBuffer())).toEqual(bytes);
+        expect(JSON.parse(String(form.get("input")))).toMatchObject({
+          ...importTo,
+          provenance: { message_id: file.origin.messageId, file_id: file.origin.attachmentId },
+        });
+      } else {
+        await expect(result).rejects.toThrow("verified requester");
+        expect(download).not.toHaveBeenCalled();
+        expect(imports()).toHaveLength(0);
+      }
+    },
+  );
 
   it.each([
     ["no destination", undefined],
