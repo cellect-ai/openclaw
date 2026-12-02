@@ -384,7 +384,9 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
     client = clientLease.client;
     statusController.noteSyncCheckpoint(client.getSyncCheckpointStatus());
     client.setSyncPersistenceBarrier(async () => {
-      await monitorTaskRunner.waitForIdle();
+      // The sync store takes durable ingress custody before accepting the cursor.
+      // A live checkpoint must not wait for conversation turns (including user input)
+      // or run the retirement drain, which can abort the monitor's send scope.
       if (fatalError) {
         throw fatalError;
       }

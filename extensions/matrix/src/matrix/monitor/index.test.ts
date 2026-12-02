@@ -8,6 +8,7 @@ import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MatrixConfig, MatrixStreamingMode } from "../../types.js";
+import type { MatrixRawEvent } from "../sdk.js";
 import {
   getMatrixMonitorIndexTestHarness,
   type DirectRoomTrackerOptions,
@@ -16,6 +17,7 @@ import {
 const hoisted = getMatrixMonitorIndexTestHarness();
 import { monitorMatrixProvider } from "./index.js";
 import type { MatrixRoomInfo } from "./room-info.js";
+import { getMatrixMonitorTaskSignal } from "./task-runner.js";
 
 const roomInfo = (overrides: Partial<MatrixRoomInfo> = {}): MatrixRoomInfo => ({
   altAliases: [],
@@ -71,6 +73,52 @@ describe("monitorMatrixProvider", () => {
     abortController.abort();
     await monitorPromise;
   }
+
+  it("does not retire a live monitor when sync persists during a long turn", async () => {
+    const abort = new AbortController();
+    const hold = createDeferred<void>();
+    const signals: AbortSignal[] = [];
+    hoisted.createMatrixRoomMessageHandler.mockReturnValue(
+      vi.fn(async (_room: string, event: MatrixRawEvent) => {
+        const signal = expectDefined(getMatrixMonitorTaskSignal(), "monitor task signal");
+        signals.push(signal);
+        if (event.event_id === "$long") {
+          await hold.promise;
+        }
+        signal.throwIfAborted();
+      }),
+    );
+    const running = monitorMatrixProvider({ abortSignal: abort.signal });
+    let longTurn: Promise<unknown> | undefined;
+    try {
+      await waitForCallOrderEntry("start-client");
+      const persist = expectDefined(
+        hoisted.client.setSyncPersistenceBarrier.mock.calls.at(-1)?.[0],
+        "sync persistence barrier",
+      );
+      const dispatch = registeredRoomMessageHandler();
+      longTurn = dispatch("!room:example.org", roomMessage("$long"));
+      // Observe rejection immediately on the pinned regression path.
+      void longTurn.catch(() => {});
+      await flushUntil(() => signals.length === 1, "expected first turn to enter");
+
+      vi.useFakeTimers();
+      const checkpoint = persist();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await checkpoint;
+      expect(signals[0]?.aborted).toBe(false);
+      await dispatch("!other:example.org", roomMessage("$current"));
+      expect(signals).toHaveLength(2);
+      expect(signals[1]?.aborted).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      abort.abort();
+      hold.resolve();
+      await longTurn?.catch(() => {});
+      await running;
+    }
+    expect(signals[0]?.aborted).toBe(true);
+  });
 
   const registeredRoomMessageHandler = () =>
     expectDefined(hoisted.registeredOnRoomMessage, "room message handler");

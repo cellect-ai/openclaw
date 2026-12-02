@@ -56,7 +56,7 @@ const hoisted = await vi.hoisted(async () => {
     ),
     hasPersistedSyncState: vi.fn(() => false),
     getSyncCheckpointStatus: vi.fn(() => null),
-    setSyncPersistenceBarrier: vi.fn(),
+    setSyncPersistenceBarrier: vi.fn<(barrier: () => Promise<void>) => void>(),
     drainPendingDecryptions: vi.fn(async () => undefined),
   });
   const createMatrixRoomMessageHandler = vi.fn(() => vi.fn());
