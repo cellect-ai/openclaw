@@ -194,7 +194,36 @@ export function submitTalkRealtimeRelayToolResult(params: {
   return trackToolResultCompletion(session.pendingWorkingToolResults, params.callId, completion);
 }
 
-export const registerTalkRealtimeRelayAgentRun = createRelayAgentRunRegistration(getRelaySession);
+const registerRelayAgentRun = createRelayAgentRunRegistration(getRelaySession);
+
+/**
+ * Register a relay consult run. A Matrix-routed consult's chat frames carry the
+ * Matrix thread key, which the talk-only browser socket never accepts, so the
+ * relay observes the run's terminal itself and submits the provider tool result.
+ */
+export async function registerTalkRealtimeRelayAgentRun(
+  params: Parameters<typeof registerRelayAgentRun>[0],
+): ReturnType<typeof registerRelayAgentRun> {
+  const session = getRelaySession(params.relaySessionId, params.connId);
+  const registration = await registerRelayAgentRun(params);
+  const callId = params.callId?.trim();
+  if (callId && session.matrixRoute) {
+    try {
+      registerRelayChatTerminal(
+        session,
+        params.runId,
+        callId,
+        params.sessionKey.trim(),
+        submitTalkRealtimeRelayToolResult,
+      );
+    } catch (error) {
+      registration.abortIfCurrent();
+      registration.release();
+      throw error;
+    }
+  }
+  return registration;
+}
 
 /** Capture the admitted relay before chat.send awaits its source registration. */
 export function prepareTalkRealtimeRelayAgentRunRegistration(params: {
@@ -233,15 +262,6 @@ export function prepareTalkRealtimeRelayAgentRunRegistration(params: {
       throw new Error("Realtime relay session closed before run registration");
     }
     await registerTalkRealtimeRelayAgentRun({ ...params, runId });
-    if (callId && session.matrixRoute) {
-      registerRelayChatTerminal(
-        session,
-        runId,
-        callId,
-        sessionKey,
-        submitTalkRealtimeRelayToolResult,
-      );
-    }
     return "registered";
   };
 }
