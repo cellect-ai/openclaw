@@ -100,7 +100,13 @@ export function registerMatrixSessionProjection(api: OpenClawPluginApi): void {
       // Install the synchronous hold entry point before native runs can start.
       lifecycle = startMatrixProjectionLifecycle(api);
       await lifecycle.ready;
-      await sourceResults.reconcileMatrixNativeFinalResults(api.runtime);
+      // A failed start stops the service, and with it every room's run results.
+      // Replay keeps each unresolved reference durable for the next start.
+      await sourceResults.reconcileMatrixNativeFinalResults(api.runtime).catch((error) => {
+        api.logger.warn(
+          `matrix: native final receipt replay left references unresolved: ${formatErrorMessage(error)}`,
+        );
+      });
     },
     async stop() {
       await lifecycle?.stop();
