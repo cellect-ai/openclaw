@@ -315,7 +315,7 @@ describe("registered native business approval boundary", () => {
           recipientEmail: preparedWiring.recipientEmail,
           instruction: { instructionVersionId: "instruction-a" },
           url: "https://fi.example.test/fi/s/code",
-          expiresAt: "2026-12-01T00:00:00Z",
+          expiresAt: "2099-12-01T00:00:00Z",
         },
       });
     });
@@ -360,7 +360,7 @@ describe("registered native business approval boundary", () => {
           ...preparedWiring,
           instructionVersionId: "instruction-a",
           url: "https://fi.example.test/fi/s/code",
-          expiresAt: "2026-12-01T00:00:00Z",
+          expiresAt: "2099-12-01T00:00:00Z",
         },
       },
     };
@@ -408,7 +408,7 @@ describe("registered native business approval boundary", () => {
           ...preparedWiring,
           instructionVersionId: "instruction-a",
           url: "https://fi.example.test/fi/s/code",
-          expiresAt: "2026-12-01T00:00:00Z",
+          expiresAt: "2099-12-01T00:00:00Z",
         },
       },
     });

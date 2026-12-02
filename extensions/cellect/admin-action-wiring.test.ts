@@ -47,7 +47,7 @@ const share = {
   recipientEmail: "other@example.test",
   instruction: { instructionVersionId: "instruction-a" },
   url: "https://fi.example.test/fi/s/code",
-  expiresAt: "2026-12-01T00:00:00Z",
+  expiresAt: "2099-12-01T00:00:00Z",
 };
 
 beforeEach(() => vi.stubGlobal("fetch", vi.fn()));
