@@ -335,3 +335,26 @@ it("rechecks the Fi grant after awaiting native transcript routing", async () =>
   await expect(publish()).rejects.toThrow("review_delivery_forbidden");
   expect(platformSend).not.toHaveBeenCalled();
 });
+
+it("posts an owner's or admin's report with the admin agent's bot into their admin-tier Main", async () => {
+  await publishPersonalReviewReport({
+    getConfig: () => ({}),
+    owner: { ...owner, agentId: "cellect-fi-admin" },
+    resultText: report,
+    idempotencyKey: `review:${"b".repeat(64)}`,
+    assertOwnerCurrent: current,
+  }).catch(() => undefined);
+  expect(roomRead).toHaveBeenCalledWith(
+    expect.objectContaining({ roomId: owner.roomId, agentId: "cellect-fi-admin" }),
+  );
+  expect(roomRead.mock.calls.every(([params]) => params.agentId === "cellect-fi-admin")).toBe(true);
+  expect(routeRead).toHaveBeenCalledWith(
+    expect.objectContaining({
+      agentId: "cellect-fi-admin",
+      currentSessionKey: `agent:cellect-fi-admin:matrix:channel:${owner.roomId}`,
+    }),
+  );
+  roomRead.mockClear();
+  await publish();
+  expect(roomRead.mock.calls.every(([params]) => params.agentId === "cellect-fi-user")).toBe(true);
+});

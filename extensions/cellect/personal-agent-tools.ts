@@ -5,6 +5,7 @@ import type {
 } from "openclaw/plugin-sdk/core";
 import { jsonResult } from "openclaw/plugin-sdk/tool-results";
 import { Type } from "typebox";
+import { exchangeDesk, type AdminDeskRequester } from "./desk-admin-main.js";
 import { delegatedFetch, exchange, readFiResponse } from "./fi-delegation.js";
 import { mailItemsPrivateRoomId } from "./mail-items-tool.js";
 import { reviewToolAttestation } from "./review-requester.js";
@@ -16,19 +17,25 @@ async function call(
   path: string,
   input: Record<string, unknown>,
   actor = true,
+  admin?: AdminDeskRequester,
 ) {
   if (Object.hasOwn(input, "actor")) {
     throw new Error("The current requester is bound by Fi, not an actor argument");
   }
-  const roomId = mailItemsPrivateRoomId(context);
-  if (!roomId && !reviewToolAttestation(context)) {
+  const roomId = mailItemsPrivateRoomId(context, admin);
+  const reviewing = reviewToolAttestation(context) !== undefined;
+  if (!roomId && !reviewing) {
     throw new Error("Desk review tools require your own Desk conversation");
   }
-  const { delegation, config } = await exchange(
-    api,
-    context,
-    roomId ? { privateConversation: { roomId } } : {},
-  );
+  // A scheduled review and a live turn in a room are two different authorities; never both at once.
+  if (roomId && reviewing) {
+    throw new Error("A review run cannot act as a live Desk turn");
+  }
+  // A review run keeps its own attested exchange; an admin-agent live turn uses its own Main's token.
+  const { delegation, config } =
+    roomId && admin
+      ? await exchangeDesk(api, context, roomId, admin)
+      : await exchange(api, context, roomId ? { privateConversation: { roomId } } : {});
   const body = actor ? { input: { ...input, actor: delegation.user.email } } : input;
   const response = await delegatedFetch(
     config,
@@ -51,10 +58,16 @@ async function call(
 }
 
 /** Small typed transports; the agent owns reasoning and Fi owns current authorization and revision checks. */
-export function createPersonalAgentTools(api: OpenClawPluginApi, context: Context): AnyAgentTool[] {
-  if (!mailItemsPrivateRoomId(context) && !reviewToolAttestation(context)) {
+export function createPersonalAgentTools(
+  api: OpenClawPluginApi,
+  context: Context,
+  admin?: AdminDeskRequester,
+): AnyAgentTool[] {
+  if (!mailItemsPrivateRoomId(context, admin) && !reviewToolAttestation(context)) {
     return [];
   }
+  const send = (path: string, input: Record<string, unknown>, actor = true) =>
+    call(api, context, path, input, actor, admin);
   const tools: AnyAgentTool[] = [
     {
       name: "desk_work_items",
@@ -86,7 +99,7 @@ export function createPersonalAgentTools(api: OpenClawPluginApi, context: Contex
         if (!["list", "show", "capture", "review", "transition", "link"].includes(value.action)) {
           throw new Error("Unknown work-item action");
         }
-        return call(api, context, `work-item/${value.action}`, value.input);
+        return send(`work-item/${value.action}`, value.input);
       },
     },
     {
@@ -113,7 +126,7 @@ export function createPersonalAgentTools(api: OpenClawPluginApi, context: Contex
         ) {
           throw new Error("Profile changes require an interactive owner instruction");
         }
-        return call(api, context, `personal-agent/${value.action}`, value.input ?? {});
+        return send(`personal-agent/${value.action}`, value.input ?? {});
       },
     },
     {
@@ -143,9 +156,7 @@ export function createPersonalAgentTools(api: OpenClawPluginApi, context: Contex
           run && /^[a-zA-Z0-9._:-]{8,70}$/.test(run) && typeof input.sourceId === "string"
             ? `${run}:${input.sourceId}`
             : input.requestId;
-        return call(
-          api,
-          context,
+        return send(
           "personal-agent/source",
           { ...input, ...(requestId ? { requestId } : {}) },
           false,
@@ -172,7 +183,7 @@ export function createPersonalAgentTools(api: OpenClawPluginApi, context: Contex
     async execute(_id, raw) {
       const value = raw as { action: string; input?: Record<string, unknown> };
       if (value.action === "list") {
-        return call(api, context, "desk/tasks", {});
+        return send("desk/tasks", {});
       }
       // A scheduled review reports handed-off work; only the person's own instruction starts one.
       if (value.action !== "start" || reviewToolAttestation(context)) {
@@ -181,13 +192,13 @@ export function createPersonalAgentTools(api: OpenClawPluginApi, context: Contex
         );
       }
       // Fi admits only the person's own Desk; the room comes from this turn, never from the model.
-      const fromRoom = mailItemsPrivateRoomId(context);
+      const fromRoom = mailItemsPrivateRoomId(context, admin);
       if (!fromRoom) {
         throw new Error(
           "Starting a conversation requires the person's instruction in their own Desk",
         );
       }
-      return call(api, context, "desk/handoff", { ...value.input, fromRoom });
+      return send("desk/handoff", { ...value.input, fromRoom });
     },
   });
   if (reviewToolAttestation(context)) {
@@ -236,7 +247,7 @@ export function createPersonalAgentTools(api: OpenClawPluginApi, context: Contex
         { additionalProperties: false },
       ),
       execute(_id, raw) {
-        return call(api, context, "personal-agent/report", raw as Record<string, unknown>, false);
+        return send("personal-agent/report", raw as Record<string, unknown>, false);
       },
     });
   }

@@ -41,7 +41,7 @@ describe("accepted review delivery uses canonical Fi tenant configuration", () =
   ])("resolves current or legacy tenant routing: %j", async (tenant) => {
     await expect(
       resolvePersonalReviewDelivery(config({ ...routing, ...tenant }), input),
-    ).resolves.toEqual(owner);
+    ).resolves.toEqual({ ...owner, agentId: "cellect-fi-user" });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, request] = fetchMock.mock.calls[0]!;
     expect(url).toBe("https://fi.example.test/fi/api/personal-agent/background-delivery");
@@ -96,11 +96,22 @@ describe("accepted review delivery uses canonical Fi tenant configuration", () =
     { ok: true, ...owner, ownerEmail: "invalid" },
     { ok: true, ...owner, roomId: "not-a-room" },
     { ok: true, ...owner, jobId: null },
+    { ok: true, ...owner, agentId: "cellect-main" },
+    { ok: true, ...owner, agentId: 5 },
   ])("does not release an unverified callback owner: %j", async (body) => {
     fetchMock.mockResolvedValue(new Response(JSON.stringify(body)));
     await expect(
       resolvePersonalReviewDelivery(config({ ...routing, tenantOrgId: "org-a" }), input),
     ).rejects.toThrow("review_delivery_forbidden");
+  });
+
+  it("names the agent whose bot posts in Main: the admin agent for an owner's or admin's admin-tier Main", async () => {
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ ok: true, ...owner, agentId: "cellect-fi-admin" })),
+    );
+    await expect(
+      resolvePersonalReviewDelivery(config({ ...routing, tenantOrgId: "org-a" }), input),
+    ).resolves.toEqual({ ...owner, agentId: "cellect-fi-admin" });
   });
 
   it("rejects a non-successful callback even with a valid owner shape", async () => {
@@ -120,6 +131,7 @@ describe("accepted review delivery uses canonical Fi tenant configuration", () =
     );
     await expect(resolvePersonalReviewDelivery(clientConfig, input)).resolves.toEqual({
       ...owner,
+      agentId: "cellect-fi-user",
       presentation,
     });
     for (const invalid of [null, [], { body: 4, openUI: {} }, { body: "x", openUI: [] }]) {

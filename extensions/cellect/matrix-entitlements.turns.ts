@@ -60,6 +60,17 @@ export function createMatrixEntitlementTurnCustody(
 
   const noteAuthorship = (turn: Turn, result: object) => {
     const authorship = parseAuthorship(result, turn);
+    // A voice admission's Fi-signed turn id (additive; an older Fi sends none). The latest admission's id wins.
+    const voiceTurn =
+      "voiceTurn" in result ? (result.voiceTurn as { eventId?: unknown } | null) : undefined;
+    if (
+      turn.mode === "voice" &&
+      typeof voiceTurn?.eventId === "string" &&
+      voiceTurn.eventId.length <= 256 &&
+      /^\$fivoice1\.\S+$/.test(voiceTurn.eventId)
+    ) {
+      turn.voiceTurnId = voiceTurn.eventId;
+    }
     // Strict and additive: only a literal true marks the room; an older Fi sends nothing.
     if ("deskTaskRoom" in result && result.deskTaskRoom === true) {
       remember(deskTaskRooms, roomKey(turn));

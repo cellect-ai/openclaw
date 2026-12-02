@@ -6,7 +6,13 @@ import { resolveOutboundSessionRoute } from "../../infra/outbound/outbound-sessi
 import { readFiUserMatrixRoom } from "./fi-shadow-matrix-room.js";
 import { roomAudienceAllowsOwner } from "./fi-shadow-room-audience.js";
 
-type ReviewOwner = { ownerEmail: string; roomId: string; jobId: string };
+/** `agentId`: whose Main it is (an owner's or admin's Main is the admin agent's room); the user agent when absent. */
+type ReviewOwner = {
+  ownerEmail: string;
+  roomId: string;
+  jobId: string;
+  agentId?: "cellect-fi-user" | "cellect-fi-admin";
+};
 
 /**
  * The room's canonical conversation thread, so a reply to the briefing lands
@@ -36,6 +42,7 @@ export async function publishPersonalReviewReport(params: {
   signal?: AbortSignal;
 }) {
   const assertActive = () => params.signal?.throwIfAborted();
+  const agentId = params.owner.agentId ?? "cellect-fi-user";
   let accountId: string | undefined;
   let accountUserId: string | undefined;
   const assertCurrent = async () => {
@@ -45,6 +52,7 @@ export async function publishPersonalReviewReport(params: {
       cfg: params.getConfig(),
       roomId: params.owner.roomId,
       assertCurrent: assertActive,
+      agentId,
     });
     assertActive();
     if (
@@ -75,12 +83,12 @@ export async function publishPersonalReviewReport(params: {
     ? await resolveCanonicalThreadId(params.getConfig(), accountId, params.owner.roomId)
     : undefined;
   assertActive();
-  const roomSessionKey = `agent:cellect-fi-user:matrix:channel:${params.owner.roomId}`;
+  const roomSessionKey = `agent:${agentId}:matrix:channel:${params.owner.roomId}`;
   const sessionKey = threadId ? `${roomSessionKey}:thread:${threadId}` : roomSessionKey;
   const transcriptRoute = await resolveOutboundSessionRoute({
     cfg: params.getConfig(),
     channel: "matrix",
-    agentId: "cellect-fi-user",
+    agentId,
     accountId,
     target: params.owner.roomId,
     threadId,
@@ -95,12 +103,12 @@ export async function publishPersonalReviewReport(params: {
     to: params.owner.roomId,
     accountId,
     ...(threadId ? { threadId } : {}),
-    agentId: "cellect-fi-user",
+    agentId,
     // A frozen report is not a turn produced by the destination conversation.
     // Carry its delivery policy without suppressing native destination history.
     session: {
       policyKey: sessionKey,
-      agentId: "cellect-fi-user",
+      agentId,
       requesterAccountId: accountId,
       conversationType: "group",
       conversationKind: "channel",

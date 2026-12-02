@@ -485,7 +485,10 @@ export default definePluginEntry({
       },
       { priority: 10_000 },
     );
-    registerPersonalAgentContext(api);
+    registerPersonalAgentContext(
+      api,
+      (context) => () => adminDelegation.provenToolRequester(context),
+    );
     const conversationReadCap = registerReadConversationCap(api);
     api.on(
       "before_tool_call",
@@ -628,10 +631,22 @@ export default definePluginEntry({
           context.agentId?.toLowerCase() === FI_ADMIN_DELEGATION_AGENT_ID &&
           context.agentId.toLowerCase() === configFromRuntime(api).adminAgentId.toLowerCase()
         ) {
+          // Owner decision 2026-12-01: an owner's or admin's Desk Main is an admin-tier room. In a Matrix turn the
+          // admin agent gets Desk's and mail's tools as the user agent has them in a member's Main; each call asks
+          // Fi for a private token, which Fi issues only for the person's own admin-tier Main.
+          const deskRequester = () => adminDelegation.provenToolRequester(context);
+          const deskTools = offersMailItemsTool(context, deskRequester)
+            ? [
+                createFiUserApiTool(api, context, deskRequester),
+                createMailItemsTool(api, context, deskRequester),
+                ...createPersonalAgentTools(api, context, deskRequester),
+              ]
+            : [];
           return [
             ...conversationTools,
             ...workbookTools,
             createAdminOperationTool(context, () => adminDelegation.provenToolRequester(context)),
+            ...deskTools,
           ];
         }
         if (!isFiUserTurn(context)) {

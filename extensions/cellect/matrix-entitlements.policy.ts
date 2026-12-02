@@ -112,6 +112,8 @@ export type Turn = {
   custodyTimer?: ReturnType<typeof setTimeout>;
   /** Fi's authorship of the turn's message; once a Desk brief, it stays one for the run. */
   authorship?: TurnAuthorship;
+  /** A voice turn: the short-lived id Fi signed at admission, which its token mints name as `turn`. */
+  voiceTurnId?: string;
 } & MatrixTurnOrigin;
 
 /**

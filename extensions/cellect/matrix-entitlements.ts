@@ -75,15 +75,20 @@ export function registerMatrixEntitlements(api: OpenClawPluginApi) {
     if (
       !turn?.admitted ||
       turn.settled ||
-      turn.mode !== "text" ||
       turn.agentId !== context.agentId ||
       turn.sessionKey !== context.sessionKey
     ) {
       return undefined;
     }
+    // A voice turn has no event: it names the id Fi signed when it admitted the utterance (short-lived, bound to
+    // this room, speaker and agent). Without one (an older Fi), a voice mint names no turn, as before.
+    const eventId = turn.mode === "text" ? turn.eventId : turn.voiceTurnId;
+    if (!eventId) {
+      return undefined;
+    }
     return {
       roomId: turn.roomId,
-      eventId: turn.eventId,
+      eventId,
       senderId: turn.senderId,
       markBrief: () =>
         markBrief(

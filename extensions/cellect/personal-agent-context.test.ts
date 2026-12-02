@@ -7,6 +7,9 @@ const { exchange, delegatedFetch } = vi.hoisted(() => ({
 vi.mock("./fi-delegation.js", () => ({
   exchange,
   delegatedFetch,
+  FI_USER_AGENT_ID: "cellect-fi-user",
+  FI_ADMIN_DELEGATION_AGENT_ID: "cellect-fi-admin",
+  lookupDelegation: vi.fn(),
   readFiResponse: (r: Response) => r.json(),
 }));
 vi.mock("./mail-items-tool.js", () => ({

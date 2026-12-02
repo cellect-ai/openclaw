@@ -572,7 +572,7 @@ describe("the turn a delegation is minted for", () => {
     tenantOrgId: "tenant-a",
   };
 
-  it("names an admitted typed turn's own event, and nothing for a voice turn or no turn", async () => {
+  it("names an admitted typed turn's own event, and nothing for a voice turn Fi gave no id or no turn", async () => {
     const h = fixture();
     expect(delegationTurnFor(h.api, { runId: "run-1", agentId, sessionKey })).toBeUndefined();
     await h.reply(replyContext());
@@ -593,6 +593,47 @@ describe("the turn a delegation is minted for", () => {
       },
     });
     expect(delegationTurnFor(h.api, { runId: "voice-1", agentId, sessionKey })).toBeUndefined();
+  });
+
+  it("names the turn id Fi signed when it admitted a voice turn, for the admin agent too", async () => {
+    const voiceId = `$fivoice1.4000000000.${"n".repeat(22)}.${"m".repeat(43)}`;
+    let named = 0;
+    for (const voiceAgent of [agentId, "cellect-fi-admin"]) {
+      const h = fixture();
+      fetchMock.mockImplementation(async (url: string) =>
+        url === MINT
+          ? mintResponse()
+          : allow({ agentId: voiceAgent, voiceTurn: { eventId: voiceId } }),
+      );
+      const runId = `voice-${voiceAgent}`;
+      const key = sessionKey.replace(agentId, voiceAgent);
+      await h.reply({
+        ...replyContext(runId),
+        agentId: voiceAgent,
+        sessionKey: key,
+        channelContext: {
+          sender: { id: senderId },
+          chat: { id: roomId, talkThreadRootEventId: "$root" },
+        },
+      });
+      const turn = delegationTurnFor(h.api, { runId, agentId: voiceAgent, sessionKey: key });
+      expect(turn, voiceAgent).toMatchObject({ roomId, eventId: voiceId, senderId });
+      named += 1;
+    }
+    expect(named).toBe(2);
+    // An id that is not Fi's voice turn shape is not kept.
+    const h = fixture();
+    fetchMock.mockImplementation(async (url: string) =>
+      url === MINT ? mintResponse() : allow({ voiceTurn: { eventId: "$event" } }),
+    );
+    await h.reply({
+      ...replyContext("voice-2"),
+      channelContext: {
+        sender: { id: senderId },
+        chat: { id: roomId, talkThreadRootEventId: "$root" },
+      },
+    });
+    expect(delegationTurnFor(h.api, { runId: "voice-2", agentId, sessionKey })).toBeUndefined();
   });
 
   it("names the source event for a child and for a continuation", async () => {
