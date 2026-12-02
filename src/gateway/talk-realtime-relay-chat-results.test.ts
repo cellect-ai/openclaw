@@ -22,6 +22,7 @@ import { useRelayFixtures } from "./talk/relay/fixture.test-support.js";
 import {
   closeRelaySession,
   prepareTalkRealtimeRelayAgentRunRegistration,
+  registerTalkRealtimeRelayAgentRun,
   submitTalkRealtimeRelayToolResult,
 } from "./talk/relay/operations.js";
 import { relaySessions } from "./talk/relay/state.js";
@@ -116,6 +117,24 @@ describe("Matrix relay consumes its private chat terminal without browser transc
       expect(relay.agentToolCallTerminalSubscriptions?.size).toBe(0);
     },
   );
+
+  it("forwards the terminal of a browser tool-call consult registered directly on the relay", async () => {
+    // talk.client.toolCall registers its run with registerTalkRealtimeRelayAgentRun,
+    // not the prepare wrapper; the talk-only browser never sees Matrix chat frames.
+    const { relay, providerResult, terminal } = await fixture();
+    await registerTalkRealtimeRelayAgentRun({
+      relaySessionId: relay.id,
+      connId: relay.connId,
+      sessionKey,
+      runId: "client-consult-run",
+      callId,
+    });
+    expect(relay.agentToolCallTerminalSubscriptions?.size).toBe(1);
+    terminal("final", sessionKey, "client-consult-run");
+    expect(providerResult).toHaveBeenCalledTimes(1);
+    expect(providerResult).toHaveBeenCalledWith("provider-call", { result: answer }, undefined);
+    expect(relay.activeAgentToolCalls.size).toBe(0);
+  });
 
   it("speaks a display-hidden consult final without putting that text on the chat socket", async () => {
     const { context, providerResult } = await fixture();

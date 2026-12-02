@@ -7,11 +7,12 @@ const mocks = vi.hoisted(() => ({
   receipts: vi.fn(() => vi.fn()),
   start: vi.fn(() => ({ ready: Promise.resolve(), stop: vi.fn(async () => {}) })),
   reply: vi.fn(async () => {}),
+  reconcile: vi.fn(async () => {}),
 }));
 vi.mock("./projection-source-result.js", () => ({
   prepareMatrixSourceResult: mocks.prepare,
   startMatrixSourceResultReceipts: mocks.receipts,
-  reconcileMatrixNativeFinalResults: vi.fn(async () => {}),
+  reconcileMatrixNativeFinalResults: mocks.reconcile,
 }));
 vi.mock("./projection-lifecycle.js", () => ({
   startMatrixProjectionLifecycle: mocks.start,
@@ -51,4 +52,34 @@ it("installs the synchronous source hold entry point before starting the native 
     await pendingReply;
     await service.stop();
   }
+});
+
+it("keeps the lifecycle running when a persisted reply cannot be recovered at startup", async () => {
+  const registerService = vi.fn();
+  const warn = vi.fn();
+  registerMatrixSessionProjection(
+    createTestPluginApi({
+      on: vi.fn(),
+      registerService,
+      logger: { info() {}, warn, error() {}, debug() {} },
+    }),
+  );
+  const service = registerService.mock.calls[0]?.[0];
+  const stop = vi.fn(async () => {});
+  mocks.start.mockReturnValueOnce({ ready: Promise.resolve(), stop });
+  mocks.reconcile.mockRejectedValueOnce(
+    new Error("Native final receipt has different source placement"),
+  );
+  try {
+    // A failed start makes the host stop the service, and a stopped lifecycle
+    // publishes no run results for any room.
+    await expect(service.start()).resolves.toBeUndefined();
+    expect(stop).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("Native final receipt has different source placement"),
+    );
+  } finally {
+    await service.stop();
+  }
+  expect(stop).toHaveBeenCalledOnce();
 });

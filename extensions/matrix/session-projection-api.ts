@@ -2,6 +2,7 @@
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/channel-entry-contract";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { markMatrixLetMeKnowAnswer } from "./src/matrix/let-me-know-runs.js";
 import { projectionFailure } from "./src/matrix/projection-error.js";
 import type { CoreConfig } from "./src/types.js";
 
@@ -100,7 +101,13 @@ export function registerMatrixSessionProjection(api: OpenClawPluginApi): void {
       // Install the synchronous hold entry point before native runs can start.
       lifecycle = startMatrixProjectionLifecycle(api);
       await lifecycle.ready;
-      await sourceResults.reconcileMatrixNativeFinalResults(api.runtime);
+      // A failed start stops the service, and with it every room's run results.
+      // Replay keeps each unresolved reference durable for the next start.
+      await sourceResults.reconcileMatrixNativeFinalResults(api.runtime).catch((error) => {
+        api.logger.warn(
+          `matrix: native final receipt replay left references unresolved: ${formatErrorMessage(error)}`,
+        );
+      });
     },
     async stop() {
       await lifecycle?.stop();
@@ -269,5 +276,7 @@ export function registerMatrixSessionProjection(api: OpenClawPluginApi): void {
         (api.runtime.config?.current?.() ?? api.config) as CoreConfig,
       ),
     );
+    // A queued follow-up's answer reaches Matrix here, not through its turn's dispatcher.
+    return markMatrixLetMeKnowAnswer(event, context);
   });
 }
