@@ -5,11 +5,11 @@ import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transc
 import { steerActiveSessionWithOptionalDeliveryWait } from "../embedded-agent-runner/run/attempt-queue-message.js";
 import * as questionDispatch from "../harness/gateway-question-dispatch.js";
 import type { AgentHarnessQuestionGatewayCall as GatewayCall } from "../harness/gateway-question-dispatch.js";
-import { isToolResultError } from "../tool-result-error.js";
 import {
   captureAgentPluginRuntimeRefresh,
   createAgentPluginRuntimeRefresh,
 } from "../plugin-runtime-refresh.js";
+import { isToolResultError } from "../tool-result-error.js";
 import {
   cancelAskUserPromptDelivery,
   createAskUserTool,
@@ -592,7 +592,7 @@ describe("ask_user", () => {
       content: [
         expect.objectContaining({
           text: expect.stringContaining(
-            "Question delivery could not be confirmed. The question was cancelled; do not send a duplicate prompt automatically.",
+            "The prompt became visible, but its controls failed to deliver. The question was cancelled; do not send a duplicate prompt automatically.",
           ),
         }),
       ],
