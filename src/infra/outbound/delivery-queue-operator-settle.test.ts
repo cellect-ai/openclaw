@@ -33,6 +33,7 @@ import {
 } from "./delivery-queue.test-helpers.js";
 import * as audit from "./outbound-audit.js";
 import { createUnmodifiedPreparedOutboundBatch } from "./prepared-batch.js";
+import * as targetNormalization from "./target-normalization.js";
 
 const SLACK_TS = "1700000000.000100";
 const resolveAdapter = vi.hoisted(() => vi.fn());
@@ -411,6 +412,17 @@ describe("operator delivery settlement", () => {
         release();
       }
       expect(resolveAdapter).not.toHaveBeenCalled();
+    });
+
+    it("acks with the frozen route when the offline normalizer disagrees with the host that admitted the row", async () => {
+      const id = await queuedPublication();
+      closeOpenClawStateDatabaseForTest();
+      // The offline CLI has no channel plugins, so its normalizer can differ from the admitting host's.
+      vi.spyOn(targetNormalization, "normalizeTargetForProvider").mockReturnValue("channel:c1");
+      const result = await settle({ id, outcome: "delivered", eventId: SLACK_TS });
+      expect(result.status).toBe("settled-projection-pending");
+      expect(await queue.loadPendingDelivery(id, tmpDir())).toBeNull();
+      expect(await projections()).toHaveLength(1);
     });
 
     it("refuses an inconsistent frozen route and leaves the row unchanged", async () => {

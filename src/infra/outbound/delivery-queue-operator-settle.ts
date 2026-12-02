@@ -182,7 +182,15 @@ export async function settleQueuedDeliveryByOperator(
     }
     // The frozen admission route is the custody fact; the same entry produced this evidence.
     if (evidence && entry.publicationOwner) {
-      evidence = { ...evidence, normalizedTarget: entry.publicationOwner.normalizedTarget };
+      const frozenTarget = entry.publicationOwner.normalizedTarget;
+      evidence = {
+        ...evidence,
+        normalizedTarget: frozenTarget,
+        placement: {
+          ...evidence.placement,
+          targets: evidence.placement.targets.map(() => frozenTarget),
+        },
+      };
     }
   }
 
