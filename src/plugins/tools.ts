@@ -609,7 +609,7 @@ function* resolvePluginToolsFromRegistry(
       if (factoryResult.failed) {
         continue;
       }
-      const { resolved } = factoryResult;
+      const { resolved, nativeInvocationContext } = factoryResult;
       if (!resolved) {
         if (declaredNames.length > 0) {
           context.logger.debug?.(
@@ -697,6 +697,7 @@ function* resolvePluginToolsFromRegistry(
                     toolRaw as AnyAgentTool,
                     factoryContext.assertInvocationCurrent,
                     factoryContext.memoryAudience,
+                    nativeInvocationContext,
                   ),
                 };
           }
