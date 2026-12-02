@@ -41,6 +41,7 @@ export const fiReviewAnnounceHandlers: GatewayRequestHandlers = {
             latest.ownerEmail !== owner.ownerEmail ||
             latest.roomId !== owner.roomId ||
             latest.jobId !== owner.jobId ||
+            latest.agentId !== owner.agentId ||
             JSON.stringify(latest.presentation) !== JSON.stringify(owner.presentation)
           ) {
             throw new Error("review_destination_changed");

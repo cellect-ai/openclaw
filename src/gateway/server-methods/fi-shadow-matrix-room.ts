@@ -19,7 +19,8 @@ function isAbortError(error: unknown): boolean {
 }
 
 /**
- * Joined members of a room, read by the Matrix account bound to cellect-fi-user.
+ * Joined members of a room, read by the Matrix account bound to cellect-fi-user (or, for an owner's or admin's
+ * admin-tier Desk Main, to `agentId` cellect-fi-admin).
  * The account's own client is the proof. A missing plugin or account is
  * unavailable. A read that throws, or a room this account is not in, is unjoined.
  */
@@ -27,11 +28,14 @@ export async function readFiUserMatrixRoom(params: {
   cfg: OpenClawConfig;
   roomId: string;
   assertCurrent: () => void;
+  agentId?: typeof FI_USER_AGENT_ID | "cellect-fi-admin";
 }): Promise<FiUserMatrixRoom> {
   params.assertCurrent();
   const plugin = getLoadedChannelPlugin("matrix");
   const listJoinedMembers = plugin?.groups?.listJoinedMembers;
-  const accountIds = buildChannelAccountBindings(params.cfg).get("matrix")?.get(FI_USER_AGENT_ID);
+  const accountIds = buildChannelAccountBindings(params.cfg)
+    .get("matrix")
+    ?.get(params.agentId ?? FI_USER_AGENT_ID);
   if (!plugin || !listJoinedMembers || !accountIds?.length) {
     return { ok: false, reason: "unavailable" };
   }

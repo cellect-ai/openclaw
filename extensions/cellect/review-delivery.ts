@@ -15,6 +15,8 @@ export async function resolvePersonalReviewDelivery(
   ownerEmail: string;
   roomId: string;
   jobId: string;
+  /** The agent whose bot posts in Main: the admin agent for an owner's or admin's admin-tier Main. */
+  agentId: "cellect-fi-user" | "cellect-fi-admin";
   presentation?: { body: string; openUI: Record<string, unknown> };
 }> {
   const raw = rawFiPluginConfig(cfg);
@@ -55,7 +57,11 @@ export async function resolvePersonalReviewDelivery(
     !/^[^\s@]+@[^\s@]+$/.test(data.ownerEmail) ||
     typeof data.roomId !== "string" ||
     !/^![^\s:]+:[^\s]+$/.test(data.roomId) ||
-    typeof data.jobId !== "string"
+    typeof data.jobId !== "string" ||
+    // Absent from a Fi before Main followed the tier: that Main is the user agent's.
+    (data.agentId !== undefined &&
+      data.agentId !== "cellect-fi-user" &&
+      data.agentId !== "cellect-fi-admin")
   ) {
     throw new Error("review_delivery_forbidden");
   }
@@ -75,6 +81,8 @@ export async function resolvePersonalReviewDelivery(
     ownerEmail: data.ownerEmail,
     roomId: data.roomId,
     jobId: data.jobId,
+    agentId:
+      (data.agentId as "cellect-fi-user" | "cellect-fi-admin" | undefined) ?? "cellect-fi-user",
     ...(presentation
       ? { presentation: presentation as { body: string; openUI: Record<string, unknown> } }
       : {}),

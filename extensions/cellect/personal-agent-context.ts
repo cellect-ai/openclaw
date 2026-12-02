@@ -1,5 +1,11 @@
 import type { OpenClawPluginApi, OpenClawPluginToolContext } from "openclaw/plugin-sdk/core";
-import { delegatedFetch, exchange, readFiResponse } from "./fi-delegation.js";
+import { exchangeDesk, type AdminDeskRequester } from "./desk-admin-main.js";
+import {
+  delegatedFetch,
+  FI_ADMIN_DELEGATION_AGENT_ID,
+  FI_USER_AGENT_ID,
+  readFiResponse,
+} from "./fi-delegation.js";
 import { mailItemsPrivateRoomId } from "./mail-items-tool.js";
 import { toolNames } from "./tool-aliases.js";
 
@@ -11,14 +17,21 @@ export function personalAgentTurnContext(value: unknown): string | undefined {
     : undefined;
 }
 
-/** Tool-authorized retrieval, not ambient memory: only a fresh human requester in their canonical Desk. */
-export function registerPersonalAgentContext(api: OpenClawPluginApi) {
+/**
+ * Tool-authorized retrieval, not ambient memory: only a fresh human requester in their canonical Desk. The admin
+ * agent (an owner's or admin's admin-tier Main, owner decision 2026-12-01) proves its requester through `adminProof`.
+ */
+export function registerPersonalAgentContext(
+  api: OpenClawPluginApi,
+  adminProof?: (context: OpenClawPluginToolContext) => AdminDeskRequester,
+) {
   api.on(
     "before_prompt_build",
     async (_event, context) => {
       const authority = context.toolAuthority;
       if (
-        context.agentId !== "cellect-fi-user" ||
+        (context.agentId !== FI_USER_AGENT_ID &&
+          (context.agentId?.toLowerCase() !== FI_ADMIN_DELEGATION_AGENT_ID || !adminProof)) ||
         !context.senderId ||
         !context.runId ||
         !context.sessionKey ||
@@ -50,15 +63,17 @@ export function registerPersonalAgentContext(api: OpenClawPluginApi) {
           context.requesterContinuation?.assertCurrent();
         },
       };
-      const roomId = mailItemsPrivateRoomId(toolContext);
+      const admin =
+        context.agentId?.toLowerCase() === FI_ADMIN_DELEGATION_AGENT_ID
+          ? adminProof?.(toolContext)
+          : undefined;
+      const roomId = mailItemsPrivateRoomId(toolContext, admin);
       if (!roomId) {
         return;
       }
       try {
         authority.assertActive();
-        const { delegation, config } = await exchange(api, toolContext, {
-          privateConversation: { roomId },
-        });
+        const { delegation, config } = await exchangeDesk(api, toolContext, roomId, admin);
         authority.assertActive();
         const response = await delegatedFetch(
           config,

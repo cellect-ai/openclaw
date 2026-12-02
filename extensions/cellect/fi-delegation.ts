@@ -654,7 +654,7 @@ export async function lookupDelegation(
   if (!token) {
     throw new Error("Fi user delegation broker is not configured");
   }
-  // Only a Matrix requester's own event; never for Slack, mail wakes or a voice turn.
+  // Only a Matrix requester's own event; never for Slack or mail wakes (a voice turn names the id Fi signed at its admission).
   const turn =
     options.turn &&
     !mailWake &&
@@ -666,6 +666,14 @@ export async function lookupDelegation(
     options.turn.eventId.length <= 256
       ? options.turn
       : undefined;
+  // Fi stamps a token private only for the room of the turn it is minted for (and refuses one with no turn), never
+  // beside an approval decision: a turn in another room or a decision is not sent at all.
+  if (
+    options.privateConversation &&
+    ((turn && turn.roomId !== options.privateConversation.roomId) || options.approvalDecision)
+  ) {
+    throw new Error("A private conversation token needs this turn in that conversation");
+  }
   const approvalDecision =
     options.approvalDecision &&
     requester.requesterMatrixUserId !== undefined &&

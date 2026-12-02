@@ -6,7 +6,13 @@ import type {
 import { isShadowHookSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { jsonResult } from "openclaw/plugin-sdk/tool-results";
 import { Type } from "typebox";
-import { delegatedFetch, exchange, readFiResponse, requesterIdentity } from "./fi-delegation.js";
+import {
+  adminDeskMatrixRequester,
+  adminDeskRoomRefused,
+  exchangeDesk,
+  type AdminDeskRequester,
+} from "./desk-admin-main.js";
+import { delegatedFetch, readFiResponse, requesterIdentity } from "./fi-delegation.js";
 
 const MATRIX_ROOM_ID = /^![^\s:]+:[^\s]+$/;
 const REVISION = /^[0-9]{1,19}$/;
@@ -101,12 +107,21 @@ function controlBody(input: Input): Record<string, unknown> {
 /**
  * The Matrix room of a turn admitted for its verified Matrix requester, or
  * undefined. Slack and webchat have no private-conversation proof Fi can verify.
+ * On the admin agent (`admin` given) the requester is its run's proven Matrix
+ * sender; Fi then admits only the person's own admin-tier Desk Main.
  */
-export function mailItemsPrivateRoomId(context: OpenClawPluginToolContext): string | undefined {
+export function mailItemsPrivateRoomId(
+  context: OpenClawPluginToolContext,
+  admin?: AdminDeskRequester,
+): string | undefined {
+  const adminRequester = admin ? adminDeskMatrixRequester(context, admin) : undefined;
+  const matrixRequester = admin
+    ? adminRequester !== undefined
+    : requesterIdentity(context)?.channel === "matrix";
   if (
     isShadowHookSessionKey(context.sessionKey) ||
     context.messageChannel !== "matrix" ||
-    requesterIdentity(context)?.channel !== "matrix"
+    !matrixRequester
   ) {
     return undefined;
   }
@@ -120,20 +135,30 @@ export function mailItemsPrivateRoomId(context: OpenClawPluginToolContext): stri
     return undefined;
   }
   const roomId = routed || native;
-  return roomId && MATRIX_ROOM_ID.test(roomId) ? roomId : undefined;
+  if (!roomId || !MATRIX_ROOM_ID.test(roomId)) {
+    return undefined;
+  }
+  // The admin agent: not in a room Fi just said is not this person's admin-tier Main.
+  return adminRequester && adminDeskRoomRefused(adminRequester.body.requesterMatrixUserId, roomId)
+    ? undefined
+    : roomId;
 }
 
 /**
  * Offered only in the requester's own Matrix conversation (Fi verifies it is
  * their private room); never in shared rooms, Slack or a background (shadow) run.
  */
-export function offersMailItemsTool(context: OpenClawPluginToolContext): boolean {
-  return mailItemsPrivateRoomId(context) !== undefined;
+export function offersMailItemsTool(
+  context: OpenClawPluginToolContext,
+  admin?: AdminDeskRequester,
+): boolean {
+  return mailItemsPrivateRoomId(context, admin) !== undefined;
 }
 
 export function createMailItemsTool(
   api: OpenClawPluginApi,
   context: OpenClawPluginToolContext,
+  admin?: AdminDeskRequester,
 ): AnyAgentTool {
   return {
     name: "desk_mail_items",
@@ -143,13 +168,11 @@ export function createMailItemsTool(
     parameters: Schema,
     async execute(_toolCallId, raw) {
       const input = raw as Input;
-      const roomId = mailItemsPrivateRoomId(context);
+      const roomId = mailItemsPrivateRoomId(context, admin);
       if (!roomId) {
         throw new Error("Mail work items are available only in your own private Fi conversation");
       }
-      const { delegation, config } = await exchange(api, context, {
-        privateConversation: { roomId },
-      });
+      const { delegation, config } = await exchangeDesk(api, context, roomId, admin);
       const base = `/api/${encodeURIComponent(delegation.user.orgSlug)}/mail-agent/items`;
       if (input.action === "list") {
         const response = await delegatedFetch(config, delegation, base, {
