@@ -122,7 +122,11 @@ export function toSessionBindingRecord(
     },
     bindingId: resolveBindingKey(record),
     targetKind: record.targetKind === "subagent" ? "subagent" : "session",
-    metadata: (metadata) => ({ ...metadata, ...parseProjectionBindingMetadata(record) }),
+    metadata: (metadata) => ({
+      ...metadata,
+      ...record.metadata,
+      ...parseProjectionBindingMetadata(record),
+    }),
     lifecycle: { ...lifecycle, idleTimeoutMs, maxAgeMs },
   });
 }
