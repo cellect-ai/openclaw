@@ -238,6 +238,8 @@ export type GetReplyOptions = {
   onAgentRunTerminalOutcome?: (outcome: "completed" | "failed") => void;
   /** Retains source-owned delivery when this turn is queued behind an active run. */
   onQueuedFollowupReplyBatch?: QueuedFollowupReplyDelivery;
+  /** Queue this input as its own turn when the conversation is busy. */
+  separateTurn?: true;
   /** Reports terminal queue-cap rejection or eviction when no agent run will report an outcome. */
   onFollowupQueueDisposition?: (disposition: FollowupQueueDisposition) => void;
   /**

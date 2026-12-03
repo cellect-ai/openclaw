@@ -512,7 +512,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
               onSettled: () => draftController.cancelProgressDraft(),
             },
             replyOptions: {
-              ...(isOperatorTurn ? { queueModeOverride: "followup" as const } : {}),
+              ...(isOperatorTurn ? { separateTurn: true as const } : {}),
               skillFilter: roomConfig?.skills,
               // Preserve explicit block streaming with draft previews: drafts update the live
               // block, while block deliveries finalize completed blocks as separate events.
