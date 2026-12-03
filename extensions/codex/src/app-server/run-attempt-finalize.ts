@@ -646,6 +646,9 @@ export async function finalizeCodexAttempt(
       ...(toolState.yieldAcknowledgment
         ? { yieldAcknowledgment: toolState.yieldAcknowledgment }
         : {}),
+      ...(toolState.yieldExecCompletionArmed
+        ? { yieldExecCompletionArmed: toolState.yieldExecCompletionArmed }
+        : {}),
       ...(codexAppServerFailure ? { codexAppServerFailure } : {}),
       ...(promptTimeoutOutcome ? { promptTimeoutOutcome } : {}),
       ...(assistantTranscriptOwned ? { assistantTranscriptOwned: true } : {}),

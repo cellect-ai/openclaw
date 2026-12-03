@@ -10,6 +10,7 @@ import {
 import { configFromRuntime, FI_USER_AGENT_ID, matrixConnection } from "./fi-delegation.js";
 import { onBehalfOfRequester, type OnBehalfOfRequester } from "./on-behalf-of.js";
 import { forgetProjectedMatrixSession } from "./projected-matrix-runs.js";
+import { isSlackOperatorEvent, slackOperatorArrivalProof } from "./slack-operator-turn.js";
 
 export function createAdminDelegationIngress(
   api: OpenClawPluginApi,
@@ -144,6 +145,25 @@ export function createAdminDelegationIngress(
     const rest = sessionKey.slice(prefix.length);
     const sender = JSON.stringify(requester);
     if ("requester_slack_user_id" in requester) {
+      if (isSlackOperatorEvent(message.messageId)) {
+        const chat = message.channelContext?.chat;
+        const channelId = chat?.id;
+        const arrival = message.channelContext?.sender;
+        return message.isGroup === true &&
+          chat?.eventId === message.messageId &&
+          typeof channelId === "string" &&
+          arrival?.id === requester.requester_slack_user_id &&
+          arrival.isBot !== true &&
+          slackOperatorArrivalProof(api, {
+            sessionKey,
+            eventId: message.messageId,
+            accountId: message.accountId,
+            senderId: arrival.id,
+            channelId,
+          })
+          ? { sender, eventId: message.messageId }
+          : undefined;
+      }
       if (rest === `slack:direct:${requester.requester_slack_user_id.toLowerCase()}`) {
         return { sender };
       }

@@ -212,6 +212,8 @@ export type Run = {
   stripSeq?: number;
   sessionKey: string;
   sender?: string;
+  /** Named requester from a recertified Slack operator grant. */
+  slackOperatorRequesterEmail?: string;
   continuation?: PluginHookToolContext["requesterContinuation"];
   voice?: ReturnType<MatrixEntitlements["admittedVoiceTurn"]>;
   matrixOrigin?: MatrixOrigin;

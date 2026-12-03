@@ -92,6 +92,7 @@ function isRecord(value: unknown): value is JsonRecord {
 function identity(proof: ProvenRequester): string {
   return JSON.stringify({
     body: proof.body,
+    expectedSlackRequesterEmail: proof.expectedSlackRequesterEmail,
     baseUrl: proof.connection.baseUrl,
     brokerTokenEnv: proof.connection.brokerTokenEnv,
     tenantOrgId: proof.connection.tenantOrgId,
@@ -330,6 +331,7 @@ export function createAdminOperationTool(
         (await lookupDelegation(requester!.connection, requester!.body, {
           agentId: FI_ADMIN_DELEGATION_AGENT_ID,
           turn: requester!.turn,
+          expectedSlackRequesterEmail: requester!.expectedSlackRequesterEmail,
           signal: AbortSignal.any([AbortSignal.timeout(15000), ...(signal ? [signal] : [])]),
         }));
       assertCurrent();

@@ -84,6 +84,7 @@ import { createPersonalAgentTools } from "./personal-agent-tools.js";
 import { projectionFailureKind } from "./projection-failure.js";
 import { createReadConversationTool, registerReadConversationCap } from "./read-conversation.js";
 import { reviewRunAgent, reviewRunClaimed, reviewToolAttestation } from "./review-requester.js";
+import { registerSlackOperatorTurn } from "./slack-operator-turn.js";
 import { registerSourceReplyAuthorization } from "./source-reply-authorization.js";
 import { withDeprecatedToolAliases, withoutDeprecatedAlias } from "./tool-aliases.js";
 import { createWorkbookTool } from "./workbook-tool.js";
@@ -397,6 +398,7 @@ export default definePluginEntry({
       };
     };
     registerSourceReplyAuthorization(api, projectionConnection);
+    registerSlackOperatorTurn(api, projectionConnection);
     const slackProjection = registerSlackChannelProjection(api, projectionConnection);
     api.on("message_received", async (event, context) => {
       slackProjection.noteInboundActivity({

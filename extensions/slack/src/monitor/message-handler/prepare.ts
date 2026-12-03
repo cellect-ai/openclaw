@@ -84,7 +84,7 @@ import {
   sendSlackPreflightAudioTranscriptEcho,
 } from "./preflight-audio.js";
 import { admitSlackInboundChannel, resolveSlackInboundChannel } from "./prepare-channel.js";
-import { resolveSlackMessageContent } from "./prepare-content.js";
+import { formatSlackInboundMessageText, resolveSlackMessageContent } from "./prepare-content.js";
 import { resolveSlackDmHistoryContext, resolveSlackDmHistoryLimit } from "./prepare-dm-history.js";
 import { collectSlackMentionMetadata } from "./prepare-policies.js";
 import type { SlackInboundDropReason } from "./prepare-policies.js";
@@ -427,7 +427,8 @@ export async function prepareSlackMessage(params: {
   const forcedAssistantReplyThreadTs = shouldForceAssistantReplyThread
     ? assistantThreadContext?.threadTs
     : undefined;
-  const forcedReplyThreadTs = agentViewThreadTs ?? forcedAssistantReplyThreadTs;
+  const forcedReplyThreadTs =
+    opts.operatorTurn?.threadTs ?? agentViewThreadTs ?? forcedAssistantReplyThreadTs;
   if (configuredBinding) {
     const ensured = await ensureConfiguredBindingRouteReady({
       cfg,
@@ -963,7 +964,7 @@ export async function prepareSlackMessage(params: {
     }),
   );
 
-  const ackReactionMessageTs = message.ts;
+  const ackReactionMessageTs = opts.operatorTurn ? undefined : message.ts;
   const shouldSendAckReaction =
     isAmbientContextOnlyUser ||
     (shouldAckReaction &&
@@ -1032,11 +1033,10 @@ export async function prepareSlackMessage(params: {
       GroupSubject: isRoomish ? roomLabel : undefined,
       From: slackFrom,
     }) ?? (isDirectMessage ? senderName : roomLabel);
-  const threadInfo =
-    isThreadReply && threadTs
-      ? ` thread_ts: ${threadTs}${message.parent_user_id ? ` parent_user_id: ${message.parent_user_id}` : ""}`
-      : "";
-  const textWithId = `${bodyForAgent}\n[slack message id: ${message.ts} channel: ${message.channel}${threadInfo}]`;
+  const textWithId = formatSlackInboundMessageText(bodyForAgent, message, {
+    threadTs: isThreadReply ? threadTs : undefined,
+    operatorSourceTs: opts.operatorTurn?.sourceTs,
+  });
   const storePath = resolveStorePath(ctx.cfg.session?.store, {
     agentId: route.agentId,
   });

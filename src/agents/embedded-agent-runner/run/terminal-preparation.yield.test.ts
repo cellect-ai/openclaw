@@ -24,6 +24,7 @@ async function prepareYield(
     lastToolError?: ToolError;
     assistantErrorMessage?: string;
     continuation?: boolean;
+    execCompletionArmed?: true;
     trigger?: "cron";
     terminalState?: EmbeddedRunTerminalState;
   } = {},
@@ -43,6 +44,7 @@ async function prepareYield(
     currentAttemptCompletedAssistant: assistant,
     yieldDetected: input.yieldDetected ?? true,
     runtimeContinuationStarted: input.continuation ?? true,
+    yieldExecCompletionArmed: input.execCompletionArmed,
     codeModeEngaged: input.codeModeEngaged,
     lastToolError: input.lastToolError ?? { toolName: "exec", error: "Command exited with code 1" },
     toolMetas: [{ toolName: "exec", isError: true }],
@@ -64,6 +66,17 @@ async function prepareYield(
 
 const sendError = { toolName: "sessions_send", error: "Gateway delivery is unconfirmed" };
 const execError = { toolName: "exec", error: "Command exited with code 1" };
+it("waits without a diagnostic when a background command from an earlier turn owns the wake", async () => {
+  const { terminal, prepared } = await prepareYield({
+    continuation: false,
+    execCompletionArmed: true,
+  });
+  const result = await resolveEmbeddedRunTerminal({ ...terminal, prepared });
+  expectComplete(result);
+  expect(result.result.meta).toMatchObject({ yielded: true, livenessState: "paused" });
+  expect(result.result.payloads).toBeUndefined();
+});
+
 it.each([
   [[], sendError, true, "Agent run aborted"],
   [["Checking the task.", "Waiting for the child."], sendError, true, "Agent run aborted"],

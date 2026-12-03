@@ -288,6 +288,7 @@ async function runEmbeddedAttemptOwned(
           yieldMessage = message;
           yieldAcknowledgment = acknowledgment;
           yieldMessageWaitRegistered = messageWaitRegistered;
+          yieldExecCompletionArmed = options?.execCompletionArmed;
           yieldResumesInPlace = options?.resumesInPlace === true;
           if (options?.terminal) {
             runAbortController.abort(options.terminal);
@@ -330,6 +331,7 @@ async function runEmbeddedAttemptOwned(
     let yieldMessage: string | null = null;
     let yieldAcknowledgment: string | undefined;
     let yieldMessageWaitRegistered: boolean | undefined;
+    let yieldExecCompletionArmed: true | undefined;
     let yieldResumesInPlace = false;
     let yieldAbortSettled: Promise<void> | null = null;
     let abortTerminalYield: ((reason: unknown) => void) | undefined;
@@ -467,6 +469,7 @@ async function runEmbeddedAttemptOwned(
                 yieldMessage = null;
                 yieldAcknowledgment = undefined;
                 yieldMessageWaitRegistered = undefined;
+                yieldExecCompletionArmed = undefined;
                 return;
               }
               // Keep sibling execution and authority live until their results settle.
@@ -553,6 +556,7 @@ async function runEmbeddedAttemptOwned(
             yieldMessage,
             yieldAcknowledgment,
             yieldMessageWaitRegistered,
+            yieldExecCompletionArmed,
           }),
           setToolSearchCatalogExecutor: (executor) => {
             toolSearchCatalogExecutor = executor;

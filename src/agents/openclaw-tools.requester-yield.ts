@@ -133,7 +133,7 @@ export function createRequesterYieldCallback(params: {
       const execs = listYieldAwaitableExecs(requesterChat);
       if (runtimeClaim === true || registryClaimed || execs.length > 0) {
         awaitExecsForYield(execs);
-        return true;
+        return execs.length > 0 ? { execCompletionArmed: true } : true;
       }
     }
     // This turn owns no claim, but an earlier turn of the same session may still
