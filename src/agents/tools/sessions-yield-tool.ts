@@ -24,6 +24,7 @@ export type SessionsYieldClaimResult =
   | { schedulerOwned: true }
   // The run's owner resumes it in its current operation after awaited commands exit.
   | { resumesInPlace: true }
+  | { execCompletionArmed: true }
   | { messageWaitRegistered: boolean }
   | { error: string };
 export type SessionsYieldIntent = { waitFor?: "message"; acknowledgment?: string };
@@ -36,6 +37,7 @@ export type SessionsYieldCallback = (
     terminal?: import("../agent-tools.abort.js").ToolTurnHandoff;
     /** End the turn but keep the reply operation open for the run's in-place resume. */
     resumesInPlace?: true;
+    execCompletionArmed?: true;
   },
 ) => Promise<void> | void;
 
@@ -203,9 +205,18 @@ export function createSessionsYieldTool(opts?: {
         typeof claim === "object" && "messageWaitRegistered" in claim
           ? claim.messageWaitRegistered
           : undefined;
-      await (typeof claim === "object" && "resumesInPlace" in claim
-        ? opts.onYield(message, acknowledgment, messageWaitRegistered, { resumesInPlace: true })
-        : opts.onYield(message, acknowledgment, messageWaitRegistered));
+      const execCompletionArmed = typeof claim === "object" && "execCompletionArmed" in claim;
+      if (typeof claim === "object" && "resumesInPlace" in claim) {
+        await opts.onYield(message, acknowledgment, messageWaitRegistered, {
+          resumesInPlace: true,
+        });
+      } else if (execCompletionArmed) {
+        await opts.onYield(message, acknowledgment, messageWaitRegistered, {
+          execCompletionArmed: true,
+        });
+      } else {
+        await opts.onYield(message, acknowledgment, messageWaitRegistered);
+      }
       return jsonResult({
         status: "yielded",
         ...(acknowledgment ? { acknowledgment } : {}),
@@ -214,7 +225,7 @@ export function createSessionsYieldTool(opts?: {
           ? {
               note: "Turn ended. The scheduler delivers child output under the job's delivery policy.",
             }
-          : waitFor === "message" && claim === true
+          : waitFor === "message" && (claim === true || execCompletionArmed)
             ? { note: WAIT_FOR_NOT_APPLIED_NOTE }
             : {}),
       });

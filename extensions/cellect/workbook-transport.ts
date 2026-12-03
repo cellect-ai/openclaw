@@ -90,6 +90,7 @@ export function delegatedWorkbookTransport(
         connection: pluginConfig(api, context),
         body,
         agentId: FI_USER_AGENT_ID,
+        expectedSlackRequesterEmail: undefined,
       } as const;
     }
     const proven = adminRequester(context);
@@ -109,6 +110,7 @@ export function delegatedWorkbookTransport(
       current.connection.tenantOrgConflict ||
       current.connection.baseUrl !== initial.connection.baseUrl ||
       current.connection.brokerTokenEnv !== initial.connection.brokerTokenEnv ||
+      current.expectedSlackRequesterEmail !== initial.expectedSlackRequesterEmail ||
       JSON.stringify(current.body) !== JSON.stringify(initial.body)
     ) {
       throw new Error("Workbook requester scope unavailable");
@@ -122,6 +124,7 @@ export function delegatedWorkbookTransport(
       const carried = "turn" in initial ? initial.turn : undefined;
       const delegation = await lookupDelegation(initial.connection, initial.body, {
         agentId: initial.agentId,
+        expectedSlackRequesterEmail: initial.expectedSlackRequesterEmail,
         signal,
         // Entitlement turn when this run recorded one. A Slack source session has
         // none; the proven requester carries the admitted Matrix event instead.

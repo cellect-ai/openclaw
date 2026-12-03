@@ -18,6 +18,20 @@ const MAX_SLACK_UNAVAILABLE_FILE_TEXT_CHARS = 2000;
 
 const loadSlackMediaModule = createLazyRuntimeModule(() => import("../media.js"));
 
+export function formatSlackInboundMessageText(
+  body: string,
+  message: Pick<SlackMessageEvent, "channel" | "ts" | "parent_user_id">,
+  { threadTs, operatorSourceTs }: { threadTs?: string; operatorSourceTs?: string },
+): string {
+  const threadInfo = threadTs
+    ? ` thread_ts: ${threadTs}${message.parent_user_id ? ` parent_user_id: ${message.parent_user_id}` : ""}`
+    : "";
+  const messageReference = operatorSourceTs
+    ? `slack source message id: ${operatorSourceTs}`
+    : `slack message id: ${message.ts}`;
+  return `${body}\n[${messageReference} channel: ${message.channel}${threadInfo}]`;
+}
+
 export function formatSlackUnavailableMedia(params: {
   body: string;
   files?: (SlackFile & { reason: string })[];

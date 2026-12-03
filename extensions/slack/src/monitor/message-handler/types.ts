@@ -15,6 +15,13 @@ export type SlackMessageSourceOptions = {
   wasMentioned?: boolean;
   relayIdentity?: SlackSendIdentity;
   senderAuthentication?: "verified" | "asserted";
+  /** An admitted Fi operator intent owns an internal dispatch ID and a verified agent route. */
+  operatorTurn?: {
+    agentId: string;
+    sourceTs: string;
+    threadTs: string;
+    authorize: (sessionKey: string) => Promise<void>;
+  };
   /** Non-serializable listener scope for a validated enterprise event. */
   eventScope?: SlackEventScope;
 };

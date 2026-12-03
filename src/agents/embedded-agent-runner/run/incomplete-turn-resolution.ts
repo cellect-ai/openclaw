@@ -277,6 +277,7 @@ interface YieldContinuationAttempt {
   acceptedSessionSpawns?: readonly AcceptedSessionSpawn[];
   runtimeContinuationStarted?: boolean;
   yieldMessageWaitRegistered?: boolean;
+  yieldExecCompletionArmed?: true;
   messagingToolSentTexts?: readonly string[];
   messagingToolSentMediaUrls?: readonly string[];
   messagingToolSentTargets?: readonly MessagingToolSend[];
@@ -294,6 +295,7 @@ export function hasRunContinuationEvidence(attempt: YieldContinuationAttempt): b
     hasCompletionMessageSessionSpawn(attempt.acceptedSessionSpawns) ||
     attempt.runtimeContinuationStarted === true ||
     attempt.yieldMessageWaitRegistered === true ||
+    attempt.yieldExecCompletionArmed === true ||
     hasAsyncActivity(attempt.toolMetas)
   );
 }

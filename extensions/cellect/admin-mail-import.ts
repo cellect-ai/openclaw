@@ -152,6 +152,7 @@ export async function importMailAttachment(
   const delegation = await lookupDelegation(requester.connection, requester.body, {
     agentId: FI_ADMIN_DELEGATION_AGENT_ID,
     turn: requester.turn,
+    expectedSlackRequesterEmail: requester.expectedSlackRequesterEmail,
     signal: AbortSignal.timeout(15_000),
   });
   if (!delegation) {
@@ -190,7 +191,11 @@ export async function importMailAttachment(
     }),
   );
   assertCurrent();
-  if (JSON.stringify(proven()?.body) !== JSON.stringify(requester.body)) {
+  const current = proven();
+  if (
+    JSON.stringify(current?.body) !== JSON.stringify(requester.body) ||
+    current?.expectedSlackRequesterEmail !== requester.expectedSlackRequesterEmail
+  ) {
     throw new Error(
       "This turn's requester changed during the download; nothing was imported. Ask again from the conversation.",
     );

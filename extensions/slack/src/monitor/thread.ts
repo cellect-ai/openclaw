@@ -339,6 +339,10 @@ export async function resolveSlackThreadHistory(params: {
   }
 
   // Slack recommends no more than 200 per page.
+  const currentMessageTs =
+    resolveSlackTimestampMs(params.currentMessageTs) === undefined
+      ? undefined
+      : params.currentMessageTs;
   const fetchLimit = 200;
   const retained: Array<[message: SlackRepliesPageMessage, text: string | undefined]> = [];
   let cursor: string | undefined;
@@ -353,7 +357,7 @@ export async function resolveSlackThreadHistory(params: {
         ts: params.threadTs,
         limit: fetchLimit,
         inclusive: false,
-        ...(params.currentMessageTs ? { latest: params.currentMessageTs } : {}),
+        ...(currentMessageTs ? { latest: currentMessageTs } : {}),
         ...(params.oldest ? { oldest: params.oldest } : {}),
         ...(cursor ? { cursor } : {}),
       });
@@ -367,10 +371,10 @@ export async function resolveSlackThreadHistory(params: {
         }
         if (
           !msg.ts ||
-          msg.ts === params.currentMessageTs ||
-          (params.currentMessageTs &&
+          msg.ts === currentMessageTs ||
+          (currentMessageTs &&
             timestamp !== undefined &&
-            Number(msg.ts) >= Number(params.currentMessageTs)) ||
+            Number(msg.ts) >= Number(currentMessageTs)) ||
           (params.oldest && (timestamp === undefined || Number(msg.ts) <= Number(params.oldest))) ||
           params.excludedMessageIds?.has(msg.ts)
         ) {

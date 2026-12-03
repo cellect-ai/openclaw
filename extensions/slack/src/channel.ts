@@ -688,7 +688,9 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
       return {
         replyToId:
           replyDelivery?.replyToMode === "off" && !resolvedReplyToId ? null : resolvedReplyToId,
-        threadId: null,
+        // Slack sends replies in the resolved root. The queue must freeze that
+        // same destination so the provider receipt can settle the send.
+        threadId: resolvedReplyToId ?? null,
       };
     },
   },

@@ -36,6 +36,7 @@ import {
   forgetProjectedMatrixSession,
   rememberProjectedMatrixRun,
 } from "./projected-matrix-runs.js";
+import { isSlackOperatorEvent, slackOperatorArrivalProof } from "./slack-operator-turn.js";
 
 /**
  * The requester's own Fi token for one admin-agent shell command.
@@ -276,7 +277,13 @@ export function registerAdminDelegation(
         mailWakeEnvironment: context.hostMailWakeEnvironment,
         signal: AbortSignal.timeout(REQUESTER_LINE_MINT_MS),
       });
-      if (!email || runs.get(runId) !== run || run.sender !== sender) {
+      if (
+        !email ||
+        runs.get(runId) !== run ||
+        run.sender !== sender ||
+        (run.slackOperatorRequesterEmail &&
+          email.toLowerCase() !== run.slackOperatorRequesterEmail.toLowerCase())
+      ) {
         return unconfirmed;
       }
       return { prependContext: requesterContextLine(email) };
@@ -416,6 +423,16 @@ export function registerAdminDelegation(
       const rest = sessionKey.slice(`agent:${agentId}:`.length);
       const originEventId =
         typeof origin?.chat?.eventId === "string" ? origin.chat.eventId : undefined;
+      const operatorEvent = isSlackOperatorEvent(originEventId);
+      const operatorArrival = operatorEvent
+        ? slackOperatorArrivalProof(api, {
+            sessionKey,
+            eventId: originEventId,
+            accountId: context.accountId,
+            senderId: context.senderId,
+            channelId: typeof origin?.chat?.id === "string" ? origin.chat.id : undefined,
+          })
+        : undefined;
       // The host reports a Slack session's channel for a run its Matrix
       // projection started. The verified dispatch of that very event names the
       // Matrix person; the run's own sender must be that person.
@@ -444,14 +461,15 @@ export function registerAdminDelegation(
             ? requester.requester_slack_user_id
             : undefined);
       const startedByArrival =
-        !requiresEvent ||
-        (typeof nativeSender === "string" &&
-          origin?.sender?.id === nativeSender &&
-          typeof origin?.chat?.eventId === "string" &&
-          (sourceReply
-            ? arrived?.sourceRooms.get(origin.chat.eventId) === origin.chat.id
-            : !slackChannel || origin?.chat?.id?.toLowerCase() === slackChannel[1]) &&
-          arrived?.events.has(origin.chat.eventId) === true);
+        (!operatorEvent || operatorArrival !== undefined) &&
+        (!requiresEvent ||
+          (typeof nativeSender === "string" &&
+            origin?.sender?.id === nativeSender &&
+            typeof origin?.chat?.eventId === "string" &&
+            (sourceReply
+              ? arrived?.sourceRooms.get(origin.chat.eventId) === origin.chat.id
+              : !slackChannel || origin?.chat?.id?.toLowerCase() === slackChannel[1]) &&
+            arrived?.events.has(origin.chat.eventId) === true));
       if (
         sender &&
         arrived?.proven &&
@@ -463,6 +481,9 @@ export function registerAdminDelegation(
         origin?.sender?.isBot !== true
       ) {
         run.sender = sender;
+        if (operatorArrival) {
+          run.slackOperatorRequesterEmail = operatorArrival.requesterEmail;
+        }
         if (sourceReply && sourceOrigin && typeof origin?.chat?.eventId === "string") {
           const roomId = arrived.sourceRooms.get(origin.chat.eventId);
           if (roomId) {

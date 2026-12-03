@@ -3,9 +3,16 @@ import { registerShadowRequesterIdentity } from "openclaw/plugin-sdk/session-key
 import { mailWakeDelegationContext } from "./mail-wake-context.js";
 import { projectedMatrixRun } from "./projected-matrix-runs.js";
 import { RECONCILE_FULL_REFRESH_BUDGET } from "./reconciliation-batch.js";
+import { mintedRequesterEmail } from "./requester-proof.js";
 import { postReviewGrant } from "./review-grant-retry.js";
 import { reviewRunAgent, reviewToolAttestation } from "./review-requester.js";
 import { shadowToolAttestation } from "./shadow-requester.js";
+
+export {
+  mintedRequesterEmail,
+  requesterContextLine,
+  REQUESTER_UNCONFIRMED_LINE,
+} from "./requester-proof.js";
 
 export type PluginConfig = {
   baseUrl?: string;
@@ -129,32 +136,6 @@ export function delegationTurnFor(
 // version 12 id (MSC4291) has no ":server" part.
 const TURN_ROOM = /^![^\s:]+(?::\S+)?$/;
 const TURN_EVENT = /^\$\S+$/;
-
-const REQUESTER_EMAIL = /^[^\s@<>"'`]{1,64}@[^\s@<>"'`]{1,190}$/;
-
-/**
- * The requester email Fi resolved for this mint, only when it is a plain
- * address and the same as the delegated user. Never taken from the model,
- * the channel or a profile; absent on older Fi, and then there is none.
- */
-export function mintedRequesterEmail(
-  delegation: Delegation | null | undefined,
-): string | undefined {
-  const email = delegation?.requester?.email;
-  if (typeof email !== "string" || !REQUESTER_EMAIL.test(email)) {
-    return undefined;
-  }
-  return email.toLowerCase() === delegation?.user?.email?.trim().toLowerCase() ? email : undefined;
-}
-
-/** The turn line a Fi mail wake already carries, for a turn whose requester Fi just resolved. */
-export function requesterContextLine(email: string): string {
-  return `Fi requester: ${email}. This turn acts as that member. Use --actor ${email} only when the installed command schema accepts or requires it.`;
-}
-
-/** A user turn whose requester Fi did not confirm: an earlier turn's line is not this one's. */
-export const REQUESTER_UNCONFIRMED_LINE =
-  "Fi requester: not confirmed for this turn. A Fi requester line from an earlier turn belongs to that turn and may name someone else: never reuse it. If a command needs --actor, resolve this turn's requester through an admitted requester-bound tool; if none confirms it, report the unresolved requester.";
 
 export const FI_USER_AGENT_ID = "cellect-fi-user";
 /**
@@ -630,6 +611,8 @@ export async function lookupDelegation(
     mailWakeEnvironment?: "dev" | "staging" | "prod";
     /** The admitted Matrix event this mint is for; sent only for that event's own Matrix sender. */
     turn?: DelegationTurn;
+    /** Host-side check against Fi's returned Slack identity. Never sent in the wire body. */
+    expectedSlackRequesterEmail?: string;
     /**
      * A person's own decision on an admin action card, relayed by Fi's
      * authenticated RPC: there is no Matrix event to bind, so Fi accepts the
@@ -712,6 +695,14 @@ export async function lookupDelegation(
   if (delegation?.user?.orgId !== config.tenantOrgId) {
     reportTenantMismatch(delegation?.user?.orgId, config.tenantOrgId);
     throw new Error("The current requester does not belong to this runtime's Fi organization");
+  }
+  if (
+    options.expectedSlackRequesterEmail &&
+    (delegation.requester?.channel !== "slack" ||
+      mintedRequesterEmail(delegation)?.toLowerCase() !==
+        options.expectedSlackRequesterEmail.toLowerCase())
+  ) {
+    return null;
   }
   if (mailWake) {
     assertMailWakeResponseClaims(

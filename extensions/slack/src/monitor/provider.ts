@@ -1,7 +1,6 @@
 import type { RequestListener } from "node:http";
 import { WebClient } from "@slack/web-api";
 import { waitUntilAbort } from "openclaw/plugin-sdk/channel-outbound";
-import { registerChannelRuntimeContext } from "openclaw/plugin-sdk/channel-runtime-context";
 import {
   createLazyRuntimeModule,
   createLazyRuntimeSurface,
@@ -58,7 +57,6 @@ import {
   hasSlackPresenceEventsEnabled,
   SLACK_PRESENCE_REQUEST_TIMEOUT_MS,
 } from "./presence-monitor.js";
-import { createSlackProjectionReader } from "./projection-reader.js";
 import { resolveSlackSocketAppId } from "./provider-identity.js";
 import { resolveSlackBootIdentity, createSlackInstallationPolicy } from "./provider-identity.js";
 import {
@@ -89,6 +87,7 @@ import {
 import { prewarmSlackRuntimeContext, resolveSlackMonitorPolicy } from "./runtime-policy.js";
 import { registerSlackMonitorSlashCommands } from "./slash.js";
 import type { MonitorSlackOpts } from "./types.js";
+import { registerSlackWorkspaceSourceContexts } from "./workspace-source-contexts.js";
 
 const getSlackBoltInterop = createLazyRuntimeSurface(
   () => import("@slack/bolt"),
@@ -444,18 +443,14 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
         retryConfig: { retries: 0 },
         rejectRateLimitedCalls: true,
       });
-      registerChannelRuntimeContext({
-        channelRuntime: opts.channelRuntime,
-        channelId: "slack",
-        accountId: account.accountId,
-        capability: "thread-read-projection",
-        context: createSlackProjectionReader({
-          client: readClient,
-          writeClient: createSlackWebClient(token, clientOptions),
-          workspaceId: identity.teamId,
-          botUserId: ctx.botUserId,
-          socketConnectedAt: () => socketConnectedAt,
-        }),
+      registerSlackWorkspaceSourceContexts({
+        ctx,
+        workspaceId: identity.teamId,
+        readClient,
+        writeClient: createSlackWebClient(token, clientOptions),
+        durableIngress,
+        handleSlackMessage,
+        socketConnectedAt: () => socketConnectedAt,
         abortSignal: opts.abortSignal,
       });
       registerBoundSourceReplyDelivery({

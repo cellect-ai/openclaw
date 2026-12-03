@@ -17,6 +17,7 @@ import { createSlackDurableIngress, resolveSlackIngressTurnLifecycle } from "./i
 import { attachBoltIngress, withQueue } from "./ingress.test-support.js";
 import { claimSlackMessageDispatchReplay } from "./message-dispatch-dedupe.js";
 import { createMonitorTestContext } from "./monitor-context.test-support.js";
+import type { SlackOperatorIngress } from "./operator-turn.js";
 
 type SlackIngressQueue = NonNullable<Parameters<typeof createSlackDurableIngress>[0]["queue"]>;
 type SlackIngressPayload = Parameters<SlackIngressQueue["enqueue"]>[1];
@@ -137,6 +138,57 @@ describe("Slack durable ingress", () => {
   afterEach(() => {
     closeOpenClawStateDatabaseForTest();
     resetSystemEventsForTest();
+  });
+
+  it("recovers one operator turn after Gateway restart and deduplicates a lost start response", async () => {
+    await withQueue(async (queue) => {
+      const turn: SlackOperatorIngress = {
+        grantId: "93f9111f-4e66-4884-b64b-61ad88c64589",
+        accountId: "default",
+        workspaceId: "T012345678",
+        channelId: "C012345678",
+        threadTs: "1700000000.000001",
+        sourceTs: "1700000000.000002",
+        requesterSlackUserId: "U012345678",
+        actorEmail: "operator@example.test",
+        requesterEmail: "requester@example.test",
+        agentId: "main",
+        issuedAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+        message: "Check the source and reply in this thread.",
+        authority: {
+          version: 1,
+          orgId: "test",
+          environment: "test",
+          signature: "a".repeat(64),
+          messageSha256: "b".repeat(64),
+        },
+      };
+      const first = createSlackDurableIngress({ accountId: "default", queue });
+      await first.acceptOperatorTurn(turn);
+      expect((await queue.listPending()).map((row) => row.id)).toEqual([
+        `operator:${turn.grantId}`,
+      ]);
+
+      const resumed = createSlackDurableIngress({ accountId: "default", queue });
+      const dispatch = vi.fn<Parameters<typeof resumed.attachOperatorDispatch>[0]>(
+        async (_turn, lifecycle) => lifecycle.onAdopted(),
+      );
+      resumed.attachOperatorDispatch(dispatch);
+      resumed.start();
+      try {
+        await resumed.acceptOperatorTurn(turn);
+        await resumed.waitForIdle();
+        await resumed.acceptOperatorTurn(turn);
+        await resumed.waitForIdle();
+
+        expect(dispatch).toHaveBeenCalledExactlyOnceWith(turn, expect.any(Object));
+        expect(await queue.listPending()).toEqual([]);
+      } finally {
+        await resumed.stop();
+        await first.stop();
+      }
+    });
   });
 
   it("does not acknowledge when the durable append fails", async () => {
