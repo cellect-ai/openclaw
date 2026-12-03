@@ -101,6 +101,7 @@ export type DelegationDiagnosticReason =
   | "mint-held"
   | "mint-issued"
   | "mint-request-failed"
+  | "attachment-requester-owner-bound"
   | "attachment-requester-unproven"
   | "attachment-requester-route-unavailable";
 
@@ -204,6 +205,7 @@ export function remember<V>(tracked: Map<string, V>, key: string, value: V): voi
 
 export type Run = {
   agentId: string;
+  mailRequesterOwner?: string;
   /**
    * Counts every input that tried to take this run's proof, even one that found it already gone,
    * so a proof taken for a message the host then queued is given back only if nothing else was

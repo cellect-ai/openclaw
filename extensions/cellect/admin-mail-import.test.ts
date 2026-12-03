@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/core";
+import type { OpenClawPluginToolContext, PluginJsonValue } from "openclaw/plugin-sdk/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPluginRuntimeMock } from "../../src/plugin-sdk/test-helpers/plugin-runtime-mock.js";
 import { createTestPluginRegistry } from "../../src/plugins/registry-runtime.test-helpers.js";
@@ -20,6 +20,7 @@ import {
   mintBody,
   mints,
   plugin,
+  SANDBOXED,
   SESSION,
   thread,
   THREAD,
@@ -192,17 +193,30 @@ describe("Fi-admin mail attachment import", () => {
     });
   });
 
-  it.each(["current", "absent", "stale", "conflicting"] as const)(
+  it.each([
+    "current",
+    "other registry",
+    "other registry after settlement",
+    "other registry after new sender",
+    "other registry without native binding",
+    "absent",
+    "stale",
+    "conflicting",
+  ] as const)(
     "uses only the %s native Matrix invocation across the provider handoff",
     async (proof) => {
       vi.stubEnv("FI_THREADS_ENV_BY_ACCOUNT", JSON.stringify({ adminprod: "prod" }));
-      const turn = plugin();
+      const hostRunContext = new Map<string, PluginJsonValue>();
+      const turn = plugin({}, SANDBOXED, false, hostRunContext);
       if (proof !== "absent") {
         await turn.arrive(matrix.arrive);
         await turn.start(matrix.start);
       }
       respond();
-      const handoff = turn.runtimeContext("matrix", "fi-file-artifacts") as Handoff;
+      const providerRegistry = proof.startsWith("other registry")
+        ? plugin({}, SANDBOXED, false, hostRunContext)
+        : turn;
+      const handoff = providerRegistry.runtimeContext("matrix", "fi-file-artifacts") as Handoff;
       const host: OpenClawPluginToolContext = {
         runId: "run-1",
         agentId: "cellect-fi-admin",
@@ -233,7 +247,10 @@ describe("Fi-admin mail attachment import", () => {
         description: "Synthetic attachment provider",
         parameters: { type: "object" },
         async execute() {
-          const files = handoff.capture(projected, { importTo });
+          const files = handoff.capture(
+            proof === "other registry without native binding" ? host : projected,
+            { importTo },
+          );
           const result = await files.registerDownload(await download());
           return { content: [], details: result };
         },
@@ -245,13 +262,20 @@ describe("Fi-admin mail attachment import", () => {
         provider,
         host.assertInvocationCurrent,
         undefined,
-        host,
+        proof === "other registry without native binding" ? undefined : host,
       );
-      if (proof === "stale") {
+      if (proof === "stale" || proof === "other registry after settlement") {
         await turn.settle();
       }
+      if (proof === "other registry after new sender") {
+        await turn.arrive({
+          ...matrix.arrive,
+          messageId: "$new",
+          senderId: "@other:matrix.example",
+        });
+      }
       const result = execute.execute("fixture-tool-call", {});
-      if (proof === "current") {
+      if (proof === "current" || proof === "other registry") {
         expect((await result).details).toMatchObject({ documentId: "doc-1", sha256 });
         expect(mintBody()).toMatchObject({
           requesterMatrixUserId: "@admin:matrix.example",
