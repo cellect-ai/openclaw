@@ -22,6 +22,7 @@ import {
   isMatrixThreadNotCanonicalError,
 } from "../projection-execution.js";
 import type { LocationMessageEventContent } from "../sdk.js";
+import { getMatrixEventProjection } from "../sdk/event-helpers.js";
 import { RelationType } from "../send/types.js";
 import { normalizeMatrixUserId } from "./allowlist.js";
 import { createMatrixEventContextResolver } from "./event-context.js";
@@ -56,6 +57,7 @@ const RESTART_RECOVERY_TOMBSTONE_NOTICE =
   "This session ended during gateway restart recovery and cannot accept more messages. Send /new or /reset to start a replacement session.";
 const THREAD_NOT_CANONICAL_NOTICE =
   "I can only answer in the main conversation thread. Please ask there.";
+const OPERATOR_TURN_GRANT_KEY = "ai.cellect.operator_turn_grant";
 
 export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParams) {
   const {
@@ -132,6 +134,11 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
       if (event.unsigned?.redacted_because) {
         return;
       }
+      // Only Fi can authorize this marker. It is enough to queue the event for its own admission.
+      const originalContent = getMatrixEventProjection(event)?.originalContent ?? event.content;
+      const operatorGrant = originalContent?.[OPERATOR_TURN_GRANT_KEY];
+      const isOperatorTurn =
+        eventType === EventType.RoomMessage && typeof operatorGrant === "string";
       // Invitation publications are control-plane data, never a human prompt.
       if (
         eventType === EventType.RoomMessage &&
@@ -505,6 +512,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
               onSettled: () => draftController.cancelProgressDraft(),
             },
             replyOptions: {
+              ...(isOperatorTurn ? { queueModeOverride: "followup" as const } : {}),
               skillFilter: roomConfig?.skills,
               // Preserve explicit block streaming with draft previews: drafts update the live
               // block, while block deliveries finalize completed blocks as separate events.

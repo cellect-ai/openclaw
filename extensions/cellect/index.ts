@@ -43,6 +43,7 @@ import {
   isFiUserTurn,
   rememberWebchatContext,
   type ResolvedPluginConfig,
+  delegationTurnFor,
 } from "./fi-delegation.js";
 import {
   downloadedFiles,
@@ -540,9 +541,20 @@ export default definePluginEntry({
             ? onBehalfOfRequester(ctx.requester, adminAction)
             : (mailWakeRequester(ctx.sessionKey, ctx.requester?.senderId) ??
               onBehalfOfRequester(ctx.requester));
+          const origin =
+            !adminAction && requester && "requester_matrix_user_id" in requester
+              ? delegationTurnFor(api, ctx)
+              : undefined;
+          const turn =
+            origin &&
+            requester &&
+            "requester_matrix_user_id" in requester &&
+            origin.senderId === requester.requester_matrix_user_id
+              ? { roomId: origin.roomId, eventId: origin.eventId }
+              : undefined;
           const assertion =
             attributed && secret && requester && ctx.agentId
-              ? signOnBehalfOf({ secret, agentId: ctx.agentId, requester })
+              ? signOnBehalfOf({ secret, agentId: ctx.agentId, requester, turn })
               : undefined;
           // Same-environment operator calls retain the assertion-only fallback.
           // A selected different environment must either get its token or block.

@@ -47,6 +47,7 @@ export function signConversationRead(params: {
   sessionKey: string;
   requester: Requester;
   destination: Destination;
+  turn?: { roomId: string; eventId: string };
   nowSeconds?: number;
   jti?: string;
 }): string {
@@ -63,6 +64,7 @@ export function signConversationRead(params: {
       sessionKey: params.sessionKey,
       requester: params.requester,
       destination: params.destination,
+      ...(params.turn ? { turn: params.turn } : {}),
     }),
   );
   const signature = createHmac("sha256", params.secret)
@@ -218,6 +220,9 @@ export function createReadConversationTool(
         sessionKey,
         requester,
         destination,
+        ...(requester.channel === "matrix" && proof.turn
+          ? { turn: { roomId: proof.turn.roomId, eventId: proof.turn.eventId } }
+          : {}),
       });
       assertCurrent();
       const response = await fetch(

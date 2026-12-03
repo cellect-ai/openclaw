@@ -78,6 +78,7 @@ export function createMatrixEntitlementTurnCustody(
     }
     turn.authorization.abort();
     clearTimeout(turn.custodyTimer);
+    clearTimeout(turn.operatorLeaseTimer);
     turns.delete(runId);
     for (const child of turn.children) {
       retireTurn(child);
@@ -110,6 +111,7 @@ export function createMatrixEntitlementTurnCustody(
     }
     turn.settled = true;
     clearTimeout(turn.custodyTimer);
+    clearTimeout(turn.operatorLeaseTimer);
     turn.custodyTimer = setTimeout(
       () => turns.get(runId) === turn && retireTurn(runId),
       Math.max(0, Math.max(...bounds) - Date.now()),

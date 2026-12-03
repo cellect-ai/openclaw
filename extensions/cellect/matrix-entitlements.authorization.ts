@@ -40,6 +40,7 @@ export function createMatrixEntitlementAuthorization(
     policy?: true | "own-accounts" | "tenant-domain-admin",
     abortSignal?: AbortSignal,
     slackRequesterWorkspace = false,
+    leaseRecheck = false,
   ) => {
     const config = configFromRuntime(api);
     const connection = matrixConnection(config, turn.accountId);
@@ -65,7 +66,8 @@ export function createMatrixEntitlementAuthorization(
         ...(turn.mode === "voice"
           ? { mode: "voice", speakerMxid: turn.senderId, threadRootEventId: turn.threadRootEventId }
           : { eventId: turn.eventId }),
-        ...(policy ? { recheck: true, googleRequester: policy } : {}),
+        ...(leaseRecheck || policy ? { recheck: true } : {}),
+        ...(policy ? { googleRequester: policy } : {}),
         ...(slackRequesterWorkspace ? { slackRequesterWorkspace: true } : {}),
       }),
     };
@@ -272,6 +274,7 @@ export function createMatrixEntitlementAuthorization(
         return UNAVAILABLE;
       }
       turn.orgId = result.orgId;
+      if ("operatorTurn" in result && result.operatorTurn === true) turn.operatorTurn = true;
       noteAuthorship(turn, result);
       turn.privateSoleHuman = isPrivateSoleHuman(result) && parentPrivate(turn);
       if (requester) {
@@ -295,6 +298,41 @@ export function createMatrixEntitlementAuthorization(
     } catch {
       return UNAVAILABLE;
     }
+  };
+
+  const watchOperatorLease = (runId: string, turn: Turn) => {
+    if (!turn.operatorTurn || turn.operatorLeaseTimer) return;
+    const current = () =>
+      turns.get(runId) === turn &&
+      turn.admitted &&
+      !turn.settled &&
+      (!turn.parentRunId || childCurrent(turn));
+    const tick = async () => {
+      turn.operatorLeaseTimer = undefined;
+      if (!current()) return;
+      try {
+        turn.continuation?.assertCurrent();
+        const response = await requestAuthorization(turn, undefined, undefined, false, true);
+        const result: unknown = response.ok ? await response.json() : undefined;
+        if (!current()) return;
+        if (
+          response.status === 403 ||
+          (response.ok &&
+            (!isAuthorizedProof(api, turn, result) ||
+              !("operatorTurn" in result) ||
+              result.operatorTurn !== true))
+        ) {
+          retireTurn(runId);
+          return;
+        }
+      } catch {
+        // A temporary outage cannot extend authority. Fi independently
+        // expires the lease and every tool still checks its live permissions.
+      }
+      if (current()) watchOperatorLease(runId, turn);
+    };
+    turn.operatorLeaseTimer = setTimeout(() => void tick(), 5 * 60_000);
+    turn.operatorLeaseTimer.unref?.();
   };
 
   /**
@@ -408,7 +446,8 @@ export function createMatrixEntitlementAuthorization(
       };
     }
     child.admitted = true;
+    watchOperatorLease(runId, child);
     return undefined;
   };
-  return { capture, authorize, admitChild };
+  return { capture, authorize, admitChild, watchOperatorLease };
 }
