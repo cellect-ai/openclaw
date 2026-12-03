@@ -663,7 +663,7 @@ describe("slackPlugin outbound", () => {
     ["inherited child", "1712345688.654321", THREAD_TS, undefined, false, THREAD_TS],
     ["off with thread", "9999999999.999999", THREAD_TS, off, undefined, THREAD_TS],
   ] as const)(
-    "resolves %s reply transport",
+    "preserves the physical thread in the durable route for %s",
     (_name, replyToId, threadId, replyDelivery, replyToIsExplicit, expected) => {
       expect(
         threading.resolveReplyTransport!({
@@ -673,7 +673,7 @@ describe("slackPlugin outbound", () => {
           replyDelivery,
           replyToIsExplicit,
         }),
-      ).toEqual({ replyToId: expected, threadId: null });
+      ).toEqual({ replyToId: expected, threadId: expected });
     },
   );
 

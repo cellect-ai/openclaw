@@ -139,6 +139,13 @@ export function plugin(
   const info = vi.fn();
   const runContexts = new Map<string, PluginJsonValue>();
   const runtimeContexts = vi.fn();
+  const runtimeContext = (channelId: string, capability: string) =>
+    (
+      runtimeContexts.mock.calls as Array<
+        [{ channelId: string; capability: string; context: unknown }]
+      >
+    ).find(([entry]) => entry.channelId === channelId && entry.capability === capability)?.[0]
+      .context;
   const tools: Parameters<OpenClawPluginApi["registerTool"]>[0][] = [];
   let toolCallNumber = 0;
   fiUserPlugin.register?.(
@@ -180,7 +187,11 @@ export function plugin(
       },
       runtime: {
         channel: {
-          runtimeContexts: { register: runtimeContexts },
+          runtimeContexts: {
+            register: runtimeContexts,
+            get: ({ channelId, capability }: { channelId: string; capability: string }) =>
+              runtimeContext(channelId, capability),
+          },
           ...(outbound ? { outbound: { loadAdapter: async () => ({ sendText }) } } : {}),
         },
       } as unknown as OpenClawPluginApi["runtime"],
@@ -279,13 +290,7 @@ export function plugin(
         },
       ) as Promise<Rewrite>,
     /** The context the plugin registered for one channel capability. */
-    runtimeContext: (channelId: string, capability: string) =>
-      (
-        runtimeContexts.mock.calls as Array<
-          [{ channelId: string; capability: string; context: unknown }]
-        >
-      ).find(([entry]) => entry.channelId === channelId && entry.capability === capability)?.[0]
-        .context,
+    runtimeContext,
     /** What the plugin registered with the host. */
     registered: () => ({
       hooks: [...hooks].flatMap(([name, handlers]) => handlers.map(() => name)).toSorted(),

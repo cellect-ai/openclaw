@@ -614,6 +614,11 @@ describe("requester yield ownership", () => {
       // Only an accepted yield arms the exit to resume this run.
       expect(onYield).toHaveBeenCalledTimes(expected === "yielded" ? 1 : 0);
       expect(process.resumesYieldedRun).toBe(expected === "yielded" ? true : undefined);
+      if (expected === "yielded") {
+        expect(onYield).toHaveBeenCalledWith(expect.any(String), undefined, undefined, {
+          execCompletionArmed: true,
+        });
+      }
     },
   );
 

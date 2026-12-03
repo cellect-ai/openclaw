@@ -1086,7 +1086,8 @@ const configs: UserConfig[] = [
           ? Object.fromEntries(
               Object.entries(runtimeProcessWorkerDependencies).map(([key, source]) => [
                 "worker/" + key,
-                source,
+                // Resolve dependency inputs inside this checkout even in nested worktrees.
+                path.resolve(repoRoot, source),
               ]),
             )
           : {}),

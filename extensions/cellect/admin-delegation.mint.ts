@@ -425,6 +425,7 @@ export function createAdminDelegationMint(
           agentId: FI_ADMIN_DELEGATION_AGENT_ID,
           mailWakeEnvironment: ctx.hostMailWakeEnvironment,
           signal: AbortSignal.timeout(budget),
+          expectedSlackRequesterEmail: run.slackOperatorRequesterEmail,
           ...("requesterMatrixUserId" in body
             ? { turn: delegationTurnFor(api, ctx) ?? matrixOriginTurn(run) }
             : {}),
@@ -438,6 +439,12 @@ export function createAdminDelegationMint(
         // Other operator commands retain their existing execution path.
         if (operatorProof && !credential) {
           return undefined;
+        }
+        if (run.slackOperatorRequesterEmail && !credential) {
+          return {
+            block: true,
+            blockReason: "Fi could not verify the named Slack requester for this command.",
+          };
         }
         const token: unknown = credential?.token;
         const expiresAt: unknown = credential?.expiresAt;
@@ -632,6 +639,7 @@ export function createAdminDelegationMint(
           requesterSenderId: requester.requester_slack_user_id,
           ...mailWakeDelegationContext(ctx),
         },
+        expectedSlackRequesterEmail: run.slackOperatorRequesterEmail,
       };
     }
     if ("requester_email" in requester) {

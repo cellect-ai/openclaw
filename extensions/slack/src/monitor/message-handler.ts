@@ -91,7 +91,10 @@ export function createSlackMessageHandler(params: {
     buildKey: (entry) =>
       buildSlackDebounceKey(entry.message, ctx.accountId, entry.opts.eventScope?.teamId),
     shouldDebounce: (entry) =>
-      !entry.retry && !entry.opts.eventScope && shouldDebounceSlackMessage(entry.message, ctx.cfg),
+      !entry.retry &&
+      !entry.opts.eventScope &&
+      !entry.opts.operatorTurn &&
+      shouldDebounceSlackMessage(entry.message, ctx.cfg),
     onFlush: (entries, createFlush) =>
       createFlush({
         lifecycle: {
@@ -284,7 +287,17 @@ export function createSlackMessageHandler(params: {
                   releaseClaims();
                   return;
                 }
-                await turnAdoptionLifecycle?.onSessionRouted?.(prepared.route.sessionKey);
+                if (lastOpts.operatorTurn) {
+                  if (prepared.route.agentId !== lastOpts.operatorTurn.agentId) {
+                    throw new Error("Slack operator turn resolved to a different agent");
+                  }
+                  const sessionKey = prepared.ctxPayload.SessionKey ?? prepared.route.sessionKey;
+                  await turnAdoptionLifecycle?.onSessionRouted?.(sessionKey);
+                  await lastOpts.operatorTurn.authorize(sessionKey);
+                  admissionLifecycle.abortSignal.throwIfAborted();
+                } else {
+                  await turnAdoptionLifecycle?.onSessionRouted?.(prepared.route.sessionKey);
+                }
                 const deferredHeartbeatIntervals = [
                   turnAdoptionLifecycle?.deferredHeartbeatIntervalMs,
                   admissionLifecycle.deferredHeartbeatIntervalMs,
@@ -451,7 +464,10 @@ export function createSlackMessageHandler(params: {
     // Pending-key tracking and enqueue must agree even if flushing another key awaits.
     const debounceMs = resolveInboundDebounceMs({ cfg: readConfig(), channel: "slack" });
     const canDebounce =
-      !opts.eventScope && debounceMs > 0 && shouldDebounceSlackMessage(resolvedMessage, ctx.cfg);
+      !opts.eventScope &&
+      !opts.operatorTurn &&
+      debounceMs > 0 &&
+      shouldDebounceSlackMessage(resolvedMessage, ctx.cfg);
     if (!canDebounce && conversationKey) {
       const pendingKeys = pendingTopLevelDebounceKeys.get(conversationKey);
       if (pendingKeys && pendingKeys.size > 0) {
