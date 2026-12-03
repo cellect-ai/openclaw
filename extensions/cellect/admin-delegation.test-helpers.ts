@@ -131,13 +131,13 @@ export function plugin(
   host: Record<string, unknown> = SANDBOXED,
   /** Give the runtime an outbound adapter that records into `sendText`. */
   outbound = false,
+  runContexts = new Map<string, PluginJsonValue>(),
 ) {
   const hooks = new Map<string, Array<(event: never, context: never) => unknown>>();
   const middleware = vi.fn();
   const subscriptions: PluginAgentEventSubscriptionRegistration[] = [];
   const warn = vi.fn();
   const info = vi.fn();
-  const runContexts = new Map<string, PluginJsonValue>();
   const runtimeContexts = vi.fn();
   const runtimeContext = (channelId: string, capability: string) =>
     (
@@ -225,7 +225,8 @@ export function plugin(
               : registration;
         return result ? (Array.isArray(result) ? result : [result]) : [];
       }),
-    diagnosticRunContextSize: () => runContexts.size,
+    diagnosticRunContextSize: () =>
+      [...runContexts.keys()].filter((key) => key.endsWith(":admin-delegation-diagnostics")).length,
     /** Input the host accepts for the session without dispatching it: an injection into a run. */
     inject: (overrides: Record<string, unknown> = {}) =>
       hook(

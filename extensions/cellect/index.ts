@@ -387,7 +387,7 @@ export default definePluginEntry({
       isAdminAgent: (agentId) =>
         agentId?.toLowerCase() === FI_ADMIN_DELEGATION_AGENT_ID &&
         agentId.toLowerCase() === configFromRuntime(api).adminAgentId.toLowerCase(),
-      provenToolRequester: (context) => adminDelegation.provenToolRequester(context, true),
+      provenAttachmentRequester: adminDelegation.provenAttachmentRequester,
     });
     const projectionConnection = () => {
       const config = configFromRuntime(api);

@@ -19,6 +19,7 @@ import {
   continuationCurrent,
   type Inbound,
 } from "./admin-delegation.shared.js";
+import { createAdminMailRequesterOwner } from "./admin-mail-requester-owner.js";
 import {
   configFromRuntime,
   isAdminAgent,
@@ -36,6 +37,7 @@ import {
   forgetProjectedMatrixSession,
   rememberProjectedMatrixRun,
 } from "./projected-matrix-runs.js";
+import type { RequesterProofReader } from "./requester-proof.js";
 import { isSlackOperatorEvent, slackOperatorArrivalProof } from "./slack-operator-turn.js";
 
 /**
@@ -132,6 +134,11 @@ export function registerAdminDelegation(
     }
     pendingNotices.delete(sessionKey);
   };
+  const forgetRun = (runId: string) => {
+    mailRequesterOwner.retire(runId, runs.get(runId));
+    runs.delete(runId);
+    forgetProjectedMatrixRun(runId);
+  };
   const reset = () => {
     for (const key of pendingNotices.keys()) {
       cancelNotices(key);
@@ -140,7 +147,9 @@ export function registerAdminDelegation(
     queuedBySteerGate.clear();
     strippedByArrival.clear();
     arrivals.clear();
-    runs.clear();
+    for (const runId of runs.keys()) {
+      forgetRun(runId);
+    }
     fiUserReplies.clear();
     forgetAllProjectedMatrixRuns();
   };
@@ -165,6 +174,20 @@ export function registerAdminDelegation(
     sandboxKey,
     diagnose,
   });
+  const mailRequesterOwner = createAdminMailRequesterOwner(
+    api,
+    (context) => provenToolRequester(context, true),
+    (context) => diagnose(context, "attachment-requester-owner-bound"),
+  );
+  const provenAttachmentRequester = (
+    context: Parameters<RequesterProofReader>[0],
+    hostBoundMatrix: boolean,
+  ) => {
+    const { runId } = context;
+    return hostBoundMatrix && runId && !runs.has(runId)
+      ? mailRequesterOwner.read(runId, context)
+      : provenToolRequester(context, true);
+  };
   api.agent.events.registerAgentEventSubscription({
     id: "admin-delegation-turn-retirement",
     streams: ["lifecycle", "sandbox_process"],
@@ -203,8 +226,7 @@ export function registerAdminDelegation(
         if (settled?.notice) {
           scheduleNotice(settled.sessionKey, settled.notice);
         }
-        runs.delete(event.runId);
-        forgetProjectedMatrixRun(event.runId);
+        forgetRun(event.runId);
       }
     },
   });
@@ -213,8 +235,7 @@ export function registerAdminDelegation(
     dispose: reset,
     cleanup: ({ runId, sessionKey }) => {
       if (runId) {
-        runs.delete(runId);
-        forgetProjectedMatrixRun(runId);
+        forgetRun(runId);
       } else if (sessionKey) {
         const key = sessionKey.toLowerCase();
         cancelNotices(key);
@@ -224,7 +245,7 @@ export function registerAdminDelegation(
         forgetProjectedMatrixSession(key);
         for (const [id, run] of runs) {
           if (run.sessionKey === key) {
-            runs.delete(id);
+            forgetRun(id);
           }
         }
       } else {
@@ -483,6 +504,9 @@ export function registerAdminDelegation(
         run.sender = sender;
         if (operatorArrival) {
           run.slackOperatorRequesterEmail = operatorArrival.requesterEmail;
+        }
+        if (context.channel === "matrix" && rest.startsWith("matrix:")) {
+          mailRequesterOwner.publish(runId, run);
         }
         if (sourceReply && sourceOrigin && typeof origin?.chat?.eventId === "string") {
           const roomId = arrived.sourceRooms.get(origin.chat.eventId);
@@ -845,6 +869,7 @@ export function registerAdminDelegation(
     decidesAfterMint,
     mint,
     provenToolRequester,
+    provenAttachmentRequester,
   };
 }
 

@@ -198,7 +198,10 @@ export function registerFileArtifactRuntime(
   api: OpenClawPluginApi,
   admin?: {
     isAdminAgent: (agentId: string | undefined) => boolean;
-    provenToolRequester: RequesterProofReader;
+    provenAttachmentRequester: (
+      context: Parameters<RequesterProofReader>[0],
+      hostBoundMatrix: boolean,
+    ) => ReturnType<RequesterProofReader>;
   },
 ) {
   for (const channelId of ["matrix", "slack", "webchat"]) {
@@ -249,7 +252,8 @@ export function registerFileArtifactRuntime(
                   "hostHookFiEnvironment",
                 ] as const
               ).some((key) => context[key] !== undefined && context[key] !== native[key]);
-            if (conflicts || !admin.provenToolRequester(requesterContext)) {
+            const proven = () => admin.provenAttachmentRequester(requesterContext, !!native);
+            if (conflicts || !proven()) {
               throw new Error(
                 "Importing a mail attachment needs this turn's verified requester. Nothing was downloaded or imported.",
               );
@@ -262,12 +266,7 @@ export function registerFileArtifactRuntime(
             requesterContext.assertInvocationCurrent();
             return {
               registerDownload: (input: Parameters<typeof importMailAttachment>[3]) =>
-                importMailAttachment(
-                  requesterContext,
-                  destination,
-                  () => admin.provenToolRequester(requesterContext),
-                  input,
-                ),
+                importMailAttachment(requesterContext, destination, proven, input),
             };
           }
           throw new Error(
