@@ -13,6 +13,7 @@ import { resolveMemoryCapabilityRegistration } from "./memory-state.js";
 import { capturePluginLifecycleAuthority } from "./registry-lifecycle.js";
 import type { PluginRegistry, PluginToolRegistration } from "./registry-types.js";
 import { withPluginRuntimePluginScope } from "./runtime/gateway-request-scope.js";
+import { withPluginToolInvocationContext } from "./runtime/tool-invocation-context.js";
 import { copyPluginToolMeta } from "./tool-metadata.js";
 import type { OpenClawPluginToolContext } from "./types.js";
 
@@ -49,6 +50,7 @@ export function bindPluginToolCallbacks(
   tool: AnyAgentTool,
   assertInvocationCurrent?: () => void,
   memoryAudience?: OpenClawPluginToolContext["memoryAudience"],
+  nativeContext?: OpenClawPluginToolContext,
 ): AnyAgentTool {
   const record = registry.plugins.find((candidate) => candidate.id === entry.pluginId);
   const authority = capturePluginLifecycleAuthority(registry, record, { scopedRuntime: true });
@@ -93,7 +95,9 @@ export function bindPluginToolCallbacks(
   };
   const callbacks = {
     execute: (...args: Parameters<AnyAgentTool["execute"]>) =>
-      runWithPluginToolInvocationSource(() => executeBound(...args)),
+      runWithPluginToolInvocationSource(() =>
+        withPluginToolInvocationContext(tool.name, nativeContext, () => executeBound(...args)),
+      ),
     ...(prepare
       ? { prepareArguments: (args: unknown) => invoke(() => prepare.call(tool, args)) }
       : {}),
@@ -183,6 +187,8 @@ export function createPluginToolFactoryResolver(logError: (message: string) => v
     ) {
       let resolved: ReturnType<PluginToolRegistration["factory"]> = null;
       let failed = false;
+      // Keep the host's invocation facts separate from the object a provider receives.
+      const nativeInvocationContext = ctx.messageChannel === "matrix" ? { ...ctx } : undefined;
       const factoryStartedAt = Date.now();
       try {
         resolved = entry.factory(ctx);
@@ -210,7 +216,7 @@ export function createPluginToolFactoryResolver(logError: (message: string) => v
         resultCount: failed || !resolved ? 0 : Array.isArray(resolved) ? resolved.length : 1,
         optional: entry.optional,
       });
-      return { resolved, failed };
+      return { resolved, failed, nativeInvocationContext };
     },
     report() {
       const last = factoryTimings.at(-1);

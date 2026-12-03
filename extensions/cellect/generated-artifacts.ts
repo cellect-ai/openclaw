@@ -1,7 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import JSZip from "jszip";
-import type { OpenClawPluginApi, OpenClawPluginToolContext } from "openclaw/plugin-sdk/core";
+import {
+  readMatrixPluginToolInvocation,
+  type OpenClawPluginApi,
+  type OpenClawPluginToolContext,
+} from "openclaw/plugin-sdk/core";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { root } from "openclaw/plugin-sdk/file-access-runtime";
 import { jsonResult } from "openclaw/plugin-sdk/tool-results";
@@ -194,7 +198,10 @@ export function registerFileArtifactRuntime(
   api: OpenClawPluginApi,
   admin?: {
     isAdminAgent: (agentId: string | undefined) => boolean;
-    provenToolRequester: RequesterProofReader;
+    provenAttachmentRequester: (
+      context: Parameters<RequesterProofReader>[0],
+      hostBoundMatrix: boolean,
+    ) => ReturnType<RequesterProofReader>;
   },
 ) {
   for (const channelId of ["matrix", "slack", "webchat"]) {
@@ -224,19 +231,42 @@ export function registerFileArtifactRuntime(
               );
             }
             const destination = mailImportDestination(request.importTo);
-            if (!admin.provenToolRequester(context)) {
+            // Mail is a separate plugin: its handoff can omit native tool-context fields.
+            // Use the actual invocation's Matrix facts, never session history or tool arguments.
+            const native = readMatrixPluginToolInvocation("m365_mail");
+            const requesterContext = native ?? context;
+            const conflicts =
+              native &&
+              (
+                [
+                  "agentId",
+                  "agentAccountId",
+                  "messageChannel",
+                  "requesterSenderId",
+                  "runId",
+                  "sessionKey",
+                  "sessionId",
+                  "hookSourceLockCapability",
+                  "hookMailWakeSessionKey",
+                  "hostMailWakeEnvironment",
+                  "hostHookFiEnvironment",
+                ] as const
+              ).some((key) => context[key] !== undefined && context[key] !== native[key]);
+            const proven = () => admin.provenAttachmentRequester(requesterContext, !!native);
+            if (conflicts || !proven()) {
               throw new Error(
                 "Importing a mail attachment needs this turn's verified requester. Nothing was downloaded or imported.",
               );
             }
+            if (!requesterContext.assertInvocationCurrent) {
+              throw new Error(
+                "Importing a mail attachment requires a current host-bound invocation. Nothing was downloaded.",
+              );
+            }
+            requesterContext.assertInvocationCurrent();
             return {
               registerDownload: (input: Parameters<typeof importMailAttachment>[3]) =>
-                importMailAttachment(
-                  context,
-                  destination,
-                  () => admin.provenToolRequester(context),
-                  input,
-                ),
+                importMailAttachment(requesterContext, destination, proven, input),
             };
           }
           throw new Error(

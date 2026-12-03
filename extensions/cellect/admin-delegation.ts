@@ -15,10 +15,12 @@ import {
   type NoticeRoute,
   INJECTED_NOTICE,
   remember,
+  trimTrackedSet,
   type Run,
   continuationCurrent,
   type Inbound,
 } from "./admin-delegation.shared.js";
+import { createAdminMailRequesterOwner } from "./admin-mail-requester-owner.js";
 import {
   configFromRuntime,
   isAdminAgent,
@@ -116,14 +118,6 @@ export function registerAdminDelegation(
    * input can have changed what a run does, and a queued one runs on its own proof.
    */
   const strippedByArrival = new Map<string, Array<[Run, string, number]>>();
-  const trimSet = (set: Set<string>, max: number): void => {
-    for (const oldest of set) {
-      if (set.size <= max) {
-        break;
-      }
-      set.delete(oldest);
-    }
-  };
   /** Notices waiting out NOTICE_GRACE_MS after their run settled, by session. */
   const pendingNotices = new Map<string, Set<ReturnType<typeof setTimeout>>>();
   const cancelNotices = (sessionKey: string): void => {
@@ -131,6 +125,11 @@ export function registerAdminDelegation(
       clearTimeout(timer);
     }
     pendingNotices.delete(sessionKey);
+  };
+  const forgetRun = (runId: string) => {
+    mailRequesterOwner.retire(runId, runs.get(runId));
+    runs.delete(runId);
+    forgetProjectedMatrixRun(runId);
   };
   const reset = () => {
     for (const key of pendingNotices.keys()) {
@@ -140,7 +139,9 @@ export function registerAdminDelegation(
     queuedBySteerGate.clear();
     strippedByArrival.clear();
     arrivals.clear();
-    runs.clear();
+    for (const runId of runs.keys()) {
+      forgetRun(runId);
+    }
     fiUserReplies.clear();
     forgetAllProjectedMatrixRuns();
   };
@@ -165,6 +166,12 @@ export function registerAdminDelegation(
     sandboxKey,
     diagnose,
   });
+  const mailRequesterOwner = createAdminMailRequesterOwner(
+    api,
+    runs,
+    provenToolRequester,
+    diagnose,
+  );
   api.agent.events.registerAgentEventSubscription({
     id: "admin-delegation-turn-retirement",
     streams: ["lifecycle", "sandbox_process"],
@@ -203,8 +210,7 @@ export function registerAdminDelegation(
         if (settled?.notice) {
           scheduleNotice(settled.sessionKey, settled.notice);
         }
-        runs.delete(event.runId);
-        forgetProjectedMatrixRun(event.runId);
+        forgetRun(event.runId);
       }
     },
   });
@@ -213,8 +219,7 @@ export function registerAdminDelegation(
     dispose: reset,
     cleanup: ({ runId, sessionKey }) => {
       if (runId) {
-        runs.delete(runId);
-        forgetProjectedMatrixRun(runId);
+        forgetRun(runId);
       } else if (sessionKey) {
         const key = sessionKey.toLowerCase();
         cancelNotices(key);
@@ -224,7 +229,7 @@ export function registerAdminDelegation(
         forgetProjectedMatrixSession(key);
         for (const [id, run] of runs) {
           if (run.sessionKey === key) {
-            runs.delete(id);
+            forgetRun(id);
           }
         }
       } else {
@@ -484,6 +489,7 @@ export function registerAdminDelegation(
         if (operatorArrival) {
           run.slackOperatorRequesterEmail = operatorArrival.requesterEmail;
         }
+        mailRequesterOwner.publish(runId, run, context.channel, rest);
         if (sourceReply && sourceOrigin && typeof origin?.chat?.eventId === "string") {
           const roomId = arrived.sourceRooms.get(origin.chat.eventId);
           if (roomId) {
@@ -758,7 +764,7 @@ export function registerAdminDelegation(
         return false;
       }
       queuedBySteerGate.add(`${session.sessionKey}\0${eventId}`);
-      trimSet(queuedBySteerGate, MAX_TRACKED);
+      trimTrackedSet(queuedBySteerGate);
       for (const run of live) {
         if (run.notice?.messageId === eventId) {
           delete run.notice;
@@ -845,6 +851,7 @@ export function registerAdminDelegation(
     decidesAfterMint,
     mint,
     provenToolRequester,
+    provenAttachmentRequester: mailRequesterOwner.prove,
   };
 }
 
