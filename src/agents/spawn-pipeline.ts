@@ -49,6 +49,7 @@ export function summarizeSpawnError(error: unknown): string {
 type SpawnPipelineParams<TState> = {
   adapter: SpawnBackendAdapter<TState>;
   assertActive?: () => void;
+  withRequesterAuthority?: <T>(run: () => T) => T;
   admissionReservation?: { release: () => void };
   buildRegistration: (state: TState, runId: string) => RegisterSubagentRunInput;
   hookRunner?: SubagentLifecycleHookRunner | null;
@@ -84,6 +85,9 @@ export async function runSpawnPipeline<TState>(
         withExecRequestOwners(
           {
             assertCurrent: params.assertActive,
+            ...(params.withRequesterAuthority
+              ? { withRequesterAuthority: params.withRequesterAuthority }
+              : {}),
             retainOwnership: (scope) => {
               registrationScope = scope;
               params.adapter.retainRegistrationScope?.(scope);

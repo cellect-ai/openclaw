@@ -550,6 +550,136 @@ export function captureRequesterFollowupContinuationCaller(
     : undefined;
 }
 
+export type PreparedRequesterFollowupAuthority = {
+  assertCurrent(): void;
+  bind(params: {
+    entry: SubagentRunRecord;
+    runs: ReadonlyMap<string, SubagentRunRecord>;
+  }): void;
+  release(): void;
+};
+
+/** Capture requester owner authority before registering a non-yielded child that wakes its parent. */
+export async function prepareRequesterFollowupAuthority(params: {
+  requesterTurnRunId: string;
+  requesterAgentId?: string;
+  requesterSessionKey: string;
+  requesterSessionId: string;
+  sourceSessionKey: string;
+}): Promise<PreparedRequesterFollowupAuthority | undefined> {
+  const requesterAgentId = params.requesterAgentId;
+  if (!requesterAgentId) {
+    return undefined;
+  }
+  const capture = captureActiveRequesterContinuationAuthority({
+    runId: params.requesterTurnRunId,
+    sessionKey: params.requesterSessionKey,
+    agentId: requesterAgentId,
+  });
+  if (!capture?.requesterOwner || capture.sessionId !== params.requesterSessionId) {
+    return undefined;
+  }
+  const sessionFacts = await prepareSessionMutationFacts({
+    cfg: getRuntimeConfig(),
+    sessionKey: params.requesterSessionKey,
+    agentId: requesterAgentId,
+    allowMissing: true,
+    followLifecycle: true,
+  });
+  let factsReleased = false;
+  const releaseFacts = () => {
+    if (factsReleased) {
+      return;
+    }
+    factsReleased = true;
+    sessionFacts.release();
+  };
+  try {
+    if (!capture.isActive()) {
+      releaseFacts();
+      return undefined;
+    }
+    const initial = sessionFacts.readCurrent(getRuntimeConfig()).target;
+    if (
+      !initial?.entry ||
+      initial.entry.sessionId !== params.requesterSessionId ||
+      initial.entry.archivedAt !== undefined
+    ) {
+      releaseFacts();
+      return undefined;
+    }
+    const sessionLifecycleRevision = initial.entry.lifecycleRevision;
+    const isSessionCurrent = () => {
+      try {
+        const current = sessionFacts.readCurrent(getRuntimeConfig()).target;
+        return Boolean(
+          current?.entry &&
+          current.entry.sessionId === params.requesterSessionId &&
+          current.entry.lifecycleRevision === sessionLifecycleRevision &&
+          current.entry.archivedAt === undefined,
+        );
+      } catch {
+        return false;
+      }
+    };
+    const authority: RequesterCronAuthority = {
+      kind: "followup",
+      requesterTurnRunId: params.requesterTurnRunId,
+      requesterAgentId,
+      requesterSessionKey: params.requesterSessionKey,
+      requesterSessionId: params.requesterSessionId,
+      sourceSessionKey: params.sourceSessionKey,
+      requesterOwner: capture.requesterOwner,
+      managementEntitlement: capture.managementEntitlement,
+      lifecycleGeneration: capture.lifecycleGeneration,
+      sessionLifecycleRevision,
+      isFollowupCurrent: isSessionCurrent,
+      releaseFollowup: releaseFacts,
+      active: true,
+    };
+    const session = state.bySession.get(params.requesterSessionKey) ?? new Set();
+    session.add(authority);
+    state.bySession.set(params.requesterSessionKey, session);
+    return {
+      assertCurrent: () => {
+        if (!capture.isActive() || !isCurrent(authority)) {
+          throw new Error("Requester followup authority retired before spawn registration");
+        }
+      },
+      bind({ entry, runs }) {
+        if (
+          authority.binding ||
+          authority.admittedRunId !== undefined ||
+          !capture.isActive() ||
+          !isCurrent(authority) ||
+          !isSameSubagentRunOwner(runs.get(entry.runId), entry) ||
+          entry.requesterSessionKey !== authority.requesterSessionKey ||
+          entry.requesterAgentId !== authority.requesterAgentId ||
+          entry.completionRequesterSessionId !== authority.requesterSessionId ||
+          entry.childSessionKey !== authority.sourceSessionKey
+        ) {
+          throw new Error("Requester followup authority does not own this child completion");
+        }
+        const key = getSubagentRunRuntimeKey(entry);
+        const previous = state.byEntry.get(key);
+        if (previous && previous !== authority) {
+          discard(previous);
+        }
+        authority.binding = { entry, runs };
+        state.byEntry.set(key, authority);
+      },
+      release: () => {
+        if (authority.admittedRunId === undefined && !authority.binding) {
+          discard(authority);
+        }
+      },
+    };
+  } catch (error) {
+    releaseFacts();
+    throw error;
+  }
+}
+
 /** Child followup results return the captured owner only to their exact requester. */
 export function captureRequesterFollowupAuthority(params: {
   requesterTurnRunId: string;

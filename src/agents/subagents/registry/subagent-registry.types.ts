@@ -271,6 +271,8 @@ export type SubagentRegistrationScope = {
 export type RegisterSubagentRunOptions = {
   /** In-process receipt owner, never persisted or recovered from a run ID. */
   requesterRunInstance?: OperationalRunInstanceRef;
+  /** Retain the caller's admitted requester authority across spawn preparation. */
+  withRequesterAuthority?: <T>(run: () => T) => T;
   /** An accepted dispatch replay retains its original completion owner and waiter. */
   acceptedRunReplay?: true;
   assertCurrent?: () => void;

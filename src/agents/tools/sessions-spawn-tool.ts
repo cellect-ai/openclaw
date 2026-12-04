@@ -17,6 +17,7 @@ import {
   mergeAcceptedSessionSpawnsForRun,
   normalizeAcceptedSessionSpawnResult,
 } from "../accepted-session-spawn.js";
+import { bindRequesterYieldCronAuthority } from "../cron-creator-authority-context.js";
 import {
   findAcpUnsupportedInheritedToolAllow,
   findAcpUnsupportedInheritedToolDeny,
@@ -136,6 +137,9 @@ export function createSessionsSpawnTool(
     runId: opts?.requesterTurnRunId,
     sessionId: opts?.expectedParentSessionId,
   });
+  const withToolRequesterAuthority = bindRequesterYieldCronAuthority(
+    opts?.requesterTurnRunId ?? opts?.requesterRunId,
+  );
   const effectiveConfig = opts?.config ?? getRuntimeConfig();
   const acpAvailable = isAcpRuntimeSpawnAvailable({
     config: effectiveConfig,
@@ -487,6 +491,9 @@ export function createSessionsSpawnTool(
           cleanup,
           expectsCompletionMessage,
         } as const;
+        const withRequesterAuthority =
+          bindRequesterYieldCronAuthority(opts?.requesterTurnRunId ?? opts?.requesterRunId) ??
+          withToolRequesterAuthority;
         const inheritedSpawnContext = () => ({
           assertActive,
           onSpawnEffectsStart,
@@ -495,6 +502,7 @@ export function createSessionsSpawnTool(
           gitContributorProfileId: opts?.gitContributorProfileId,
           expectedParentSessionId: opts?.expectedParentSessionId,
           requesterTurnRunId: opts?.requesterTurnRunId,
+          withRequesterAuthority,
           completionOwnerKey: opts?.completionOwnerKey,
           requesterAgentIdOverride: opts?.requesterAgentIdOverride,
           agentChannel: opts?.agentChannel,

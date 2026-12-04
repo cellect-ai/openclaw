@@ -531,6 +531,7 @@ export async function spawnSubagentDirect(
       ...withExecRequestOwners({}, readExecRequestOwners(ctx)),
       adapter,
       assertActive,
+      withRequesterAuthority: ctx.withRequesterAuthority,
       admissionReservation,
       progressOrigin,
       progressSessionKey: requesterInternalKey,

@@ -60,6 +60,8 @@ export type SpawnSubagentContext = SpawnedToolContext &
     senderIsOwner?: boolean;
     expectedParentSessionId?: string;
     requesterTurnRunId?: string;
+    /** Retain the caller's admitted requester authority across spawn preparation. */
+    withRequesterAuthority?: <T>(run: () => T) => T;
     /** Host-only SDK provenance, never accepted from model/plugin spawn arguments. */
     nativePluginOwner?: import("../registry/subagent-registry.types.js").SubagentRunRecord["nativePluginOwner"];
     /** Host-captured plugin profile, never read from tool arguments. */
