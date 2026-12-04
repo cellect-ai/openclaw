@@ -6,6 +6,8 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { inspectLegacyRequesterRecovery } from "../../../config/sessions/legacy-requester-recovery.js";
+import { SessionStoreMigrationRequiredError } from "../../../config/sessions/migration-required.js";
 import { validateSessionId } from "../../../config/sessions/paths.js";
 import { admitCanonicalSessionEntry } from "../../../config/sessions/session-entry-json.js";
 import {
@@ -183,6 +185,8 @@ export function migrateLegacySessionRunOutcome(
   updatedAt: unknown = value.updatedAt,
   options: { preserveTerminalRestartCustody?: boolean } = {},
 ): Record<string, unknown> {
+  const requesterRecovery = inspectLegacyRequesterRecovery(value);
+  if (requesterRecovery) throw new SessionStoreMigrationRequiredError(requesterRecovery.warning);
   const tombstone = inspectLegacyRestartTombstone(value);
   if (
     tombstone &&
@@ -264,6 +268,8 @@ export function migrateLegacySessionEntryState(
   updatedAt: unknown = value.updatedAt,
   options: { preserveTerminalRestartCustody?: boolean } = {},
 ): SessionEntryStateRepair {
+  const requesterRecovery = inspectLegacyRequesterRecovery(value);
+  if (requesterRecovery) throw new SessionStoreMigrationRequiredError(requesterRecovery.warning);
   const next = { ...value };
   const numericChanges: SessionEntryNumericSnapshot = {};
   let repairedIsoEndedAt = false;

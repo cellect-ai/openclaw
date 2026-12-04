@@ -36,6 +36,7 @@ import type { ResolvedToolPromptFinalizer } from "../../resolved-tool-prompt.typ
 import type { AgentRunSessionTarget } from "../../run-session-target.types.js";
 import type { EmbeddedRunTrigger } from "../../run-trigger.js";
 import type { PromptMode } from "../../system-prompt.types.js";
+import type { SkillWorkshopWorkspaceAuthoring } from "../../../skills/workshop-host/workspace-authoring.types.js";
 import type { EmbeddedAgentExecutionPhaseInfo } from "../execution-phase.js";
 import type { SessionForkRequest } from "../session-fork-request.js";
 import type { BlockReplyFlushContext } from "../types.js";
@@ -120,6 +121,12 @@ export type RunEmbeddedAgentParams = Pick<
   retryTransientErrors?: boolean;
   /** Disable trajectory persistence for auxiliary runs with no durable session owner. */
   disableTrajectory?: boolean;
+  /**
+   * Background Workshop review of this conversation: edits of existing skills require a prior
+   * view, and changes credit "review" with this originating session key as their provenance.
+   */
+  skillWorkshopReviewOf?: string;
+  skillWorkshopWorkspaceAuthoring?: SkillWorkshopWorkspaceAuthoring;
   /** Explicit system prompt mode override for trusted callers. */
   promptMode?: PromptMode;
   /** Keep the message tool available even when a narrow profile would omit it. */

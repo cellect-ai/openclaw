@@ -457,6 +457,11 @@ export async function appendAssistantMirrorMessageByIdentity(
   params: SessionTranscriptAssistantMirrorAppendParams,
 ): Promise<SessionTranscriptMirrorAppendResult> {
   params.signal?.throwIfAborted();
+  // Internal delivery states (a final suppressed as a stale foreground reply)
+  // are not channel text and are never written as assistant messages.
+  if ((params.deliveryMirror?.kind as string | undefined) === "channel-final-suppressed") {
+    return { ok: false, reason: "internal delivery state" };
+  }
   const text = resolveMirroredTranscriptText({
     ...(params.mediaUrls !== undefined ? { mediaUrls: params.mediaUrls } : {}),
     ...(params.text !== undefined ? { text: params.text } : {}),
@@ -748,7 +753,7 @@ function projectDeliveryMirrorMarker(
   return {
     kind: marker.kind,
     ...(marker.sourceMessageId !== undefined ? { sourceMessageId: marker.sourceMessageId } : {}),
-    ...(marker.kind === "channel-final-suppressed" ? { reason: marker.reason } : {}),
+
   };
 }
 

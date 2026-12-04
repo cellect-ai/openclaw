@@ -580,7 +580,11 @@ export function createUserTurnTranscriptRecorder(
             retryCancelled: options.retryCancelled || params.sessionTurnMutation?.kind === "goal",
             replaySourceSessionKeys: params.pendingInputReplaySourceSessionKeys,
             message: projectUserTurnRequesterOrigin(candidate, requesterOrigin),
-            onCommitted: adopt,
+            onCommitted: (receipt) => {
+              // Adopt canonical custody before any consumer callback can fail.
+              adopt(receipt);
+              params.onPendingInputCommitted?.(receipt);
+            },
             prepareMessageAfterIdempotencyCheck: (next) =>
               preparePersistedUserTurnMessageForTranscriptWrite(
                 projectUserTurnRequesterOrigin(next, stagedOrigin),

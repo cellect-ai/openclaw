@@ -13,6 +13,7 @@ import type {
   CliBackendExecute,
   CliBackendExecutionMode,
   CliBackendPromptContext,
+  CliBackendTurnInterrupt,
 } from "../../plugins/cli-backend.types.js";
 import type { MemoryAudience } from "../../plugins/memory-provider-types.js";
 import type { PluginInstanceConsumer } from "../../plugins/plugin-instance.types.js";
@@ -144,6 +145,7 @@ export type RunCliAgentParams = Pick<
   onBeforeFreshCliSessionRetry?: (params: CliSessionRetryParams) => boolean | Promise<boolean>;
   /** Effective turn-local exec policy resolved before entering the CLI runtime. */
   execOverrides?: ExecPolicyOverrides;
+  skillWorkshopWorkspaceAuthoring?: import("../../skills/workshop-host/workspace-authoring.types.js").SkillWorkshopWorkspaceAuthoring;
   /** Server-authored origin for fresh automation mutations from this CLI run. */
   cronCreatorCallerOrigin?: CronScheduledToolCallerOrigin;
   /** Exact native plus canonical OpenClaw surface for a selectable CLI backend. */
@@ -300,4 +302,12 @@ export type PreparedCliRunContext = {
   trajectoryRecorder?: {
     recordEvent: (type: string, data?: Record<string, unknown>) => void;
   } | null;
+};
+
+export type CliMcpCapture = {
+  captureKey?: string;
+  beginCapture: (captureKey: string | undefined, assertCurrent: () => void) => void;
+  registerTurnInterrupt?: (interrupt: CliBackendTurnInterrupt | undefined) => void;
+  waitForTurnInterrupt?: () => Promise<void>;
+  onInputSubmitted?: () => void;
 };

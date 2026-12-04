@@ -1,8 +1,14 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { setImmediate } from "node:timers/promises";
+import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import { closeOpenClawStateDatabaseForTest } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MatrixConfig, MatrixStreamingMode } from "../../types.js";
+import type { MatrixRawEvent } from "../sdk.js";
 import {
   getMatrixMonitorIndexTestHarness,
   type DirectRoomTrackerOptions,
@@ -11,6 +17,7 @@ import {
 const hoisted = getMatrixMonitorIndexTestHarness();
 import { monitorMatrixProvider } from "./index.js";
 import type { MatrixRoomInfo } from "./room-info.js";
+import { getMatrixMonitorTaskSignal } from "./task-runner.js";
 
 const roomInfo = (overrides: Partial<MatrixRoomInfo> = {}): MatrixRoomInfo => ({
   altAliases: [],
@@ -29,6 +36,16 @@ function rejectOnAbort<T>(signal?: AbortSignal): Promise<T> {
       { once: true },
     );
   });
+}
+
+function roomMessage(eventId: string) {
+  return {
+    event_id: eventId,
+    sender: "@person:example.org",
+    type: "m.room.message",
+    origin_server_ts: Date.now(),
+    content: { msgtype: "m.text", body: "Synthetic lifecycle event" },
+  };
 }
 
 describe("monitorMatrixProvider", () => {
@@ -56,6 +73,52 @@ describe("monitorMatrixProvider", () => {
     abortController.abort();
     await monitorPromise;
   }
+
+  it("does not retire a live monitor when sync persists during a long turn", async () => {
+    const abort = new AbortController();
+    const hold = createDeferred<void>();
+    const signals: AbortSignal[] = [];
+    hoisted.createMatrixRoomMessageHandler.mockReturnValue(
+      vi.fn(async (_room: string, event: MatrixRawEvent) => {
+        const signal = expectDefined(getMatrixMonitorTaskSignal(), "monitor task signal");
+        signals.push(signal);
+        if (event.event_id === "$long") {
+          await hold.promise;
+        }
+        signal.throwIfAborted();
+      }),
+    );
+    const running = monitorMatrixProvider({ abortSignal: abort.signal });
+    let longTurn: Promise<unknown> | undefined;
+    try {
+      await waitForCallOrderEntry("start-client");
+      const persist = expectDefined(
+        hoisted.client.setSyncPersistenceBarrier.mock.calls.at(-1)?.[0],
+        "sync persistence barrier",
+      );
+      const dispatch = registeredRoomMessageHandler();
+      longTurn = dispatch("!room:example.org", roomMessage("$long"));
+      // Observe rejection immediately on the pinned regression path.
+      void longTurn.catch(() => {});
+      await flushUntil(() => signals.length === 1, "expected first turn to enter");
+
+      vi.useFakeTimers();
+      const checkpoint = persist();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await checkpoint;
+      expect(signals[0]?.aborted).toBe(false);
+      await dispatch("!other:example.org", roomMessage("$current"));
+      expect(signals).toHaveLength(2);
+      expect(signals[1]?.aborted).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      abort.abort();
+      hold.resolve();
+      await longTurn?.catch(() => {});
+      await running;
+    }
+    expect(signals[0]?.aborted).toBe(true);
+  });
 
   const registeredRoomMessageHandler = () =>
     expectDefined(hoisted.registeredOnRoomMessage, "room message handler");
@@ -239,7 +302,7 @@ describe("monitorMatrixProvider", () => {
 
       const onRoomMessage = registeredRoomMessageHandler();
 
-      await expect(onRoomMessage("!room:example.org", { event_id: "$event" })).rejects.toThrow(
+      await expect(onRoomMessage("!room:example.org", roomMessage("$event"))).rejects.toThrow(
         "room handler exploded",
       );
       await Promise.resolve();
@@ -346,6 +409,41 @@ describe("monitorMatrixProvider", () => {
     await expect(monitorPromise).resolves.toBeUndefined();
   });
 
+  it("publishes ready only after startup maintenance completes", async () => {
+    const abortController = new AbortController();
+    let finishMaintenance: (() => void) | undefined;
+    hoisted.runMatrixStartupMaintenance.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          finishMaintenance = resolve;
+        }),
+    );
+    const isReady = () =>
+      hoisted.setStatus.mock.calls.some(
+        ([status]) => (status as Record<string, unknown>).lifecycle === "ready",
+      );
+
+    const monitorPromise = monitorMatrixProvider({
+      abortSignal: abortController.signal,
+      setStatus: hoisted.setStatus,
+    });
+    await flushUntil(
+      () => hoisted.runMatrixStartupMaintenance.mock.calls.length === 1,
+      "expected startup maintenance to run",
+    );
+
+    hoisted.client.emit("sync.state", "SYNCING", "PREPARED", undefined);
+    expectLastStatusFields({ connected: false, lifecycle: "starting" });
+    expect(isReady()).toBe(false);
+
+    finishMaintenance?.();
+    await flushUntil(isReady, "expected ready status after startup maintenance");
+    expectLastStatusFields({ connected: true, lifecycle: "ready", healthState: "healthy" });
+
+    abortController.abort();
+    await expect(monitorPromise).resolves.toBeUndefined();
+  });
+
   it("aborts during startup maintenance and releases the shared client without persist", async () => {
     const abortController = new AbortController();
     const handler = vi.fn(async () => {});
@@ -369,7 +467,7 @@ describe("monitorMatrixProvider", () => {
       expect.objectContaining({ mode: "stop" }),
     );
     await expect(
-      registeredRoomMessageHandler()("!room:example.org", { event_id: "$late" }),
+      registeredRoomMessageHandler()("!room:example.org", roomMessage("$late")),
     ).rejects.toThrow("Matrix monitor is stopped");
     expect(handler).not.toHaveBeenCalled();
   });
@@ -523,13 +621,13 @@ describe("monitorMatrixProvider", () => {
     await waitForCallOrderEntry("start-client");
     const onRoomMessage = registeredRoomMessageHandler();
 
-    const roomMessagePromise = onRoomMessage("!room:example.org", { event_id: "$event" });
+    const roomMessagePromise = onRoomMessage("!room:example.org", roomMessage("$event"));
     abortController.abort();
     await waitForCallOrderEntry("dispose-monitor-events");
     expect(hoisted.callOrder).not.toContain("stop-manager");
     expect(hoisted.callOrder).not.toContain("release-client");
 
-    await expect(onRoomMessage("!room:example.org", { event_id: "$late" })).rejects.toThrow(
+    await expect(onRoomMessage("!room:example.org", roomMessage("$late"))).rejects.toThrow(
       "Matrix monitor is stopped",
     );
     expect(hoisted.callOrder).not.toContain("handler-start:$late");
@@ -581,7 +679,7 @@ describe("monitorMatrixProvider", () => {
     await waitForCallOrderEntry("start-client");
     const onRoomMessage = registeredRoomMessageHandler();
 
-    const roomMessagePromise = onRoomMessage("!room:example.org", { event_id: "$event" });
+    const roomMessagePromise = onRoomMessage("!room:example.org", roomMessage("$event"));
     await waitForCallOrderEntry("handler-start");
     abortController.abort();
     await waitForCallOrderEntry("dispose-monitor-events");
@@ -680,4 +778,101 @@ describe("monitorMatrixProvider", () => {
     hoisted.getRoomInfo.mockResolvedValueOnce(roomInfo(info));
     await expect(callback("!room:example.org")).resolves.toBe(expected);
   });
+
+  it("contains room-message handler rejection and retains the durable event for retry", async () => {
+    const abortController = new AbortController();
+    const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "matrix-rejected-ingress-"));
+    const queue = createChannelIngressQueueForTests<{ version: 1; rawEvent: string }>({
+      channelId: "matrix",
+      accountId: "default",
+      stateDir,
+    });
+    hoisted.ingressQueue = queue;
+    const released = createDeferred<void>();
+    const release = queue.release.bind(queue);
+    vi.spyOn(queue, "release").mockImplementation(async (...args) => {
+      const result = await release(...args);
+      released.resolve();
+      return result;
+    });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+
+    hoisted.createMatrixRoomMessageHandler.mockReturnValue(
+      vi.fn(async () => {
+        throw new Error("room handler exploded");
+      }),
+    );
+
+    process.on("unhandledRejection", onUnhandled);
+    let monitorPromise: Promise<void> | undefined;
+    try {
+      monitorPromise = monitorMatrixProvider({ abortSignal: abortController.signal });
+      await waitForCallOrderEntry("start-client");
+
+      const admit = hoisted.client.bindSyncIngress.mock.calls.at(-1)?.[0];
+      if (!admit) {
+        throw new Error("Missing native sync ingress binding");
+      }
+      await admit(
+        {
+          next_batch: "test",
+          rooms: {
+            join: {
+              "!room:example.org": {
+                timeline: {
+                  events: [
+                    {
+                      event_id: "$event",
+                      sender: "@person:example.org",
+                      type: "m.room.message",
+                      origin_server_ts: Date.now(),
+                      content: { body: "retry me", msgtype: "m.text" },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        } as never,
+        { hasSavedSync: true },
+      );
+      await released.promise;
+
+      expect(unhandled).toHaveLength(0);
+      const pending = await queue.listPending();
+      expect(pending).toHaveLength(1);
+      expect(pending[0]).toMatchObject({
+        attempts: 1,
+        lastError: expect.stringContaining("room handler exploded"),
+      });
+
+      abortController.abort();
+      await monitorPromise;
+    } finally {
+      abortController.abort();
+      await monitorPromise;
+      process.off("unhandledRejection", onUnhandled);
+      hoisted.ingressQueue = null;
+      closeOpenClawStateDatabaseForTest();
+      await fs.rm(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    [undefined, 20],
+    [0, 0],
+    [3, 3],
+  ])(
+    "passes configured historyLimit=%s to the actual handler as %s",
+    async (historyLimit, expectedLimit) => {
+      (hoisted.accountConfig as { historyLimit?: number }).historyLimit = historyLimit;
+      await startMonitorAndAbortAfterStartup();
+      expect(mockCallArg(hoisted.createMatrixRoomMessageHandler)).toEqual(
+        expect.objectContaining({ historyLimit: expectedLimit }),
+      );
+    },
+  );
 });

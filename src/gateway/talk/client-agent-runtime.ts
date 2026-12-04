@@ -51,7 +51,9 @@ export function createTalkClientAgentRuntime(params: {
   /** Present only when this consultation registers an exact source before execution. */
   getRegisteredSource?: () => RpcSourceRef | undefined;
   runAuthority?: TalkClientRunAuthority;
+  forwardOperatorAuthority?: boolean;
   assertCurrent?: () => void;
+  getAdditionalSystemPrompt?: () => string | undefined;
   bindOperationalRunInstance?: (instance: OperationalRunInstanceRef) => void;
   onSessionIdChanged?: (sessionId: string) => void;
   onCommandCompleted?: (instance: OperationalRunInstanceRef) => void;
@@ -198,7 +200,10 @@ export function createTalkClientAgentRuntime(params: {
                     workspaceDir: runParams.workspaceDir,
                     cwd: runParams.cwd,
                     lane: runParams.lane,
-                    extraSystemPrompt: runParams.extraSystemPrompt,
+                    extraSystemPrompt:
+                      [runParams.extraSystemPrompt, params.getAdditionalSystemPrompt?.()]
+                        .filter(Boolean)
+                        .join("\n\n") || undefined,
                     // Per-run only: `thinking`/`verbose` would persist onto the chat session.
                     thinkingOnce: runParams.thinkLevel,
                     // Talk settings are machine preferences, as in chat-backed Talk (#194184).
@@ -220,7 +225,8 @@ export function createTalkClientAgentRuntime(params: {
                     runContext,
                     abortSignal: runParams.abortSignal,
                     operationalRunInstance,
-                    operatorAuthority: retained?.authority,
+                    operatorAuthority:
+                      params.forwardOperatorAuthority === false ? undefined : retained?.authority,
                     assertSourceCurrent: retained?.assertSourceCurrent,
                     onSessionIdChanged: (nextSessionId) => {
                       runParams.abortSignal?.throwIfAborted();

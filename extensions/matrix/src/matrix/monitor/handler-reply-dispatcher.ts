@@ -9,6 +9,7 @@ import {
   createPreviewMessageReceipt,
   createReplyPrefixOptions,
   createTypingCallbacks,
+  deriveDurableFinalDeliveryRequirements,
   type MessageReceipt,
   type LivePreviewDeliveryResult,
 } from "openclaw/plugin-sdk/channel-outbound";
@@ -18,19 +19,26 @@ import {
   getReplyPayloadTtsSupplement,
   resolveSendableOutboundReplyParts,
 } from "openclaw/plugin-sdk/reply-payload";
-import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
+import { readNativeFinalReplySource, type ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { stripReasoningTagsFromText } from "openclaw/plugin-sdk/text-chunking";
-import { resolveMatrixExtraContent } from "../../outbound.js";
+import { prepareMatrixReplyPayload, resolveMatrixExtraContent } from "../../outbound.js";
 import { getMatrixRuntime } from "../../runtime.js";
 import type { CoreConfig, MatrixStreamingMode, ReplyToMode } from "../../types.js";
+import { deliverBoundSourceReply } from "../bound-source-reply.js";
+import { resolveMatrixReplyPublication } from "../projection-publication.js";
 import type { MatrixClient } from "../sdk.js";
 import { sendMessageMatrix } from "../send.js";
-import { MATRIX_OPENCLAW_FINALIZED_PREVIEW_KEY, type MatrixSendResult } from "../send/types.js";
+import {
+  MATRIX_OPENCLAW_FINALIZED_PREVIEW_KEY,
+  MATRIX_REPLY_TO_TRIGGER_CONTENT_KEY,
+  MATRIX_STREAM_PHASE_CONTENT_KEY,
+  type MatrixSendResult,
+} from "../send/types.js";
 import type {
   createMatrixDraftController,
   MatrixReplyDispatchInfo,
@@ -94,6 +102,18 @@ function resolveVisibleMatrixReplyText(text?: string): string | undefined {
   return visibleText.trim() ? visibleText : undefined;
 }
 
+/** Fi pairs a finished answer with the person's "Let me know" request by this field. */
+const MATRIX_LET_ME_KNOW_ANSWER_CONTENT_KEY = "ai.cellect.let_me_know_answer";
+
+function resolveMatrixReplyExtraContent(payload: ReplyPayload) {
+  const content = resolveMatrixExtraContent(payload);
+  if (!content) return undefined;
+  // Only host-owned trigger and delivery facts may mark a completed reply.
+  delete content[MATRIX_LET_ME_KNOW_ANSWER_CONTENT_KEY];
+  delete content[MATRIX_REPLY_TO_TRIGGER_CONTENT_KEY];
+  return Object.keys(content).length ? content : undefined;
+}
+
 export function createMatrixReplyDispatcher(config: {
   cfg: CoreConfig;
   prefixOptions: Omit<ReturnType<typeof createReplyPrefixOptions>, "onModelSelected">;
@@ -110,8 +130,13 @@ export function createMatrixReplyDispatcher(config: {
   replyToMode: ReplyToMode;
   threadTarget?: string;
   replyToEventId?: string;
+  /** The turn's own triggering "Let me know" event; only its final replies are marked. */
+  letMeKnowTriggerEventId?: string;
+  /** This turn was admitted into the bound source session. */
+  sourceReply?: { sessionKey: string; eventId: string };
   accountId: string;
   mediaLocalRoots: readonly string[];
+  durableProjection?: boolean;
   logVerboseMessage: (message: string) => void;
 }) {
   const {
@@ -128,11 +153,23 @@ export function createMatrixReplyDispatcher(config: {
     replyToMode,
     threadTarget,
     replyToEventId,
+    letMeKnowTriggerEventId,
+    sourceReply,
     accountId,
     mediaLocalRoots,
+    durableProjection = false,
     logVerboseMessage,
   } = config;
   const quietDraftStreaming = streaming === "quiet" || streaming === "progress";
+  let sourceReplyPart = 0;
+  const letMeKnowAnswerContent = letMeKnowTriggerEventId
+    ? {
+        [MATRIX_LET_ME_KNOW_ANSWER_CONTENT_KEY]: {
+          version: 1,
+          triggerEventId: letMeKnowTriggerEventId,
+        },
+      }
+    : undefined;
   const progressDraftStreaming = streaming === "progress";
   // Tool, block, and final payloads are delivered separately but share one first-reply slot.
   let hasReplied = false;
@@ -149,39 +186,10 @@ export function createMatrixReplyDispatcher(config: {
       fallbackReplyToId: threadTarget ? (reply.replyToId ?? ambientReplyToId)?.trim() : undefined,
     };
   };
-  const durable: ChannelInboundTurnPlan["delivery"]["durable"] = (payload, info) => {
-    // A preview finalizes an existing event; only ordinary finals need a new durable send.
-    if (
-      info.kind !== "final" ||
-      draftStream ||
-      payload.isReasoning ||
-      (payload.text && resolveVisibleMatrixReplyText(payload.text) === undefined)
-    ) {
-      return false;
-    }
-    const { replyToId, fallbackReplyToId } = resolveReplyTargets(payload);
-    const send: typeof sendMessageMatrix = async (to, text, options) =>
-      await sendMessageMatrix(to, text, {
-        ...options,
-        client,
-        mediaLocalRoots: options.mediaLocalRoots ?? mediaLocalRoots,
-        replyToId,
-        fallbackReplyToId,
-        onDeliveryResult: async (result) => {
-          if (replyToId) {
-            hasReplied = true;
-          }
-          await options.onDeliveryResult?.(result);
-        },
-      });
-    return {
-      deps: { matrix: send },
-      replyToId: replyToId ?? null,
-      replyToMode,
-      threadId: threadTarget,
-    };
-  };
-  const deliverPayload = async (reply: ReplyPayload): Promise<MatrixReplyDeliveryResult> => {
+  const deliverPayload = async (
+    reply: ReplyPayload,
+    additionalContent?: Record<string, unknown>,
+  ): Promise<MatrixReplyDeliveryResult> => {
     const core = getMatrixRuntime();
     const logVerbose = (message: string) => {
       if (core.logging.shouldLogVerbose()) {
@@ -212,7 +220,8 @@ export function createMatrixReplyDispatcher(config: {
       }
     };
     // The reply's own event fields ride its first event, not a later chunk.
-    const extraContent = resolveMatrixExtraContent(reply);
+    const replyContent = { ...resolveMatrixReplyExtraContent(reply), ...additionalContent };
+    const extraContent = Object.keys(replyContent).length > 0 ? replyContent : undefined;
     const targets = mediaUrls.length > 0 ? mediaUrls : [undefined];
     try {
       for (const [index, mediaUrl] of targets.entries()) {
@@ -232,6 +241,14 @@ export function createMatrixReplyDispatcher(config: {
           threadId: threadTarget,
           accountId,
           extraContent: index === 0 ? extraContent : undefined,
+          publication: resolveMatrixReplyPublication(
+            reply,
+            accountId,
+            roomId,
+            threadTarget,
+            index,
+            index === targets.length - 1,
+          ),
           onDeliveryResult,
         });
       }
@@ -242,6 +259,41 @@ export function createMatrixReplyDispatcher(config: {
   };
   const { previewLifecycle } = draftController;
   let nonFinalReplyDeliveryFailed = false;
+  // A source-bound turn still owes its reply to the Matrix thread that admitted it.
+  const isDurableFinal = (payload: ReplyPayload, info: MatrixReplyDispatchInfo) =>
+    (durableProjection || Boolean(sourceReply)) &&
+    info.kind === "final" &&
+    !payload.isCompactionNotice;
+  const forwardBoundSourceReply = async (
+    payload: ReplyPayload,
+    result: Pick<Partial<MatrixReplyDeliveryResult>, "visibleReplySent"> | void,
+  ) => {
+    if (
+      !sourceReply ||
+      !result?.visibleReplySent ||
+      !payload.text?.trim() ||
+      payload.isCompactionNotice ||
+      payload.isReasoning ||
+      payload.isCommentary ||
+      payload.isStatusNotice
+    ) {
+      return;
+    }
+    const partIndex = sourceReplyPart++;
+    try {
+      await deliverBoundSourceReply({
+        matrixAccountId: accountId,
+        roomId,
+        sessionKey: sourceReply.sessionKey,
+        triggerEventId: sourceReply.eventId,
+        partIndex,
+        text: payload.text,
+      });
+    } catch {
+      // The room already has the answer. A Slack miss must not fail that delivery.
+      logVerboseMessage(`matrix: bound source reply was not delivered room=${roomId}`);
+    }
+  };
   const beginNextBlockDraft = (
     boundary: ReturnType<MatrixDraftController["captureDraftBlockBoundary"]>,
   ) => {
@@ -254,8 +306,97 @@ export function createMatrixReplyDispatcher(config: {
     draftController.updateDraftFromLatestFullText();
   };
 
+  const durable: ChannelInboundTurnPlan["delivery"]["durable"] = (payload, info) => {
+    if (!isDurableFinal(payload, info)) {
+      return false;
+    }
+    previewLifecycle.beginFinalDelivery();
+    const explicit = payload.replyToTag || payload.replyToCurrent;
+    const ambient =
+      !threadTarget && replyToMode !== "off" && (replyToMode === "all" || !hasReplied);
+    const replyToId = explicit
+      ? (payload.replyToId ?? null)
+      : ambient
+        ? (payload.replyToId ?? replyToEventId ?? null)
+        : null;
+    return {
+      to: `room:${roomId}`,
+      threadId: threadTarget,
+      replyToId,
+      noDirectFallback: true,
+      mediaAccess: resolveOutboundMediaAccessForConfig(cfg),
+      requiredCapabilities: deriveDurableFinalDeliveryRequirements({
+        payload,
+        replyToId,
+        threadId: threadTarget,
+        payloadTransport: true,
+        afterCommit: true,
+        reconcileUnknownSend: true,
+      }),
+    };
+  };
+
   return {
+    preparePayload: async (payload: ReplyPayload, info: MatrixReplyDispatchInfo) => {
+      if (!isDurableFinal(payload, info)) {
+        return await prepareMatrixReplyPayload(payload);
+      }
+      const prepared = await prepareMatrixReplyPayload(payload);
+      const text = resolveVisibleMatrixReplyText(prepared.text);
+      if (
+        payload.isReasoning ||
+        (!text?.trim() && !resolveSendableOutboundReplyParts(prepared).hasMedia)
+      ) {
+        return null;
+      }
+      const explicitReply = prepared.replyToTag || prepared.replyToCurrent;
+      const source = readNativeFinalReplySource(payload);
+      return {
+        ...prepared,
+        text,
+        ...(threadTarget && !explicitReply ? { replyToId: undefined } : {}),
+        channelData: {
+          ...prepared.channelData,
+          matrix: {
+            ...(threadTarget ? { fallbackReplyToId: prepared.replyToId ?? threadTarget } : {}),
+            extraContent: {
+              ...resolveMatrixReplyExtraContent(prepared),
+              ...letMeKnowAnswerContent,
+              ...(source
+                ? {
+                    [MATRIX_REPLY_TO_TRIGGER_CONTENT_KEY]: {
+                      version: 1,
+                      triggerEventId: source.sourceMessageId,
+                      deliveryId: source.deliveryId,
+                    },
+                  }
+                : {}),
+              [MATRIX_STREAM_PHASE_CONTENT_KEY]: "answer",
+            },
+          },
+        },
+      };
+    },
     durable,
+    onDelivered: async (
+      payload: ReplyPayload,
+      info: MatrixReplyDispatchInfo,
+      result: Partial<MatrixReplyDeliveryResult> | void,
+    ) => {
+      // Projected finals already required a fresh, immutable event instead of a
+      // preview edit. Observe queue custody through the same preview lifecycle.
+      if (!isDurableFinal(payload, info)) return;
+      if (result?.visibleReplySent) {
+        await previewLifecycle.observeDelivery(
+          { ...result, visibleReplySent: true },
+          { isError: payload.isError },
+        );
+        if (result.replyToId) hasReplied = true;
+        await forwardBoundSourceReply(payload, result);
+      } else {
+        previewLifecycle.observeSuppression();
+      }
+    },
     turnDispatcherOptions: {
       ...prefixOptions,
       humanDelay,
@@ -263,6 +404,9 @@ export function createMatrixReplyDispatcher(config: {
       onIdle: typingCallbacks.onIdle,
     },
     deliverReply: async (payload: ReplyPayload, info: MatrixReplyDispatchInfo) => {
+      const publication = resolveMatrixReplyPublication(payload, accountId, roomId, threadTarget);
+      // Tool progress and streamed blocks are working frames, not the answer.
+      const answerContent = info.kind === "final" ? letMeKnowAnswerContent : undefined;
       const createDraftReceipt = (id: string): MessageReceipt =>
         createPreviewMessageReceipt({
           id,
@@ -319,6 +463,7 @@ export function createMatrixReplyDispatcher(config: {
                   payloadText?.trim() &&
                   !payload.isError &&
                   !payloadReplyMismatch &&
+                  !publication &&
                   !draftStream.mustDeliverFinalNormally() &&
                   !(hasMedia && !ttsSupplement && progressDraftStreaming)
                     ? { text: payloadText }
@@ -327,6 +472,7 @@ export function createMatrixReplyDispatcher(config: {
                   // A flush can discover a single-event limit, and mentions require a
                   // fresh event because draft mentions are deliberately inert.
                   if (
+                    Boolean(publication) ||
                     draftStream.mustDeliverFinalNormally() ||
                     (await matrixTextWouldActivateMentions(client, edit.text))
                   ) {
@@ -336,16 +482,18 @@ export function createMatrixReplyDispatcher(config: {
                     await loadMatrixSendModule();
                   const presentationContent = hasMedia
                     ? undefined
-                    : resolveMatrixExtraContent(payload);
+                    : resolveMatrixReplyExtraContent(payload);
                   const extraContent = {
                     ...(quietDraftStreaming
                       ? { [MATRIX_OPENCLAW_FINALIZED_PREVIEW_KEY]: true }
                       : {}),
                     ...presentationContent,
+                    ...answerContent,
                   };
                   if (
                     !quietDraftStreaming &&
                     !presentationContent &&
+                    !answerContent &&
                     draftStream.matchesPreparedText(edit.text)
                   ) {
                     if (!(await draftStream.finalizeLive())) {
@@ -358,6 +506,7 @@ export function createMatrixReplyDispatcher(config: {
                       threadId: threadTarget,
                       accountId,
                       ...(Object.keys(extraContent).length > 0 ? { extraContent } : {}),
+                      streamPhase: "answer",
                     });
                   }
                   return createDraftDeliveryResult(
@@ -375,7 +524,7 @@ export function createMatrixReplyDispatcher(config: {
                       ? buildTtsSupplementMediaPayload(payload)
                       : { ...payload, text: undefined }
                     : undefined,
-                deliverSupplemental: deliverPayload,
+                deliverSupplemental: (supplemental) => deliverPayload(supplemental),
                 logPreviewEditFailure: (err) => {
                   logVerboseMessage(`matrix: preview final edit failed: ${String(err)}`);
                 },
@@ -389,6 +538,7 @@ export function createMatrixReplyDispatcher(config: {
                 payloadText?.trim() ||
                 payload.isError ||
                 payloadReplyMismatch ||
+                Boolean(publication) ||
                 draftStream?.mustDeliverFinalNormally())
             ) {
               const id = draftStream?.eventId();
@@ -399,6 +549,7 @@ export function createMatrixReplyDispatcher(config: {
             }
             return await deliverPayload(
               normalPayload === payload ? fallbackPayload : normalPayload,
+              answerContent,
             );
           },
         });
@@ -444,10 +595,16 @@ export function createMatrixReplyDispatcher(config: {
         beginNextBlockDraft(blockBoundary);
         await typingCallbacks.onReplyStart();
       }
+      if (info.kind === "block" || info.kind === "final") {
+        await forwardBoundSourceReply(payload, mergedDelivery);
+      }
       return mergedDelivery;
     },
     onReplyError: (err: unknown, info: { kind: "tool" | "block" | "final" }) => {
       if (info.kind === "final") {
+        if ((durableProjection || sourceReply) && draftStream?.eventId()) {
+          previewLifecycle.retainPreview();
+        }
         previewLifecycle.observeFailure();
       } else {
         nonFinalReplyDeliveryFailed = true;

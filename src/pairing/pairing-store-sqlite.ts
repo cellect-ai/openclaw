@@ -18,9 +18,25 @@ import {
   resolvePairingRequestAccountId,
   safeChannelKey,
 } from "./pairing-store-keys.js";
-import type { PairingChannel, PairingRequestRecord } from "./pairing-store.types.js";
+import type {
+  PairingChannel,
+  PairingRequestRecord,
+  PairingRequestStoredStatus,
+} from "./pairing-store.types.js";
 
 type PairingRequest = PairingRequestRecord;
+
+const STORED_PAIRING_STATUSES: readonly PairingRequestStoredStatus[] = [
+  "pending",
+  "approved",
+  "dismissed",
+];
+
+/** Rows written before retention shipped carry no status; they were pending. */
+function normalizePairingRequestStatus(value: unknown): PairingRequestStoredStatus {
+  const normalized = normalizeOptionalString(value)?.toLowerCase();
+  return STORED_PAIRING_STATUSES.find((status) => status === normalized) ?? "pending";
+}
 
 type PairingDatabase = Pick<
   OpenClawStateKyselyDatabase,
@@ -68,7 +84,18 @@ export function normalizePersistedPairingRequest(value: unknown): PairingRequest
     return undefined;
   }
   const meta = normalizePersistedPairingMeta(value.meta);
-  return { id, code, createdAt, lastSeenAt, ...(meta ? { meta } : {}) };
+  const status = normalizePairingRequestStatus(value.status);
+  // A resolution timestamp only means something once the request left `pending`.
+  const resolvedAt = status === "pending" ? undefined : normalizeOptionalString(value.resolvedAt);
+  return {
+    id,
+    code,
+    createdAt,
+    lastSeenAt,
+    status,
+    ...(resolvedAt ? { resolvedAt } : {}),
+    ...(meta ? { meta } : {}),
+  };
 }
 
 function readChannelAllowRows(database: EngineConnection, channel: PairingChannel) {
@@ -121,6 +148,8 @@ function normalizePairingRequestRows(rows: readonly PairingRequestRow[]): Pairin
       code: row.code,
       createdAt: row.created_at,
       lastSeenAt: row.last_seen_at,
+      status: row.status,
+      resolvedAt: row.resolved_at,
       meta,
     });
     return request ? [request] : [];
@@ -164,6 +193,8 @@ export function readChannelPairingSnapshotFromDatabase(
         "created_at",
         "last_seen_at",
         "meta_json",
+        "status",
+        "resolved_at",
         eb.val(0).as("sort_order"),
         eb.val(0).as("updated_at"),
         eb.val<"request" | "allow">("request").as("kind"),
@@ -180,6 +211,8 @@ export function readChannelPairingSnapshotFromDatabase(
             eb.val("").as("created_at"),
             eb.val("").as("last_seen_at"),
             eb.val(null).as("meta_json"),
+            eb.val(null).as("status"),
+            eb.val(null).as("resolved_at"),
             "sort_order",
             "updated_at",
             eb.val<"request" | "allow">("allow").as("kind"),
@@ -204,6 +237,8 @@ export function readChannelPairingSnapshotFromDatabase(
         created_at: row.created_at,
         last_seen_at: row.last_seen_at,
         meta_json: row.meta_json,
+        status: row.status,
+        resolved_at: row.resolved_at,
       });
     } else {
       allowRows.push({
@@ -254,6 +289,8 @@ export function writeChannelPairingStateToDatabase(
         created_at: normalized.createdAt,
         last_seen_at: normalized.lastSeenAt,
         meta_json: normalized.meta ? JSON.stringify(normalized.meta) : null,
+        status: normalized.status,
+        resolved_at: normalized.resolvedAt ?? null,
       }),
     );
   }

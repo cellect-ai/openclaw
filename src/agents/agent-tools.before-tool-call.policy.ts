@@ -7,6 +7,12 @@
  */
 import { isDeepStrictEqual } from "node:util";
 import { freezeDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+import { lookupHookFiEnvironment } from "../infra/hook-fi-environment.js";
+import {
+  lookupMailWakeSourceLock,
+  lookupMailWakeSessionKey,
+  lookupMailWakeEnvironment,
+} from "../infra/mail-wake-source-lock.js";
 import { buildAgentHookContextExecRequestFields } from "../plugins/hook-agent-context.js";
 import { cloneHookIsolationValue } from "../plugins/hook-isolation.js";
 import { getGlobalHookRunnerRegistry } from "../plugins/hook-runner-global-state.js";
@@ -22,6 +28,11 @@ import type {
   PluginHookToolInputKind,
   PluginHookToolKind,
 } from "../plugins/types.js";
+import { consumeClientVoiceToolConfirmationPolicy } from "../talk/client-voice-confirmation.js";
+import {
+  isClientVoiceSessionConfirmable,
+  resolveClientVoiceRunBinding,
+} from "../talk/client-voice-session.js";
 import { isPlainObject } from "../utils.js";
 import {
   mergeParamsWithApprovalOverrides,
@@ -41,7 +52,9 @@ import {
   getCodeModeExecBeforeHookMetadataForToolKind,
   reconcileCodeModeExecBeforeHookParams,
 } from "./code-mode-control-tools.js";
+import { resolveMailWakeToolRefusal } from "./mail-wake-tool-policy.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
+import { isCurrentSourcePlainMessageReply } from "./tools/current-source-message-reply.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 const BEFORE_TOOL_CALL_HOOK_FAILURE_REASON =
@@ -70,6 +83,60 @@ export function hasBeforeToolCallPolicy(): boolean {
   );
 }
 
+/** Consume voice approval only after tool-owned finalization produces execution params. */
+export async function consumeFinalClientVoiceToolConfirmation(args: {
+  toolName: string;
+  toolKind?: PluginHookToolKind;
+  toolCallId?: string;
+  params: unknown;
+  ctx?: HookContext;
+  assertCurrent: () => void;
+}) {
+  // Nested catalog calls are gated individually; the script wrapper is not itself an action.
+  if (
+    getCodeModeExecBeforeHookMetadataForToolKind({ toolKind: args.toolKind, params: args.params })
+  ) {
+    return { allowed: true as const };
+  }
+  const runId = args.ctx?.runId;
+  const voiceRun = resolveClientVoiceRunBinding(runId);
+  let confirmable: boolean | undefined;
+  if (voiceRun) {
+    if (!runId) throw new Error("Voice confirmation requires its bound run");
+    confirmable = await isClientVoiceSessionConfirmable(voiceRun, runId);
+  }
+  args.assertCurrent();
+  const currentConfirmable = confirmable;
+  return consumeClientVoiceToolConfirmationPolicy({
+    agentId: voiceRun?.agentId,
+    voiceSessionId: voiceRun?.voiceSessionId,
+    runId: args.ctx?.runId,
+    toolCallId: args.toolCallId,
+    toolName: normalizeToolPolicyName(args.toolName || "tool"),
+    toolParams: args.params,
+    isCurrentSourceMessageSend: isCurrentSourceMessageSendForTurn(
+      args.toolName,
+      args.params,
+      args.ctx,
+    ),
+    ...(currentConfirmable !== undefined ? { isConfirmable: () => currentConfirmable } : {}),
+  });
+}
+
+/** Only exempt a plain message reply routed to the exact conversation that initiated the voice turn. */
+function isCurrentSourceMessageSendForTurn(
+  toolName: string,
+  toolParams: unknown,
+  ctx: HookContext | undefined,
+): boolean {
+  return isCurrentSourcePlainMessageReply({
+    toolName: normalizeToolPolicyName(toolName || "tool"),
+    toolParams,
+    currentChannelProvider: ctx?.turnSourceChannel,
+    currentChannelId: ctx?.turnSourceTo,
+  });
+}
+
 export async function runBeforeToolCallHook(args: {
   toolName: string;
   params: unknown;
@@ -82,6 +149,22 @@ export async function runBeforeToolCallHook(args: {
 }): Promise<HookOutcome> {
   const toolName = normalizeToolPolicyName(args.toolName || "tool");
   const params = args.params;
+  // A requester continuation does not yet carry the Fi mail source receipt.
+  // Refuse its creation before any child/session authority is minted. The
+  // exact active host run owns this check; tool parameters cannot clear it.
+  // Recording this run's own result stays allowed.
+  const mailWakeRefusal = lookupMailWakeSessionKey(args.ctx?.runId, args.ctx?.sessionKey)
+    ? resolveMailWakeToolRefusal({ toolName, toolParams: params })
+    : undefined;
+  if (mailWakeRefusal) {
+    return {
+      blocked: true,
+      kind: "veto",
+      deniedReason: "plugin-before-tool-call",
+      reason: mailWakeRefusal,
+      params,
+    };
+  }
   if (args.ctx?.awaitSessionDiffBaseline) {
     await args.ctx.awaitSessionDiffBaseline();
     args.signal?.throwIfAborted();
@@ -115,6 +198,10 @@ export async function runBeforeToolCallHook(args: {
     const buildToolContext = (identity: typeof toolIdentity) => ({
       toolName,
       ...identity,
+      hookSourceLockCapability: lookupMailWakeSourceLock(args.ctx?.runId, args.ctx?.sessionKey),
+      hookMailWakeSessionKey: lookupMailWakeSessionKey(args.ctx?.runId, args.ctx?.sessionKey),
+      hostMailWakeEnvironment: lookupMailWakeEnvironment(args.ctx?.runId, args.ctx?.sessionKey),
+      hostHookFiEnvironment: lookupHookFiEnvironment(args.ctx?.runId, args.ctx?.sessionKey),
       ...(args.ctx?.agentId && { agentId: args.ctx.agentId }),
       ...(args.ctx?.sessionKey && { sessionKey: args.ctx.sessionKey }),
       ...(args.ctx?.sessionId && { sessionId: args.ctx.sessionId }),
@@ -125,6 +212,11 @@ export async function runBeforeToolCallHook(args: {
       ...(args.ctx?.channelId && { channelId: args.ctx.channelId }),
       ...(args.ctx?.requester ? { requester: args.ctx.requester } : {}),
       ...(args.ctx?.trigger && { trigger: args.ctx.trigger }),
+      ...(args.ctx?.requesterContinuation
+        ? { requesterContinuation: args.ctx.requesterContinuation }
+        : {}),
+      ...(args.ctx?.spawnedFrom ? { spawnedFrom: args.ctx.spawnedFrom } : {}),
+      ...(args.ctx?.spawnedFromChannel ? { spawnedFromChannel: args.ctx.spawnedFromChannel } : {}),
       ...buildAgentHookContextExecRequestFields(),
     });
     const toolContext = buildToolContext(toolIdentity);

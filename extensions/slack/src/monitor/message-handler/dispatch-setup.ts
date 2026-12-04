@@ -202,9 +202,9 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
             eventScope: prepared.eventScope,
           });
         }
-        if (typingReaction && message.ts) {
+        if (typingReaction && reactionMessageTs) {
           didAddTypingReaction = true;
-          await updateReaction(reactSlackMessage, message.ts, typingReaction).catch(
+          await updateReaction(reactSlackMessage, reactionMessageTs, typingReaction).catch(
             (err: unknown) => {
               logVerbose(`slack send: typing reaction failed: ${formatSlackError(err)}`);
             },
@@ -231,9 +231,9 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
         }
         // Tracked apart from the status write: a suppressed status refresh
         // still adds the reaction, and that reaction must still be removed.
-        if (didAddTypingReaction && typingReaction && message.ts) {
+        if (didAddTypingReaction && typingReaction && reactionMessageTs) {
           didAddTypingReaction = false;
-          await updateReaction(removeSlackReaction, message.ts, typingReaction).catch(
+          await updateReaction(removeSlackReaction, reactionMessageTs, typingReaction).catch(
             (err: unknown) => {
               logVerbose(`slack send: typing reaction removal failed: ${formatSlackError(err)}`);
             },

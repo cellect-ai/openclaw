@@ -39,7 +39,10 @@ import {
 import { runOutboundDeliveryCommitHooks } from "./delivery-commit-hooks.js";
 import { settleDurableDelivery } from "./delivery-completion.js";
 import { prepareOutboundDeliveryGeneration } from "./delivery-generation.js";
+import { createDeliveryPublicationCapture } from "./delivery-publication-capture.js";
 import type { DeliveryProducerLease } from "./delivery-queue-lease.js";
+import { hasCompletePayloadSuppression } from "./delivery-queue-publication-evidence.js";
+import { DeliveryPublicationPendingError } from "./delivery-queue-publication.js";
 import {
   failDelivery,
   failDeliveryAfterPlatformSend,
@@ -71,6 +74,24 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
   const ownsAuditTerminal = params.deliveryQueueId === undefined;
   // Terminal evidence belongs to delivery custody, independently of audit subscribers.
   const payloadOutcomes: OutboundPayloadDeliveryOutcome[] = [];
+  const publicationCapture = createDeliveryPublicationCapture({
+    destination: {
+      channel: params.channel,
+      to: params.to,
+      accountId: params.accountId,
+      // A reply anchored to a thread root is physically placed in that thread.
+      threadId: params.threadId ?? params.reply?.replyToId,
+    },
+    payloadCount,
+    enabled: () => Boolean(queueOwner || params.deliveryCompletion),
+  });
+  const {
+    publicationEvidenceByPayload,
+    publicationSuppressionsByPayload,
+    nativeMemberEvidence,
+    captureCanonicalResult,
+    completeFinalPhysicalReceipt,
+  } = publicationCapture;
   const reusableProducerClaimId = params.reusePendingDeliveryIntent ? producerClaimId : undefined;
   const queuePolicy = params.queuePolicy ?? "best_effort";
   const platformQueueId = queueId ?? params.deliveryQueueId;
@@ -97,8 +118,16 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
     await settleDurableDelivery(
       params.deliveryCompletion,
       result
-        ? { result, batch: { results: deliveredResults, payloadCount, payloadOutcomes } }
-        : { platformSendStarted: platformSendStarted && !allPayloadsSuppressed },
+        ? {
+            result,
+            batch: { results: deliveredResults, payloadCount, payloadOutcomes },
+            finalPhysicalReceipt: completeFinalPhysicalReceipt(),
+            memberEvidence: nativeMemberEvidence,
+          }
+        : {
+            platformSendStarted: platformSendStarted && !allPayloadsSuppressed,
+            memberEvidence: nativeMemberEvidence,
+          },
       platformQueueStateDir,
       params.deliveryQueueStateContext,
       params.conversationDeliveryTarget,
@@ -141,6 +170,24 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
   ): Promise<void> => {
     await owner.fail(failDeliveryAfterPlatformSend, error, ambiguousTransportError);
     queuedPostSendState = "failed";
+  };
+  // Publication follows native suppression; receipt retention follows the queue policy.
+  const ackOwnedQueue = async (suppressed: boolean, suppressCompletionReceipt: boolean) => {
+    throwIfProducerLeaseLost();
+    if (!queueOwner) throw new Error("Queued acknowledgement requires its current owner");
+    const evidence = suppressed ? undefined : publicationCapture.aggregatePublicationEvidence();
+    await queueOwner.ack({
+      ...(suppressCompletionReceipt ? { suppressCompletionReceipt: true } : {}),
+      // Staging defaults to the receipt flag; name publication only where the two differ.
+      ...(suppressed !== suppressCompletionReceipt ? { suppressPublication: suppressed } : {}),
+      ...(!suppressed ? { publicationEvidenceByPayload, publicationSuppressionsByPayload } : {}),
+      ...(evidence
+        ? {
+            publicationEvidence: evidence,
+            completionReceipt: { platformMessageId: evidence.platformMessageId },
+          }
+        : {}),
+    });
   };
   const emitTerminals = (
     terminals: Parameters<typeof emitOutboundAuditTerminals>[0]["terminals"],
@@ -293,7 +340,13 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
       }
       params.onError?.(err, payload);
     },
+    onCanonicalDeliveryResult: (result) => {
+      captureCanonicalResult(result);
+      params.onCanonicalDeliveryResult?.(result);
+    },
     onPayloadDeliveryOutcome: (outcome: OutboundPayloadDeliveryOutcome) => {
+      // Identified progress cannot complete a payload with a discarded physical result.
+      // Retain this before a caller can mutate its observer-owned outcome.
       if (
         outcome.status === "failed" &&
         platformDispatchedPayloads.has(outcome.index) &&
@@ -301,10 +354,12 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
       ) {
         outcome.sentBeforeError = true;
       }
+      publicationCapture.captureOutcome(outcome);
       payloadOutcomes.push(outcome);
       params.onPayloadDeliveryOutcome?.(outcome);
     },
     onDeliveryResult: async (result) => {
+      captureCanonicalResult(result);
       deliveredResults.push(result);
       // A concrete receipt moves this owner to claim-fenced settlement. Recovery
       // shares this owner even when the nested execution has no local queueId.
@@ -360,11 +415,23 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
     deliveredResults = results;
     const failedOutcomes = payloadOutcomes.filter((outcome) => outcome.status === "failed");
     allPayloadsSuppressed =
-      results.length === 0 && areOutboundPayloadsIntentionallySuppressed(payloadOutcomes);
+      results.length === 0 &&
+      (hasCompletePayloadSuppression(publicationSuppressionsByPayload, payloadCount) ||
+        areOutboundPayloadsIntentionallySuppressed(payloadOutcomes));
     if (deliveredResults.length === 0) {
       throwIfProducerLeaseLost();
     }
     platformResultsReturned = true;
+    if (queueOwner && publicationCapture.incompletePayloadSend) {
+      const error = "platform send returned an incomplete physical result for the delivery batch";
+      await failAfterPlatformSend(queueOwner, error);
+      throw new OutboundDeliveryError(error, {
+        cause: new Error(error),
+        results,
+        payloadOutcomes,
+        stage: "platform_send",
+      });
+    }
     if (
       queueOwner &&
       reusableProducerClaimId &&
@@ -454,14 +521,13 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
         const acked =
           postSendState === "acked" ||
           (postSendState !== "failed" &&
-            (await queueOwner
-              .ack(
-                results.length === 0 && typeof params.completionRetention === "object"
-                  ? { suppressCompletionReceipt: true }
-                  : undefined,
-              )
+            (await ackOwnedQueue(
+              results.length === 0 && allPayloadsSuppressed,
+              results.length === 0 && typeof params.completionRetention === "object",
+            )
               .then(() => true)
               .catch(async (err: unknown) => {
+                if (err instanceof DeliveryPublicationPendingError) throw err;
                 const hasSendEvidence =
                   deliveredResults.length > 0 ||
                   (queuedPreSendState !== undefined && !allPayloadsSuppressed);
@@ -500,6 +566,16 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
     }
     return results;
   } catch (caughtError) {
+    if (caughtError instanceof DeliveryPublicationPendingError) {
+      // Send custody has committed; neither a failed-send terminal nor retry is valid.
+      throw queueOwner
+        ? queueOwner.project(caughtError, {
+            results: deliveredResults,
+            payloadOutcomes,
+            stage: "queue",
+          })
+        : caughtError;
+    }
     let err = caughtError;
     try {
       if (err instanceof OutboundDeliveryError && err.results.length > 0) {
@@ -561,8 +637,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
               );
             }
           } else if (
-            await queueOwner
-              .ack(producerClaimId ? { suppressCompletionReceipt: true } : undefined)
+            await ackOwnedQueue(true, Boolean(producerClaimId))
               .then(() => true)
               .catch(() => false)
           ) {

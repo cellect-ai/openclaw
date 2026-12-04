@@ -14,7 +14,7 @@ import {
   createApplicationGateway,
   createSolidApplicationContextProvider,
 } from "../../test-helpers/solid-application-context.tsx";
-import { flush } from "../../test-helpers/solid-settle.ts";
+import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { completeConfigContext } from "./config-page.test-support.ts";
 import type { ConfigPageId, ConfigPageRouteData } from "./config-page.tsx";
 import { pages } from "./route.ts";
@@ -55,6 +55,15 @@ export function nativeVoice(snapshot: NonNullable<NativeDeviceSettingsCapability
       flush();
     },
   };
+}
+
+/** An issued RPC is not an accepted, rendered catalog. */
+export function waitForTalkCatalog(page: TalkPageElement, request: unknown) {
+  return waitForSolid(() => {
+    expect(request).toHaveBeenCalledExactlyOnceWith("talk.catalog", {}, undefined);
+    expect(page.querySelector('input[type="radio"]')).not.toBeNull();
+    expect(page.querySelector("openclaw-select-picker")).not.toBeNull();
+  });
 }
 
 /** The realtime model picker; the speech-to-text section renders its own picker. */

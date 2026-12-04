@@ -21,7 +21,7 @@ export function createEncryptedMediaPayload() {
 }
 
 export const makeClient = () => {
-  const sendMessage = vi.fn().mockResolvedValue("evt1");
+  const sendMessage = vi.fn().mockResolvedValue("$evt1");
   const sendEvent = vi.fn().mockResolvedValue("evt-poll-vote");
   const getEvent = vi.fn();
   const getRelations = vi.fn().mockResolvedValue({ events: [], nextBatch: null });
@@ -197,6 +197,12 @@ export function registerMatrixMediaTests(context: {
     );
   });
 
+  registerMatrixMediaMetadataTests(context);
+}
+
+export function registerMatrixMediaMetadataTests(
+  context: Parameters<typeof registerMatrixMediaTests>[0],
+) {
   describe("sendMessageMatrix media metadata", () => {
     it.each([
       ["mono IMA4 packet count", { channels: 1 }, 640],

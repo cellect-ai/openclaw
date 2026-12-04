@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { formatErrorMessage as formatRawErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import {
   buildAgentRunTerminalOutcomeFromLifecycleEvent,
@@ -11,7 +12,7 @@ import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { withoutSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { CronDeliveryAuthorityError } from "../../cron/delivery-attempt-fence.js";
 import type { SessionActivitySummaryCompletion } from "../../gateway/session-activity-summary-completion.js";
-import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
+import { clearAgentRunContext, getAgentRunLifecycleGeneration } from "../../infra/agent-run-registry.js";
 import {
   collectErrorGraphCandidates,
   formatErrorMessage,
@@ -31,7 +32,8 @@ import {
   truncateSessionRunError,
 } from "../../sessions/session-run-error-format.js";
 import { recordGatewaySessionRunFailure } from "../../sessions/session-run-error.js";
-import { getReplyPayloadMetadata } from "../reply-payload.js";
+import { getCommandOwnerAuthority } from "../command-owner-authority.js";
+import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import { withAgentTurnCompletion } from "./agent-runner-completion.js";
 import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js";
@@ -43,6 +45,11 @@ import { settleQueuedFollowupPresentation } from "./followup-presentation.js";
 import { executeFollowupTurn } from "./followup-turn-execution.js";
 import { readCreatedGoalContinuationId } from "./goal-continuation-return.js";
 import { enqueueGoalContinuation, createGoalContinuationReturn } from "./goal-continuation.js";
+import {
+  bindNativeFinalDeliveryPlan,
+  closeNativeFinalDelivery,
+  resolveNativeFinalDeliveryPlan,
+} from "./native-final-delivery.js";
 import { completeFollowupRunLifecycle, type FollowupRun } from "./queue.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
 import { isFollowupRunAborted, type QueuedFollowupReplyBatch } from "./queue/types.js";
@@ -51,6 +58,7 @@ import {
   type AdmittedFollowupTurn,
   type FollowupRunnerParams,
 } from "./reply-agent-turn-preparation.js";
+import { resolveReplySessionEventDelivery } from "./reply-operation-run-state.js";
 import { runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission-lifecycle.js";
 import {
   isReplyOperationStalledBeforeOutput,
@@ -349,7 +357,62 @@ export function createFollowupRunner(
               accounting,
               opts: deliveryOpts,
             });
-            await turnCompletion?.complete();
+            if (
+              turnCompletion &&
+              turn.session.kind === "session" &&
+              turn.session.storePath &&
+              resolved.kind !== "suppress" &&
+              // Silent events skip the send. Do not leave prepared transport custody behind.
+              resolveReplySessionEventDelivery(undefined, turn.queued.run) !== false
+            ) {
+              const commandOwner = getCommandOwnerAuthority(turn.queued.run);
+              const reference = {
+                agentId: turn.queued.run.agentId,
+                storePath: turn.session.storePath,
+                sessionKey: turn.session.key,
+                sessionId: turn.operation.sessionId,
+                intentId: randomUUID(),
+                sourceRunId: execution.execution.runId,
+                sourceGeneration:
+                  turn.operation.lifecycleGeneration ?? getAgentRunLifecycleGeneration(),
+                commandOwnerReference: commandOwner
+                  ? (commandOwner.recoveryReference ?? null)
+                  : undefined,
+              };
+              const deliveries = (resolved.kind === "deliver" ? resolved.payloads : []).map(
+                (payload) => {
+                  const deliveryId = randomUUID();
+                  setReplyPayloadMetadata(payload, {
+                    pendingFinalDeliveryCompletion: { ...reference, deliveryId },
+                    pendingFinalDeliveryCleanup: {},
+                  });
+                  return { id: deliveryId, state: "prepared" as const };
+                },
+              );
+              const committed = await turnCompletion.complete({
+                kind: "transport-only",
+                createdAt: Date.now(),
+                intentId: reference.intentId,
+                sourceRunId: reference.sourceRunId,
+                sourceGeneration: reference.sourceGeneration,
+                dispatchState: "open",
+                deliveries,
+                context: {
+                  channel: turn.queued.originatingChannel,
+                  to: turn.queued.originatingTo,
+                  accountId: turn.queued.originatingAccountId,
+                  threadId: turn.queued.originatingThreadId,
+                },
+              });
+              if (
+                committed.sessionId !== reference.sessionId ||
+                committed.pendingFinalDelivery?.intentId !== reference.intentId
+              )
+                throw new Error("Followup final intent admission changed");
+              bindNativeFinalDeliveryPlan(turn.operation, reference);
+            } else {
+              await turnCompletion?.complete();
+            }
             return { decision: resolved, accounting };
           },
         ),
@@ -377,6 +440,7 @@ export function createFollowupRunner(
         runFollowup,
         onObservedReplyDelivery,
       });
+      await closeNativeFinalDelivery(resolveNativeFinalDeliveryPlan(turn.operation));
       // Source recovery has its own queued callback; this execution still closes once.
       terminalPayloads = delivery.kind === "source-retry" ? [] : delivery.payloads;
       deliveryPending ||= delivery.kind === "pending";

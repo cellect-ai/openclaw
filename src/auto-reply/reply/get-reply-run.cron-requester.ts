@@ -1,8 +1,10 @@
 import { createCronCreatorAuthorityCapability } from "../../agents/cron-creator-authority-context.js";
+import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
 import { normalizeCronAuthenticatedChannelRequester } from "../../cron/tools-allow-provenance.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
+import type { MsgContext } from "../templating.js";
 
 const log = createSubsystemLogger("cron");
 
@@ -36,15 +38,22 @@ export function resolveReplyCronChannelRequester(
 
 /** Capture the original source once; queued admission may refresh its live owner check. */
 export function createReplyCronAuthorityFactory(
-  context: object,
+  commandOwnerContext: object | undefined,
   params: Parameters<typeof resolveReplyCronChannelRequester>[1] & {
     channel: string;
+    sourceTurnId?: string;
+    chatId?: string;
+    eventId?: string;
+    matrixContext?: MsgContext;
   },
 ) {
-  const authority = getCommandOwnerAuthority(context);
-  const requester = resolveReplyCronChannelRequester(context, params);
+  const authority = commandOwnerContext && getCommandOwnerAuthority(commandOwnerContext);
+  const requester =
+    commandOwnerContext && resolveReplyCronChannelRequester(commandOwnerContext, params);
   if (!authority || !requester) {
-    return undefined;
+    return params.matrixContext
+      ? createReplyMatrixRequesterFactory(params.matrixContext, params.sourceTurnId)
+      : undefined;
   }
   const owner = {
     channel: requester.channel,
@@ -58,8 +67,59 @@ export function createReplyCronAuthorityFactory(
       { source: "channel-owner", isCurrent: isCurrentOwner },
       undefined,
       requester,
-      { isCurrent: isCurrentOwner, ...owner },
+      {
+        isCurrent: isCurrentOwner,
+        ...owner,
+        sourceTurnId: params.sourceTurnId,
+        chatId: params.chatId,
+        eventId: params.eventId,
+      },
     );
+}
+/** Preserve an admitted native Matrix message as a requester, without issuing operator grants. */
+export function createReplyMatrixRequesterFactory(context: MsgContext, sourceTurnId?: string) {
+  const resolveGateway = readChannelContextGatewayContextResolver(context);
+  const gateway = resolveGateway?.();
+  const senderId = context.SenderId;
+  const roomId = context.NativeChannelId;
+  const eventId = context.MessageSidFull ?? context.MessageSid;
+  const native = context.ChannelContext;
+  if (
+    !gateway ||
+    !sourceTurnId ||
+    context.OriginatingChannel !== "matrix" ||
+    context.SenderIsBot ||
+    context.SenderIsSelf ||
+    native?.sender?.isBot ||
+    !senderId?.startsWith("@") ||
+    native?.sender?.id !== senderId ||
+    !roomId?.startsWith("!") ||
+    native.chat?.id !== roomId ||
+    !eventId?.startsWith("$") ||
+    native.chat.eventId !== eventId
+  ) {
+    return undefined;
+  }
+  const owner = {
+    channel: "matrix",
+    accountId: normalizeAccountId(context.AccountId),
+    senderId,
+    sourceTurnId,
+    chatId: roomId,
+    eventId,
+    isCurrent: () => resolveGateway?.() === gateway,
+  };
+  return (runId: string) =>
+    owner.isCurrent()
+      ? createCronCreatorAuthorityCapability(
+          runId,
+          { kind: "external", channel: owner.channel },
+          undefined,
+          owner.isCurrent,
+          undefined,
+          owner,
+        )
+      : undefined;
 }
 
 /**

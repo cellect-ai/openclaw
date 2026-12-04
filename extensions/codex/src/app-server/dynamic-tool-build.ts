@@ -33,6 +33,7 @@ import {
 } from "./config.js";
 import {
   createCodexHostToolSurface,
+  resolveWorkshopAuthoring,
   resolveCodexToolConstructionPlan,
 } from "./dynamic-tool-construction-plan.js";
 import {
@@ -108,7 +109,7 @@ type DynamicToolBuildParams = {
   ignoreRuntimePlan?: boolean;
   /** Host fact resolver; injectable only for focused plugin contract tests. */
   isHostScopedToolActive?: (toolName: string) => boolean;
-  onYieldDetected: (message: string, acknowledgment?: string) => void;
+  onYieldDetected: (message: string, acknowledgment?: string, execCompletionArmed?: true) => void;
   claimYieldCompletion?: OpenClawCodingToolsOptions["claimYieldCompletion"];
   onCodexAppServerEvent?: (event: CodexDynamicToolBuildEvent) => void;
   onPersistentWebSearchPolicyResolved?: (allowed: boolean) => void;
@@ -243,6 +244,7 @@ export async function buildDynamicTools(
             }),
       config: params.config,
       skillsSnapshot: params.skillsSnapshot,
+      skillWorkshop: resolveWorkshopAuthoring(params),
       ...(params.skillLibraryAuthoring
         ? { skillLibraryAuthoring: params.skillLibraryAuthoring }
         : {}),
@@ -266,8 +268,8 @@ export async function buildDynamicTools(
         params.requireExplicitMessageTarget ?? isSubagentSessionKey(params.sessionKey),
       disableMessageTool: input.ignoreDisableMessageTool ? false : params.disableMessageTool,
       forceMessageTool: shouldForceMessageTool(messagePolicyParams),
-      onYield: (message, acknowledgment) => {
-        input.onYieldDetected(message, acknowledgment);
+      onYield: (message, acknowledgment, _messageWaitRegistered, yieldOptions) => {
+        input.onYieldDetected(message, acknowledgment, yieldOptions?.execCompletionArmed);
         input.onCodexAppServerEvent?.({
           stream: "codex_app_server.tool",
           data: { name: "sessions_yield", message },

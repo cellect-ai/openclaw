@@ -303,13 +303,18 @@ export async function resolveSessionMutationAuthorizationAsync(
     return { error: null };
   }
   let params = { ...request, ...requestPreparation.params };
-  const talk = resolveTalkSessionTargetInput(
-    params.method,
-    params.requestParams,
-    params.client?.connId,
-  );
-  if (talk && !params.preparedTalkSessionTarget) {
-    try {
+  // A foreign relay owner throws before suspension admission. That refusal is the
+  // request error; it must not escape as an uncaught dispatch failure.
+  let talk: ReturnType<typeof resolveTalkSessionTargetInput>;
+  let preparedTalkTarget = false;
+  try {
+    talk = resolveTalkSessionTargetInput(
+      params.method,
+      params.requestParams,
+      params.client?.connId,
+    );
+    if (talk && !params.preparedTalkSessionTarget) {
+      preparedTalkTarget = true;
       params = {
         ...params,
         preparedTalkSessionTarget:
@@ -317,14 +322,17 @@ export async function resolveSessionMutationAuthorizationAsync(
             ? talk.target
             : await prepareTalkSessionTarget(params.context.getRuntimeConfig(), talk.sessionKey),
       };
-    } catch (error) {
-      return {
-        error: errorShape(
-          ErrorCodes.INVALID_REQUEST,
-          String(error instanceof Error ? error.message : error),
-        ),
-      };
     }
+  } catch (error) {
+    return {
+      error: errorShape(
+        ErrorCodes.INVALID_REQUEST,
+        String(error instanceof Error ? error.message : error),
+      ),
+    };
+  }
+  if (preparedTalkTarget) {
+    // Outside the try: a stale invocation is not an INVALID_REQUEST.
     params.assertInvocationCurrent?.();
   }
   const targets = params.preparedTalkSessionTarget

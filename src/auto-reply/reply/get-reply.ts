@@ -17,7 +17,6 @@ import { type OpenClawConfig, getRuntimeConfig } from "../../config/config.js";
 import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
 import { resolveSessionModelOverrideSource } from "../../config/sessions/model-override-provenance.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
-import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { ApplyMediaUnderstandingResult } from "../../media-understanding/apply.js";
@@ -50,7 +49,6 @@ import { handleInlineActions } from "./get-reply-inline-actions.js";
 import { maybeResolveNativeSlashCommandFastReply } from "./get-reply-native-slash-fast-path.js";
 import {
   applyLinkUnderstandingIfNeeded,
-  canReadReplyAttachmentPaths,
   applyMediaUnderstandingIfNeeded,
   hasExplicitAudioUnderstandingConfig,
   hasLinkCandidate,
@@ -69,6 +67,7 @@ import {
   hasInboundMedia,
   hasInboundMediaForUnderstanding,
 } from "./inbound-media.js";
+import { prepareReplyAttachmentPaths } from "./managed-pdf-staging-recovery.js";
 import { emitPreAgentMessageHooks } from "./message-preprocess-hooks.js";
 import { createModelSelectionState, resolveTurnModelSelection } from "./model-selection.js";
 import { getPreparedReplyDispatchRuntime } from "./prepared-reply-dispatch-context.js";
@@ -77,6 +76,8 @@ import { prepareReplyConversation } from "./prompt-session-context.js";
 import { createReplyProbeModelLevelResolver } from "./reply-model-levels.js";
 import { recordReplyPreparationFailure } from "./reply-operation-run-state.js";
 import { assertReplyPreprocessingActive } from "./reply-preprocessing-abort.js";
+import { createReplyPhaseTracer } from "./reply-resolver-phase.js";
+import { logReplyResolverTiming } from "./reply-resolver-timing.js";
 import { prepareReplySourceInput, retireUnadoptedReplySource } from "./reply-source-binding.js";
 import { createReplyTimingTracker, isReplyProfilerEnabled } from "./reply-timing-tracker.js";
 import { prepareReplyWorkspace, replyForUnavailableWorkspace } from "./reply-workspace.js";
@@ -184,28 +185,19 @@ async function resolveReplyFromConfig(
     const messageId = finalized.MessageSid ?? finalized.MessageSidFirst ?? finalized.MessageSidLast;
     let resolverTimingSessionKey = agentSessionKey;
     const logResolverTiming = (outcome: string, reason?: string, error?: string) =>
-      resolverTiming.logIfSlow({
-        message: `reply resolver timings surface=${traceAttributes.surface} messageId=${
-          messageId ?? "unknown"
-        } sessionKey=${resolverTimingSessionKey ?? "unknown"} agentId=${agentId}`,
-        outcome,
-        reason,
-        error,
-        details: {
+      logReplyResolverTiming(
+        resolverTiming,
+        {
           surface: traceAttributes.surface,
           messageId,
           sessionKey: resolverTimingSessionKey,
           agentId,
         },
-      });
-    const traceGetReplyPhase = <T>(name: string, run: () => Promise<T> | T): Promise<T> =>
-      resolverTiming.measure(name, () =>
-        measureDiagnosticsTimelineSpan(name, run, {
-          phase: "agent-turn",
-          config: cfg,
-          attributes: traceAttributes,
-        }),
+        outcome,
+        reason,
+        error,
       );
+    const traceGetReplyPhase = createReplyPhaseTracer(resolverTiming, cfg, traceAttributes);
     const mergedSkillFilter = resolverTiming.measureSync("reply.resolve_skill_filter", () =>
       mergeSkillFilters(opts?.skillFilter, resolveAgentSkillsFilter(cfg, agentId)),
     );
@@ -239,21 +231,18 @@ async function resolveReplyFromConfig(
     let hasResolvedTurnModelOverride = turnModelOverride !== undefined;
     let turnAuthProfile = turnModelOverride?.authProfile;
 
-    const { workspaceDirRaw, workspaceDirForNativeCommand, agentDir, timeoutMs } =
-      resolverTiming.measureSync("reply.resolve_workspace_agent_dir", () => {
+    const { workspaceDirRaw, workspaceDirForNativeCommand, agentDir } = resolverTiming.measureSync(
+      "reply.resolve_workspace_agent_dir",
+      () => {
         const workspaceDirRawLocal =
           resolveAgentWorkspaceDir(cfg, agentId) ?? DEFAULT_AGENT_WORKSPACE_DIR;
         return {
           workspaceDirRaw: workspaceDirRawLocal,
           workspaceDirForNativeCommand: preparedWorkspaceDir ?? workspaceDirRawLocal,
           agentDir: preparedAgentDir ?? resolveAgentDir(cfg, agentId),
-          timeoutMs: resolveAgentTimeoutMs({
-            cfg,
-            overrideSeconds: opts?.timeoutOverrideSeconds,
-            overrideMs: opts?.timeoutOverrideMs,
-          }),
         };
-      });
+      },
+    );
     const typing = resolverTiming.measureSync("reply.create_typing_controller", () => {
       const typingIntervalSeconds = agentCfg?.typingIntervalSeconds ?? 6;
       const controller = createTypingController({
@@ -502,6 +491,12 @@ async function resolveReplyFromConfig(
       triggerBodyNormalized,
       bodyStripped,
     } = sessionState;
+    const timeoutMs = resolveAgentTimeoutMs({
+      cfg,
+      sessionSeconds: sessionEntry.timeoutSeconds,
+      overrideSeconds: opts?.timeoutOverrideSeconds,
+      overrideMs: opts?.timeoutOverrideMs,
+    });
     const replySession = { sessionEntry, sessionStore, sessionKey, storePath };
     const replyContext = { ...workspaceContext, ...replySession };
     const sessionModelSelectionLocked = isModelSelectionLocked(sessionEntry);
@@ -864,51 +859,16 @@ async function resolveReplyFromConfig(
     }
     const modelLevels = await resolveRunModelLevels();
 
-    let stagedAttachmentPaths: ReadonlyMap<number, string> = hasStagedMediaFacts(finalized.media)
-      ? new Map(
-          (finalized.media ?? []).flatMap((fact, index) =>
-            fact.path ? [[index, fact.path] as const] : [],
-          ),
-        )
-      : new Map<number, string>();
-    // Already-staged facts or SDK projections must remain a single-stage contract.
-    if (
-      !useFastTestBootstrap &&
-      sessionKey &&
-      !inboundMediaWasAlreadyStaged &&
-      !hasStagedMediaFacts(ctx.media) &&
-      hasInboundMedia(ctx)
-    ) {
-      const stagingSessionEntry =
-        sessionEntryHandle?.getCurrent() ?? sessionStore?.[sessionKey] ?? sessionEntry;
-      const stageResult = await traceGetReplyPhase("reply.stage_media", async () =>
-        (await stageReplyMediaRuntimeLoader.load()).stageReplyMedia({
-          ctx,
-          sessionCtx,
-          cfg,
-          agentId,
-          sessionKey,
-          workspaceDir,
-          sessionEntry: stagingSessionEntry,
-          skillFilter: preparedReplyOpts?.skillFilter,
-          skillOverrides: preparedReplyOpts?.skillOverrides,
-          abortSignal: optsWithSkillFilter?.abortSignal,
-          awaitSessionDiffBaseline: resolvedOpts?.awaitSessionDiffBaseline,
-        }),
-      );
-      stagedAttachmentPaths = stageResult.staged;
-    }
-
-    if (
-      enableLocalPathSelfServe &&
-      resolvedOpts?.disableTools !== true &&
-      (await canReadReplyAttachmentPaths({
+    const stagingSessionEntry =
+      sessionEntryHandle?.getCurrent() ?? sessionStore?.[sessionKey ?? ""] ?? sessionEntry;
+    await prepareReplyAttachmentPaths({
+      policy: {
         cfg,
         agentId,
         sessionKey,
         sessionCtx,
         workspaceDir,
-        stagedAttachmentCount: stagedAttachmentPaths.size,
+        stagedAttachmentCount: 0,
         spawnedBy: sessionEntry.spawnedBy,
         senderIsOwner: command.senderIsOwner,
         modelProvider: runProvider,
@@ -916,13 +876,46 @@ async function resolveReplyFromConfig(
         operatorProfileId: resolvedOpts?.operatorAuthority?.profileId,
         toolsAllow: resolvedOpts?.toolsAllow,
         sessionEntry,
-      }))
-    ) {
-      enableLocalPathSelfServe(
-        [finalized, sessionCtx],
-        stagedAttachmentPaths.size > 0 ? stagedAttachmentPaths : undefined,
-      );
-    }
+      },
+      options: resolvedOpts,
+      enableLocalPathSelfServe,
+      contexts: [finalized, sessionCtx],
+      assertCurrent: () => {
+        command.assertOwnerCurrent?.();
+        if (
+          ctx.MediaRemoteHost ||
+          (sessionEntryHandle?.getCurrent() ?? sessionEntry) !== stagingSessionEntry
+        ) {
+          throw new Error("Attachment session owner changed");
+        }
+      },
+      stagedMedia: finalized.media,
+      beforeStage: resolvedOpts?.awaitSessionDiffBaseline,
+      // Already-staged facts remain a single-stage contract.
+      stage:
+        !useFastTestBootstrap &&
+        sessionKey &&
+        !inboundMediaWasAlreadyStaged &&
+        !hasStagedMediaFacts(ctx.media) &&
+        hasInboundMedia(ctx)
+          ? (awaitSessionDiffBaseline) =>
+              traceGetReplyPhase("reply.stage_media", async () =>
+                (await stageReplyMediaRuntimeLoader.load()).stageReplyMedia({
+                  ctx,
+                  sessionCtx,
+                  cfg,
+                  agentId,
+                  sessionKey,
+                  workspaceDir,
+                  sessionEntry: stagingSessionEntry,
+                  skillFilter: preparedReplyOpts?.skillFilter,
+                  skillOverrides: preparedReplyOpts?.skillOverrides,
+                  abortSignal: optsWithSkillFilter?.abortSignal,
+                  awaitSessionDiffBaseline,
+                }),
+              )
+          : undefined,
+    });
 
     logResolverTiming("milestone", "before_run_prepared_reply");
     const replyResult = await traceGetReplyPhase("reply.run_prepared_reply", () =>
@@ -972,4 +965,3 @@ async function resolveReplyFromConfig(
     }
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

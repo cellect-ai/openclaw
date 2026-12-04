@@ -92,6 +92,8 @@ export type QaGatewayChildParams = {
   mockAuthAgentIds?: readonly string[];
   onListening?: (context: QaGatewayChildListeningContext) => Promise<void> | void;
   mutateConfig?: (cfg: OpenClawConfig) => OpenClawConfig;
+  /** Explicit child environment; omission retains the caller environment. */
+  baseEnv?: NodeJS.ProcessEnv;
   runtimeEnvPatch?: NodeJS.ProcessEnv;
   /** Use password authentication for fixture RPCs when default token auth is overridden. */
   rpcPassword?: string;
@@ -160,6 +162,7 @@ export async function prepareQaGatewayChild(
   params: QaGatewayChildParams,
   lifetime: QaGatewayChildLifecycle,
 ) {
+  const baseEnv = params.baseEnv ?? process.env;
   const tempParentDir = params.command?.tempParentDir ?? resolvePreferredOpenClawTmpDir();
   lifetime.tempRoot = await fs.mkdtemp(path.join(tempParentDir, "openclaw-qa-suite-"));
   // Store discovery returns physical paths; macOS /tmp aliases must not split
@@ -209,7 +212,7 @@ export async function prepareQaGatewayChild(
   });
   await Promise.all(
     [stateDir, homeDir, xdgConfigHome, xdgDataHome, xdgCacheHome].map((dir) =>
-      fs.mkdir(dir, { mode: 0o700 }),
+      fs.mkdir(dir, { recursive: true, mode: 0o700 }),
     ),
   );
   const providerMode = params.providerMode ?? DEFAULT_QA_PROVIDER_MODE;
@@ -415,7 +418,7 @@ export async function prepareQaGatewayChild(
             forcedRuntimeEnvPatch.OPENCLAW_CODEX_APP_SERVER_ARGS = buildQaCodexAppServerArgs({
               existingArgs:
                 params.runtimeEnvPatch?.OPENCLAW_CODEX_APP_SERVER_ARGS ??
-                process.env.OPENCLAW_CODEX_APP_SERVER_ARGS,
+                baseEnv.OPENCLAW_CODEX_APP_SERVER_ARGS,
             });
           } else {
             const providerBaseUrl = params.providerBaseUrl?.trim().replace(/\/+$/u, "");
@@ -429,7 +432,6 @@ export async function prepareQaGatewayChild(
           }
         }
       }
-      const baseEnv = process.env;
       const forwardedHostHome = params.forwardHostHome
         ? baseEnv.HOME?.trim() || os.homedir()
         : undefined;

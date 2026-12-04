@@ -442,9 +442,13 @@ it("releases accepted work when agent runtime loading fails", async () => {
   const resource = await completeOffer();
   voiceMocks.executionReady.mockRejectedValueOnce(new Error("Synthetic runtime load failure"));
 
+  // A failed consult is spoken as a fallback rather than thrown into the provider
+  // (see "returns a speakable failure when an embedded consult rejects").
   await expect(
     resource.runInAsyncScope(() => consult({ prompt: "Return the fixture status" })),
-  ).rejects.toThrow("Synthetic runtime load failure");
+  ).resolves.toEqual({
+    text: "I couldn't complete that check just now. Please ask me to try again.",
+  });
 
   expect(voiceMocks.runEmbeddedAgent).not.toHaveBeenCalled();
   expect(rpcSourceTesting.size).toBe(0);

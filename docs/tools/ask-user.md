@@ -7,10 +7,11 @@ read_when:
 title: "Ask user"
 ---
 
-`ask_user` lets the agent ask the human one to three structured questions and
+`ask_user` lets the agent ask the human one to five structured questions and
 wait for the answers. It is for decisions that genuinely belong to the user,
 not routine confirmation or information the agent can derive from the request,
-code, or a sensible default. Alternatively, `requiredAction` waits for a necessary
+code, or a sensible default. A described plan, dry-run, or slate that still needs a go-ahead is a
+Proceed vs Hold question, not a request to type yes. Alternatively, `requiredAction` waits for a necessary
 human-only step before the agent rechecks its prerequisite and continues the
 original task.
 
@@ -228,7 +229,7 @@ turn, including after reconnecting and recovering the question with
       description?: string;
     }>; // 2-4 options
     multiSelect?: boolean;
-  }>; // 1-3 questions
+  }>; // 1-5 questions
   requiredAction?: { // use instead of questions
     reason: string; // specific observed blocker
     instructions: string; // supported human-only step
@@ -263,6 +264,7 @@ question.
 The model-facing contract tells the agent to:
 
 - use ordinary questions only for genuinely user-owned decisions;
+- ask at most five questions per call (inbox and similar batches may use all five);
 - use `requiredAction` only for a specific, supported human-only step;
 - ask exactly one question per call unless several answers must be submitted
   together, because one-question prompts can use native messaging controls;
@@ -274,8 +276,9 @@ The model-facing contract tells the agent to:
 - verify the actual prerequisite after `ready_to_verify`;
 - keep dependent work blocked after `action_unresolved`.
 
-The agent should not use `ask_user` to ask whether it may proceed or to confirm
-its own plan.
+When a described plan, dry-run, or slate still needs a go-ahead, use `ask_user`
+with Proceed (Recommended) vs Hold instead of asking the user to type yes. Skip
+that card when they already said to execute, send, or go.
 
 ## Related
 

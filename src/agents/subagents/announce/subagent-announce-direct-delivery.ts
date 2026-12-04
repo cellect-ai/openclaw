@@ -174,11 +174,33 @@ async function sendSubagentAnnounceDirectlyBound(
       params.targetRequesterSessionKey,
       requester,
     );
-    // Settlement and private findings go to the requester chat, also after a reset or a
-    // compaction successor, including a visible continuation after the spawning turn yielded.
+    if (params.steerActiveRequester) {
+      const input = params.controllerInput;
+      const target = input?.target;
+      if (
+        !target ||
+        target.storeScope !== requester.storePath ||
+        target.physicalStorePath !== requester.physicalStorePath ||
+        target.sessionKey !== requester.canonicalKey ||
+        target.agentId !== requester.agentId ||
+        target.incarnation !== requesterSessionId
+      ) {
+        return sourceOwnerChangedResult();
+      }
+    }
+    // Settlement and private findings bind to the captured requester incarnation,
+    // including a visible continuation after the spawning turn has yielded.
     const requesterSessionBound =
-      parentOnly || sourceToolId === "subagent_settle" || agentMediatedCompletion;
-    if (requesterSessionBound && !requesterActivity.sessionId) {
+      parentOnly ||
+      params.steerActiveRequester === true ||
+      ((sourceToolId === "subagent_settle" || agentMediatedCompletion) &&
+        params.completionRequesterSessionId !== undefined);
+    if (
+      requesterSessionBound &&
+      (!params.completionRequesterSessionId ||
+        requesterActivity.sessionId !== params.completionRequesterSessionId ||
+        requesterEntry?.lifecycleRevision !== params.completionRequesterLifecycleRevision)
+    ) {
       return {
         delivered: false,
         path: "none",
@@ -250,7 +272,7 @@ async function sendSubagentAnnounceDirectlyBound(
     if (
       !parentOnly &&
       !params.requireDirectDelivery &&
-      params.expectsCompletionMessage &&
+      (params.expectsCompletionMessage || params.steerActiveRequester) &&
       params.controllerInput
     ) {
       let steer: SessionControllerSteerResult;
@@ -379,9 +401,10 @@ async function sendSubagentAnnounceDirectlyBound(
           });
     // A private completion gets its own serialized turn. Steering into a public
     // turn would inherit that turn's delivery policy and expose child output.
+    const explicitDirectAgentId = params.requesterAgentId?.trim() || requesterAgentId;
     let directAgentParams: Record<string, unknown> = {
       sessionKey: canonicalRequesterSessionKey,
-      ...(requesterAgentId ? { agentId: requesterAgentId } : {}),
+      ...(explicitDirectAgentId ? { agentId: explicitDirectAgentId } : {}),
       message: turnMessage,
       deliver: shouldDeliverAgentFinal,
       bestEffortDeliver: params.bestEffortDeliver,

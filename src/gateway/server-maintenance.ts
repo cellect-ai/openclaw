@@ -26,6 +26,8 @@ import { generateSecureInt } from "../infra/secure-random.js";
 import { reclaimAbandonedSqliteSnapshots } from "../infra/sqlite-readonly-worker.js";
 import { checkTelemetryUpdate } from "../infra/telemetry.js";
 import { cleanOldMedia, pruneOutboundMedia, prunePlaybackTranscodeCache } from "../media/store.js";
+import { registerPairingOwnerRequestNotifications } from "../pairing/pairing-owner-notify.js";
+import { startPairingStalenessSweep } from "../pairing/pairing-staleness.js";
 import {
   getGatewayRestartDrainSignal,
   isGatewayWorkAdmissionClosed,
@@ -443,6 +445,22 @@ export function startGatewayMaintenanceTimers(params: {
 
   const skillUsageCleanup = registerSkillUsageTracking();
 
+  // An unanswered DM access request must get louder over time, not quieter.
+  // It warns on the pairing subsystem logger, where the request itself is logged.
+  const stopPairingStalenessSweep = restartDrainSignal.aborted
+    ? () => {}
+    : startPairingStalenessSweep({ getConfig: params.getRuntimeConfig });
+
+  // The log line above does not depend on anyone tailing it; this pushes the
+  // same "someone is waiting" notice to the resolved human operator directly
+  // (see pairing-owner-notify.ts), so a request is discoverable without
+  // hunting for the log or running the CLI speculatively.
+  const stopPairingOwnerRequestNotifications = restartDrainSignal.aborted
+    ? () => {}
+    : registerPairingOwnerRequestNotifications({ getConfig: params.getRuntimeConfig });
+
+  // dedupe cache cleanup
+
   scheduleMedia("tool-usage-retention", async () => {
     try {
       if (mediaScheduler.signal.aborted || isGatewayWorkAdmissionClosed()) {
@@ -654,6 +672,8 @@ export function startGatewayMaintenanceTimers(params: {
   const stopPeriodicTasks = () => {
     if (!periodicTasksStopPromise) {
       restartDrainSignal.removeEventListener("abort", onRestartDrain);
+      stopPairingStalenessSweep();
+      stopPairingOwnerRequestNotifications();
       periodicTasksStopPromise = Promise.allSettled([
         scheduler.stop(),
         worktreeMaintenance.stop(),

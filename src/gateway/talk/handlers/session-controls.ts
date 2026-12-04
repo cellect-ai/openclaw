@@ -10,7 +10,7 @@ import {
   validateTalkSessionSteerParams,
   validateTalkSessionSubmitToolResultParams,
 } from "../../../../packages/gateway-protocol/src/index.js";
-import { captureGatewayOperatorRunAuthority } from "../../operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "../../operator-run-authority.js";
 import type { GatewayRequestHandlers } from "../../server-methods/types.js";
 import { defineValidatedGatewayHandler } from "../../server-methods/validation.js";
 import { resolveTalkAgentConsultAuthority } from "../client-tool-authority.js";
@@ -169,7 +169,7 @@ export const talkSessionControlHandlers: GatewayRequestHandlers = {
           }
         };
         assertCurrent();
-        const captured = await captureGatewayOperatorRunAuthority({
+        const captured = await prepareGatewayOperatorRunAuthority({
           client: client ?? null,
           context,
           hasCurrentClientAuthority,

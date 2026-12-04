@@ -1,6 +1,7 @@
 import { isAcpRuntimeSpawnAvailable } from "../../../acp/runtime/availability.js";
 import { resolveControlUiLinkLocation } from "../../../config/control-ui-link-base.js";
 import { observeDiagnosticsTimelinePhases } from "../../../infra/diagnostics-timeline.js";
+import { isAttestedBackgroundHookSessionKey } from "../../../infra/hook-requester-attestation.js";
 import { listRegisteredPluginAgentPromptGuidance } from "../../../plugins/command-registry-state.js";
 import {
   resolveProviderSystemPromptContribution,
@@ -311,7 +312,10 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     const [preparedMemoryPrompt, preparedWatchedSessions] = await settleCurrentReadPreparations([
       prepareAgentMemoryPrompt({
         ...toolContext,
-        enabled: effectivePromptMode === "full" && includeMemorySection,
+        enabled:
+          effectivePromptMode === "full" &&
+          includeMemorySection &&
+          !isAttestedBackgroundHookSessionKey(attempt.sessionKey),
         citationsMode: attempt.config?.memory?.citations,
         agentId: runtimePrompt.runtimeInfo.agentId,
         agentSessionKey: runtimePrompt.runtimeInfo.sessionKey,
@@ -332,6 +336,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   const activeProjectKeys = attempt.preparedModelRuntime?.activeProjectKeys ?? [];
   // These owners read independent prompt facts. Budgeted project recall may settle
   // later; it retains the turn's live authority checks and owns its provider cleanup.
+  // Attested background hook sessions do not bootstrap project memory.
   const [
     { preparedMemoryPrompt, preparedWatchedSessions },
     projectMemoryBootstrap,
@@ -342,7 +347,9 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       params.capabilityToolNames,
       sandboxInfo?.enabled === true,
     ),
-    effectivePromptMode === "full" && activeProjectKeys.length > 0
+    effectivePromptMode === "full" &&
+    activeProjectKeys.length > 0 &&
+    !isAttestedBackgroundHookSessionKey(attempt.sessionKey)
       ? prepareProjectMemoryBootstrap({
           cfg: attempt.config ?? {},
           agentId: params.setup.sessionAgentId,

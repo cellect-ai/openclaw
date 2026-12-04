@@ -5,6 +5,7 @@ import {
   captureExecRequestOwners,
   withExecRequestOwners,
 } from "../../infra/exec-request-context.js";
+import { lookupMailWakeSessionKey } from "../../infra/mail-wake-source-lock.js";
 import { resolveSnakeCaseParamKey } from "../../param-key.js";
 import {
   isSubagentSessionKey,
@@ -22,6 +23,8 @@ import {
   formatAcpInheritedToolAllowError,
   formatAcpInheritedToolDenyError,
 } from "../inherited-tool-deny.js";
+import { MAIL_WAKE_CONTINUATION_REFUSAL } from "../mail-wake-tool-policy.js";
+import { resolveRequesterPrincipalKey } from "../requester-origin.js";
 import { resolveSenderRestrictedSpawnError } from "../spawn-requester-policy.js";
 import { withParentExecutionIdentity } from "../subagents/spawn/execution-identity-spawn-context.js";
 import { resolveAcpSessionsSpawnImageAttachments } from "../subagents/spawn/subagent-attachments.js";
@@ -43,6 +46,12 @@ import {
   SESSIONS_SPAWN_TOOL_DISPLAY_SUMMARY,
 } from "../tool-description-presets.js";
 import { withToolEffectBoundary } from "../tool-effect-receipt.js";
+import {
+  resolveWakeSubagentPermissionPolicy,
+  resolveWakeSubagentSpawnRefusal,
+  resolveWakeSubagentToolAllowlist,
+  resolveWakeTurnOwner,
+} from "../wake-turn-subagent-policy.js";
 import type { AnyAgentTool } from "./common.js";
 import {
   jsonResult,
@@ -323,6 +332,61 @@ export function createSessionsSpawnTool(
               ? { ...result, role: requestedAgentId }
               : result,
           );
+        // A Fi mail wake under source custody opens no helper: its completion
+        // could start a later turn after the custody run ends. Checked here too,
+        // so the tool that mints the child refuses on its own.
+        const wakeCaller = getGatewayToolCallerIdentity();
+        if (
+          !opts?.independent &&
+          (lookupMailWakeSessionKey(opts?.requesterRunId, opts?.agentSessionKey) !== undefined ||
+            lookupMailWakeSessionKey(opts?.requesterRunId, wakeCaller?.sessionKey) !== undefined)
+        ) {
+          return spawnResult({ status: "forbidden", error: MAIL_WAKE_CONTINUATION_REFUSAL });
+        }
+        // A turn no person started (a hook run or a hook's session event) may open
+        // only a hidden read-only helper of this agent, attributed to the wake itself.
+        const wakeOwner = opts?.independent
+          ? undefined
+          : resolveWakeTurnOwner({
+              caller: wakeCaller,
+              agentSessionKey: opts?.agentSessionKey,
+              trigger: opts?.trigger,
+              inputProvenance: opts?.inputProvenance,
+            });
+        let wakeToolAllowlist: string[] | undefined;
+        let wakePermissionPolicy: ReturnType<typeof resolveWakeSubagentPermissionPolicy>;
+        if (wakeOwner) {
+          wakePermissionPolicy = resolveWakeSubagentPermissionPolicy({
+            parent: opts?.sessionPermissionPolicy,
+            workspaceDir: opts?.workspaceDir,
+          });
+          const refusal = resolveWakeSubagentSpawnRefusal({
+            runtime,
+            mode,
+            visible: params.visible === true,
+            thread: params.thread === true,
+            worktree: params.worktree === true,
+            requesterAgentId: requesterAgentId ? normalizeAgentId(requesterAgentId) : "",
+            targetAgentId: requestedAgentId ? normalizeAgentId(requestedAgentId) : undefined,
+            model: modelOverride,
+            cwd,
+            root: wakePermissionPolicy?.root,
+            participantSelected:
+              operatorSelection.operatorAuthority !== undefined ||
+              resolveRequesterPrincipalKey({
+                requesterOrigin: operatorSelection.requesterOrigin,
+              }) !== undefined,
+          });
+          wakeToolAllowlist = resolveWakeSubagentToolAllowlist(opts?.inheritedToolAllowlist);
+          if (refusal || !wakePermissionPolicy || wakeToolAllowlist.length === 0) {
+            return spawnResult({
+              status: "forbidden",
+              error:
+                refusal ??
+                "This turn was started by a wake, not by a person, and has no read-only workspace for a helper. Do the work in this turn.",
+            });
+          }
+        }
         const expectedParentSessionKey = opts?.agentSessionKey?.trim();
         if (opts?.expectedParentSessionId && !expectedParentSessionKey) {
           throw new Error("Exact parent session access requires a session key");
@@ -444,7 +508,7 @@ export function createSessionsSpawnTool(
           agentGroupSpace: opts?.agentGroupSpace,
           agentMemberRoleIds: opts?.agentMemberRoleIds,
           sandboxed: opts?.sandboxed,
-          inheritedToolAllowlist: opts?.inheritedToolAllowlist,
+          inheritedToolAllowlist: wakeToolAllowlist ?? opts?.inheritedToolAllowlist,
           inheritedToolDenylist: opts?.inheritedToolDenylist,
           ...(runtime === "subagent"
             ? {
@@ -455,7 +519,7 @@ export function createSessionsSpawnTool(
             : {}),
           inheritedToolPolicySource: opts?.inheritedToolPolicySource,
           workspaceDir: opts?.workspaceDir,
-          sessionPermissionPolicy: opts?.sessionPermissionPolicy,
+          sessionPermissionPolicy: wakePermissionPolicy ?? opts?.sessionPermissionPolicy,
         });
 
         if (runtime === "acp") {
@@ -545,6 +609,10 @@ export function createSessionsSpawnTool(
                 agentGroupId: opts?.agentGroupId,
                 agentGroupChannel: opts?.agentGroupChannel,
                 requesterRunId: opts?.requesterRunId,
+                parentTurnMedia: opts?.parentTurnMedia,
+                sandboxed: opts?.sandboxed,
+                workspaceDir: opts?.workspaceDir,
+                sessionPermissionPolicy: wakePermissionPolicy ?? opts?.sessionPermissionPolicy,
               },
               requestOwners,
             ),

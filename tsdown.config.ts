@@ -1100,7 +1100,7 @@ const configs: UserConfig[] = [
           ? Object.fromEntries(
               Object.entries(runtimeProcessWorkerDependencies).map(([key, source]) => [
                 "worker/" + key,
-                // Bare node_modules paths can resolve against an enclosing checkout.
+                // Bare node_modules paths can resolve against an enclosing checkout (including nested worktrees).
                 path.resolve(repoRoot, source),
               ]),
             )

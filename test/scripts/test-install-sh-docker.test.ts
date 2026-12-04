@@ -1040,8 +1040,10 @@ printf 'status=%s\\n' "$status"
   });
 
   it("installs Playwright into the runtime browser cache", () => {
+    // Cellect keeps the browsers root-owned under /opt (outside the /home/node
+    // volume) and links the upstream runtime cache path to them.
     expect(readFileSync("Dockerfile", "utf8")).toMatch(
-      /ENV PLAYWRIGHT_BROWSERS_PATH=\/home\/node\/\.cache\/ms-playwright[\s\S]*?mkdir -p "\$PLAYWRIGHT_BROWSERS_PATH"[\s\S]*?playwright-core\/cli\.js install --with-deps "\$@" chromium/u,
+      /ENV PLAYWRIGHT_BROWSERS_PATH=\/opt\/ms-playwright[\s\S]*?mkdir -p "\$PLAYWRIGHT_BROWSERS_PATH"[\s\S]*?playwright-core\/cli\.js install --with-deps "\$@" chromium[\s\S]*?ln -s "\$PLAYWRIGHT_BROWSERS_PATH" \/home\/node\/\.cache\/ms-playwright/u,
     );
     expectIncludes(
       readFileSync("Dockerfile", "utf8"),
@@ -1049,6 +1051,37 @@ printf 'status=%s\\n' "$status"
       "chromium) set -- --no-shell",
       "headless-shell) set -- --only-shell",
     );
+  });
+
+  it("copies the launcher version contract into root Docker build and runtime stages", () => {
+    const dockerfile = readFileSync("Dockerfile", "utf8");
+
+    expect(dockerfile).toContain("COPY node-version.mjs ./");
+    expect(dockerfile).toContain(
+      "COPY --from=runtime-assets --chown=node:node /app/node-version.mjs .",
+    );
+  });
+
+  it("exports the Playwright browser cache installed by the root Dockerfile", () => {
+    const dockerfile = readFileSync("Dockerfile", "utf8");
+
+    expect(dockerfile).toContain("ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright");
+    expect(dockerfile).toContain('mkdir -p "$PLAYWRIGHT_BROWSERS_PATH"');
+    expect(dockerfile).toContain(
+      'ln -s "$PLAYWRIGHT_BROWSERS_PATH" /home/node/.cache/ms-playwright',
+    );
+    expect(dockerfile).toContain(
+      'node /app/node_modules/playwright-core/cli.js install --with-deps "$@" chromium',
+    );
+    expect(dockerfile).not.toContain('chown -R node:node "$PLAYWRIGHT_BROWSERS_PATH"');
+  });
+
+  it("passes the baked browser build arg through Docker setup", () => {
+    const script = readFileSync(DOCKER_SETUP_PATH, "utf8");
+
+    expect(script).toContain('export OPENCLAW_INSTALL_BROWSER="${OPENCLAW_INSTALL_BROWSER:-}"');
+    expect(script).toContain("OPENCLAW_INSTALL_BROWSER \\");
+    expect(script).toContain('--build-arg "OPENCLAW_INSTALL_BROWSER=${OPENCLAW_INSTALL_BROWSER}"');
   });
 
   it.each([

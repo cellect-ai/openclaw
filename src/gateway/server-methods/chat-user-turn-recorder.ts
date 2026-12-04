@@ -88,6 +88,7 @@ export function createGatewayChatUserTurnController(params: {
   onMessagePersisted?: () => void;
 }): GatewayChatUserTurnController {
   const { admission, request, session } = params;
+  const channelRequester = admission.channelRequester;
   const recoveredInput = readQueuedChatInputAdmission(session.clientRunId);
   const entry = session.entry;
   const originProvider = entry?.modelOverrideFallbackOriginProvider;
@@ -107,23 +108,31 @@ export function createGatewayChatUserTurnController(params: {
   const sender =
     request.goalOperation?.action === "resume"
       ? undefined
-      : gatewayClientSenderFields(params.client).sender;
-  const senderProfileId = recoveredInput
-    ? recoveredInput.requesterProfile?.id
-    : params.client?.authenticatedUserProfile?.profileId;
-  const suggestedBy = readSuggestedBy(
-    recoveredInput
-      ? recoveredInput.target.message["__openclaw"]?.suggestedBy
-      : params.client?.internal?.suggestedBy,
-  );
-  const toolCaller = params.client?.internal?.agentToolCaller;
+      : channelRequester
+        ? { id: channelRequester.speakerMxid! }
+        : gatewayClientSenderFields(params.client).sender;
+  const senderProfileId = channelRequester
+    ? undefined
+    : recoveredInput
+      ? recoveredInput.requesterProfile?.id
+      : params.client?.authenticatedUserProfile?.profileId;
+  const suggestedBy = channelRequester
+    ? undefined
+    : readSuggestedBy(
+        recoveredInput
+          ? recoveredInput.target.message["__openclaw"]?.suggestedBy
+          : params.client?.internal?.suggestedBy,
+      );
+  const toolCaller = channelRequester ? undefined : params.client?.internal?.agentToolCaller;
   const requesterOrigin = captureRequesterOrigin({
     requesterOrigin: toolCaller?.requesterOrigin,
     sessionKey: session.sessionKey,
     operatorProfileId: toolCaller ? undefined : admission.operatorAuthority?.profileId,
-    messageProvider: INTERNAL_MESSAGE_CHANNEL,
+    messageProvider: channelRequester
+      ? admission.originatingRoute.originatingChannel
+      : INTERNAL_MESSAGE_CHANNEL,
     agentAccountId: admission.originatingRoute.accountId,
-    chatType: "direct",
+    chatType: channelRequester ? "group" : "direct",
     messageThreadId: admission.originatingRoute.messageThreadId,
     senderId: toolCaller ? undefined : sender?.id,
     senderName: toolCaller ? undefined : sender?.name,
@@ -157,7 +166,7 @@ export function createGatewayChatUserTurnController(params: {
     ...(sender ? { sender } : {}),
     ...(suggestedBy ? { suggestedBy } : {}),
     ...(sourceClients.length ? { transport: { clients: sourceClients } } : {}),
-    ...(hasGatewayAdminScope(params.client) ? { senderIsOwner: true } : {}),
+    ...(!channelRequester && hasGatewayAdminScope(params.client) ? { senderIsOwner: true } : {}),
     provenance:
       request.systemInputProvenance ??
       (params.client?.internal?.syntheticClient ? undefined : { kind: "external_user" }),

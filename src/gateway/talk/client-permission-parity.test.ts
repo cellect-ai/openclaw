@@ -186,12 +186,22 @@ describe("authenticated Talk permission parity", () => {
       config: cfg,
       authority: resolveTalkAgentConsultAuthority(ownerClient.connect.scopes, ownerClient),
     });
+    // A model-supplied confirmation id is no authority: with no persisted spoken yes it
+    // refuses the consult before any run starts, never widening ownership or exec routing.
+    await expect(
+      runner.runArgs({
+        question: "Do the requested work",
+        senderIsOwner: false,
+        execHost: "gateway",
+        confirmationId: "model-only-yes",
+      }),
+    ).rejects.toThrow("voice confirmation is missing, expired, or belongs to another action");
+    expect(model.run).not.toHaveBeenCalled();
     expect(
       await runner.runArgs({
         question: "Do the requested work",
         senderIsOwner: false,
         execHost: "gateway",
-        confirmationId: "model-only-yes",
       }),
     ).toEqual({ text: "Prepared." });
   });
@@ -239,9 +249,13 @@ describe("authenticated Talk permission parity", () => {
       expect(await runner.runArgs({ question: "Carry out the action" })).toEqual({
         text: "Completed.",
       });
+      // A revoked caller is refused, not spoken as a retryable model failure, and the
+      // model never runs for the refused consult.
+      const runsBefore = model.run.mock.calls.length;
       await expect(runner.runArgs({ question: "Start another action" })).rejects.toThrow(
         /ended or changed|closed/,
       );
+      expect(model.run.mock.calls.length).toBe(runsBefore);
     } finally {
       retained.release();
       source.release();

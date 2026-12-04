@@ -9,6 +9,11 @@ export type RealtimeVoiceProviderId = string;
 
 export type RealtimeVoiceRole = "user" | "assistant";
 
+export type RealtimeVoiceTranscriptUpdate = {
+  itemId?: string;
+  textMode: "delta" | "snapshot";
+};
+
 export type RealtimeVoiceCloseReason = "completed" | "error";
 
 export type RealtimeVoiceAudioFormat =
@@ -195,7 +200,7 @@ export type RealtimeVoiceBridgeCallbacks = {
     role: RealtimeVoiceRole,
     text: string,
     isFinal: boolean,
-    metadata?: { textMode: "snapshot" },
+    update?: RealtimeVoiceTranscriptUpdate,
   ) => void;
   /** Synchronously admits native control; only consult permits task fallthrough. Respond is call-bound. */
   handleDelegationInput?: (
@@ -232,6 +237,7 @@ export type RealtimeVoiceAgentConsultRunner = (params: {
   prompt: string;
   signal?: AbortSignal;
 }) => Promise<{ text: string }>;
+
 
 /** Narrow host/plugin seam for Gateway-owned control of a client-owned media session. */
 export type RealtimeVoiceGatewayControl = Omit<
@@ -280,7 +286,8 @@ export type RealtimeVoiceBridge = {
   setMediaTimestamp(ts: number): void;
   sendUserMessage?(
     text: string,
-    options?: { toolChoice?: { type: "function"; name: string } },
+    /** `"none"` keeps the response from calling tools where the provider supports it. */
+    options?: { toolChoice?: "none" | { type: "function"; name: string } },
   ): void;
   triggerGreeting?(instructions?: string): void;
   handleBargeIn?(options?: RealtimeVoiceBargeInOptions): void;
@@ -308,3 +315,5 @@ export type RealtimeVoiceBargeInOptions = {
   /** Interrupt even when normal barge-in audio-duration guards would treat the event as echo. */
   force?: boolean;
 };
+
+export type { RealtimeVoiceBridgeCreateRequest } from "./provider-contexts.js";

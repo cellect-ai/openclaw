@@ -294,6 +294,7 @@ const matrixChannelOutbound: ChannelOutboundAdapter = {
     durableFinal: {
       text: true,
       media: true,
+      payload: true,
       replyTo: true,
       thread: true,
       messageSendingHooks: true,
@@ -359,7 +360,7 @@ const matrixMessageAdapter = {
       afterCommit: true,
       reconcileUnknownSend: true,
     },
-    reconcileUnknownSendKinds: { text: true, media: true },
+    reconcileUnknownSendKinds: { text: true, media: true, payload: true },
     reconcileUnknownSend: async (ctx) =>
       await (await loadMatrixChannelRuntime()).reconcileMatrixUnknownSend(ctx),
     afterUnknownSendTerminal: async (ctx) =>
@@ -396,10 +397,21 @@ export const matrixPlugin: ChannelPlugin<ResolvedMatrixAccount, MatrixProbe> =
         },
       },
       approvalCapability: matrixApprovalCapability,
+      agentPrompt: {
+        // Matrix presentations carry question buttons, and replies can target the
+        // original question event through the authenticated room and thread.
+        questionInputMode: "buttons",
+      },
       groups: {
         resolveRequireMention: (params) =>
           resolveScopeRequireMention(resolveMatrixGroupScope(params)),
         resolveToolPolicy: (params) => resolveScopeToolsPolicy(resolveMatrixGroupScope(params)),
+        isJoinedMember: async (params) =>
+          (await loadMatrixChannelRuntime()).isJoinedMatrixMember(params),
+        listJoinedMembers: async (params) =>
+          (await loadMatrixChannelRuntime()).listJoinedMatrixMembers(params),
+        resolveCanonicalThreadId: async ({ groupId }) =>
+          (await loadMatrixChannelRuntime()).resolveMatrixCanonicalThreadRoot(groupId),
       },
       conversationBindings: {
         supportsCurrentConversationBinding: true,
@@ -582,6 +594,7 @@ export const matrixPlugin: ChannelPlugin<ResolvedMatrixAccount, MatrixProbe> =
           configured: account.configured,
           extra: {
             baseUrl: account.homeserver,
+            application: runtime?.application,
             lastProbeAt: runtime?.lastProbeAt ?? null,
             lastInboundAt: runtime?.lastInboundAt ?? null,
             lastOutboundAt: runtime?.lastOutboundAt ?? null,

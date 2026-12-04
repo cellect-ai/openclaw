@@ -80,7 +80,7 @@ export async function recoverManagedPdfStagingFailure(params: {
       try {
         options?.abortSignal?.throwIfAborted();
         operation.abortSignal.throwIfAborted();
-        options?.operatorAuthority?.assertCurrent();
+        options?.operatorAuthority?.signal?.throwIfAborted();
         if (options?.internalEventExecution) {
           if (!options.internalEventExecution.assertCurrent) throw error;
           options.internalEventExecution.assertCurrent();

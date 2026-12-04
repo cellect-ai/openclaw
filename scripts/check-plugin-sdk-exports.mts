@@ -136,9 +136,16 @@ type FailureRecorderArgsUnchanged = RequireTrue<Equal<Parameters<FailureRecorder
   stateDir?: string,
   expectedPlatformSendAttemptId?: string | null,
 ]>>;
-type AckOptionsUnchanged = RequireTrue<Equal<NonNullable<Parameters<QueueOwner["ack"]>[0]>, {
+// Cellect: completionReceipt is an additive optional field carried by stable producers.
+// suppressPublication skips staging when every payload was natively suppressed.
+// The publication evidence fields are additive optional Cellect custody fields; the
+// rest of the published ack contract must stay exactly as shipped.
+type AckOptionsUnchanged = RequireTrue<Equal<Omit<NonNullable<Parameters<QueueOwner["ack"]>[0]>,
+  "publicationEvidence" | "publicationEvidenceByPayload" | "publicationSuppressionsByPayload">, {
   retainSpoolArtifacts?: boolean;
   suppressCompletionReceipt?: boolean;
+  suppressPublication?: boolean;
+  completionReceipt?: Readonly<{ platformMessageId: string }>;
   expectedPlatformSendAttemptId?: string | null;
 }>>;
 

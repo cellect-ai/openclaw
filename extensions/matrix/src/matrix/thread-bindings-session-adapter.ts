@@ -8,6 +8,7 @@ import {
   resolveThreadBindingTargetKind,
   type SessionBindingAdapterV2,
 } from "openclaw/plugin-sdk/thread-bindings-session-runtime";
+import { parseProjectionBindingMetadata } from "./projection-source.js";
 import type { MatrixClient } from "./sdk.js";
 import { sendMessageMatrix } from "./send.js";
 import {
@@ -17,6 +18,12 @@ import {
   type MatrixThreadBindingManagerV2,
   type MatrixThreadBindingRecord,
 } from "./thread-bindings-shared.js";
+
+function normalizeBindingTimeoutOverride(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.max(0, Math.floor(value))
+    : undefined;
+}
 
 export function sameBindingIncarnation(a: MatrixThreadBindingRecord, b: MatrixThreadBindingRecord) {
   return (
@@ -32,7 +39,11 @@ function buildMatrixBindingIntroText(params: {
   targetSessionKey: string;
   introText?: unknown;
 }): string {
-  const introText = normalizeOptionalString(params.introText);
+  if (params.introText === false || params.metadata?.introText === false) {
+    return "";
+  }
+  const introText =
+    normalizeOptionalString(params.introText) ?? normalizeOptionalString(params.metadata?.introText);
   if (introText) {
     return introText;
   }
@@ -90,6 +101,12 @@ export function createMatrixSessionBindingAdapter(
 ) {
   const { removeBindingsAsync, touchBindingAsync } = manager;
   const sendFarewellMessage = async (record: MatrixThreadBindingRecord, reason?: string) => {
+    if (
+      reason === "projection-history-rebased" &&
+      record.boundBy === "session-projection-read-only"
+    ) {
+      return;
+    }
     const roomId = record.parentConversationId ?? record.conversationId;
     const idleTimeoutMs =
       typeof record.idleTimeoutMs === "number" ? record.idleTimeoutMs : defaults.idleTimeoutMs;
@@ -171,7 +188,7 @@ export function createMatrixSessionBindingAdapter(
         (existing.targetKind === "subagent") === (input.targetKind === "subagent")
           ? existing
           : undefined;
-      const metadata = {
+      const metadata: Record<string, unknown> = {
         ...(previous
           ? {
               agentId: previous.agentId,
@@ -179,7 +196,7 @@ export function createMatrixSessionBindingAdapter(
               boundBy: previous.boundBy,
               ...previous.metadata,
             }
-          : undefined),
+          : {}),
         ...input.metadata,
       };
       const targetKind = await resolveThreadBindingTargetKind({
@@ -236,10 +253,12 @@ export function createMatrixSessionBindingAdapter(
             : resolveSessionAgentIdStrict({ config: params.cfg, sessionKey: targetSessionKey })),
         label: normalizeOptionalString(metadata.label) || undefined,
         boundBy: normalizeOptionalString(metadata.boundBy) || "system",
+        ...parseProjectionBindingMetadata(metadata),
         boundAt: now,
         lastActivityAt: now,
-        idleTimeoutMs: defaults.idleTimeoutMs,
-        maxAgeMs: defaults.maxAgeMs,
+        idleTimeoutMs:
+          normalizeBindingTimeoutOverride(metadata.idleTimeoutMs) ?? defaults.idleTimeoutMs,
+        maxAgeMs: normalizeBindingTimeoutOverride(metadata.maxAgeMs) ?? defaults.maxAgeMs,
         metadata,
       };
       await mutateBindings(

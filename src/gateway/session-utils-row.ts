@@ -455,6 +455,7 @@ export function materializeSessionRow(
     ...definedSessionRowField("systemSent", entry?.systemSent),
     ...definedSessionRowField("abortedLastRun", entry?.abortedLastRun),
     ...definedSessionRowField("thinkingLevel", input.thinkingProjection.thinkingLevel),
+    ...definedSessionRowField("timeoutSeconds", entry?.timeoutSeconds),
     ...definedSessionRowField("contextWindow", input.contextWindowProfile.contextWindow),
     ...definedSessionRowField("contextWindows", input.contextWindowProfile.contextWindows),
     ...definedSessionRowField(

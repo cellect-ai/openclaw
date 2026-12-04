@@ -14,6 +14,7 @@ import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { resolveSessionModelOverrideSource } from "../../config/sessions/model-override-provenance.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { resolveCreatorSandbox } from "../../gateway/operator-role-policy.js";
+import { isAttestedBackgroundHookSessionKey } from "../../infra/hook-requester-attestation.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import {
   AGENT_HARNESS_SESSION_ID_LOCKED_MESSAGE,
@@ -23,6 +24,10 @@ import {
 import type { InputProvenance } from "../../sessions/input-provenance.js";
 import { settleCurrentReadPreparations } from "../../shared/current-read-authority.js";
 import { resolveCronSkillsSnapshot } from "../../skills/runtime/cron-snapshot.js";
+import {
+  isWorkshopCollectionReview,
+  preflightWorkshopCollectionReview,
+} from "../../skills/workshop-host/collection-review.js";
 import {
   waitForAgentDatabaseWriteAdmission,
   waitForAgentInputAdmission,
@@ -78,7 +83,7 @@ import {
   resolveSessionRuntimeOverrideForProvider,
   resolveThinkingSelection,
 } from "./run.runtime.js";
-import { resolveCronRunSessionKeys } from "./session-key.js";
+import { resolveCronAgentSessionKey, resolveCronRunSessionKeys } from "./session-key.js";
 import { prepareCronSession } from "./session.js";
 
 type CronRunPreparation = Extract<
@@ -91,7 +96,7 @@ export type PreparedCronRunContext = Extract<
   { ok: true }
 >["context"];
 
-type CronRunPreparationParams = {
+export type CronRunPreparationParams = {
   input: RunCronAgentTurnParams;
   isFastTestEnv: boolean;
   onLifecycleInterrupt: (reason?: unknown) => void;
@@ -113,6 +118,29 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
     { agentId: requiredAgentId },
     tryResolveAmbientOwnerAgentId(requestedRuntimeCfg),
   );
+  if (isWorkshopCollectionReview(input.job)) {
+    const hasSkills = await preflightWorkshopCollectionReview({
+      job: input.job,
+      config: requestedRuntimeCfg,
+      agentId: initialAgentId,
+      signal: input.abortSignal ?? input.signal,
+      assertCurrent: () => {
+        input.assertCurrent?.();
+        if (selectLiveRuntimeConfig(input.cfg) !== requestedRuntimeCfg) {
+          throw new Error("Workshop review configuration changed during preparation");
+        }
+      },
+    });
+    if (!hasSkills) {
+      return {
+        ok: false as const,
+        result: {
+          status: "skipped" as const,
+          summary: "Skill Workshop collection is empty; no model was called.",
+        },
+      };
+    }
+  }
   await waitForAgentDatabaseWriteAdmission(initialAgentId, {
     signal: input.abortSignal ?? input.signal,
   });
@@ -146,13 +174,35 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
     config: modelOwner.config,
     agentConfigOverride,
   });
-  const { baseSessionKey, usesDetachedRunSession, agentSessionKey, sourceSessionKey } =
-    resolveCronRunSessionKeys({
-      job: input.job,
-      sessionKey: input.sessionKey,
-      agentId,
-      cfg: runtimeCfg,
-    });
+  const {
+    baseSessionKey,
+    usesDetachedRunSession,
+    agentSessionKey: defaultAgentSessionKey,
+    sourceSessionKey: defaultSourceSessionKey,
+  } = resolveCronRunSessionKeys({
+    job: input.job,
+    sessionKey: input.sessionKey,
+    agentId,
+    cfg: runtimeCfg,
+  });
+  // A Fi shadow hook is identified only by its session key: the gateway tool
+  // cap, the attestation registry, both plugins and Fi (which binds the
+  // attestation to `agent:<agent>:<key>` exactly) all read it. A detached
+  // shadow run therefore stays on that key, fresh each run (forceNew below),
+  // instead of a `cron:<job>:run:<id>` key that silently drops the identity.
+  const shadowHookRun = isAttestedBackgroundHookSessionKey(baseSessionKey);
+  const agentSessionKey = shadowHookRun
+    ? resolveCronAgentSessionKey({
+        sessionKey: baseSessionKey,
+        agentId,
+        mainKey: runtimeCfg.session?.mainKey,
+        cfg: runtimeCfg,
+      })
+    : defaultAgentSessionKey;
+  const sourceSessionKey =
+    defaultSourceSessionKey && defaultSourceSessionKey !== agentSessionKey
+      ? defaultSourceSessionKey
+      : undefined;
   await waitForAgentInputAdmission(agentId, {
     cfg: runtimeCfg,
     sessionKey: agentSessionKey,
@@ -188,7 +238,8 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
     input = { ...input, abortSignal: signal };
     let operatorAuthority = await admitOperator();
     const now = Date.now();
-    const usesExactRunSession = usesDetachedRunSession || baseSessionKey.startsWith("cron:");
+    const usesExactRunSession =
+      !shadowHookRun && (usesDetachedRunSession || baseSessionKey.startsWith("cron:"));
     const cronSession: MutableCronSession = await prepareCronSession({
       cfg: runtimeCfg,
       sessionKey: agentSessionKey,

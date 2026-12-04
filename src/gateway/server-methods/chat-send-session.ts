@@ -33,6 +33,7 @@ import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { resolveMissingAgentHarnessSessionError } from "../../sessions/agent-harness-session-key.js";
 import { assertPreparedSkillLibrarySelection } from "../../skills/library/selection.js";
+import { prepareRawMatrixBrowserSessionAuthorization } from "../matrix-browser-session-authorization.js";
 import { waitForAgentInputAdmission } from "../../state/agent-database-preparation-context.js";
 import { authorizeGatewaySessionCreation, resolveCreatorSandbox } from "../operator-role-policy.js";
 import { hasGatewayAdminScope } from "../operator-scopes.js";
@@ -54,6 +55,8 @@ import {
   resolveSessionModelRef,
 } from "../session-utils.js";
 import { prepareSkillLibrarySessionCreation } from "../skill-library-session.js";
+import type { TalkRelayConsultAdmission } from "../talk-relay-consult-admission.js";
+import { isWebchatSessionAllowed } from "../webchat-agent-authorization.js";
 import { readIncognitoActivePath } from "./chat-send-active-leaf.js";
 import { chatSendPreparationConfig } from "./chat-send-preparation-config.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
@@ -220,6 +223,7 @@ async function loadChatSendSessionContext(params: {
 
 /** Load and validate the session/model facts shared by later admission and dispatch phases. */
 export async function prepareChatSendSession(params: {
+  talkRelayAdmission?: TalkRelayConsultAdmission;
   request: NormalizedChatSendRequest;
   context: GatewayRequestHandlerOptions["context"];
   client: GatewayRequestHandlerOptions["client"];
@@ -233,6 +237,27 @@ export async function prepareChatSendSession(params: {
   const { request, client } = params;
   const { p } = request;
   const { cfg, agentId, sessionKey, entry, legacyKey } = loadedValue;
+  params.assertCurrent?.();
+  params.talkRelayAdmission?.assertCurrent(sessionKey, client?.connId, request.explicitOrigin);
+  const unauthorizedMatrix = await prepareRawMatrixBrowserSessionAuthorization({
+    cfg,
+    clientInfo: request.clientInfo,
+    pairedClientId: client?.pairedClientId,
+    sessionKey,
+    sessionEntry: entry ?? null,
+    authorizedByBinding: params.talkRelayAdmission !== undefined,
+  });
+  params.assertCurrent?.();
+  params.talkRelayAdmission?.assertCurrent(sessionKey, client?.connId, request.explicitOrigin);
+  if (!isWebchatSessionAllowed({ cfg, client, sessionKey }) || unauthorizedMatrix) {
+    return {
+      ok: false as const,
+      error: "Matrix conversations require an authorized conversation binding",
+    };
+  }
+  if (params.talkRelayAdmission && !entry) {
+    return { ok: false as const, error: "Matrix Talk requires its existing bound session" };
+  }
   if (isIncognitoSessionKey(sessionKey) && !entry) {
     return { ok: false as const, error: `Incognito session "${sessionKey}" was not found.` };
   }
@@ -275,7 +300,11 @@ export async function prepareChatSendSession(params: {
   const resolvedSessionModel = request.stopCommand
     ? resolveSessionModelRef(cfg, entry, agentId)
     : await resolveGatewaySessionTurnModelRef({ cfg, agentId, sessionKey, entry });
-  const timeoutMs = resolveAgentTimeoutMs({ cfg, overrideMs: p.timeoutMs });
+  const timeoutMs = resolveAgentTimeoutMs({
+    cfg,
+    sessionSeconds: entry?.timeoutSeconds,
+    overrideMs: p.timeoutMs,
+  });
   const now = Date.now();
 
   return {

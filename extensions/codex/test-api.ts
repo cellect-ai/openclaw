@@ -34,6 +34,7 @@ import {
 
 export { CODEX_APP_SERVER_VERSION } from "./src/app-server/version.js";
 export { createCodexDynamicToolBridge };
+export { createSandboxShellProjection } from "./src/app-server/shell-dynamic-tools.js";
 export { codexDynamicToolsFingerprint } from "./src/app-server/thread-fingerprints.js";
 export type { JsonObject };
 

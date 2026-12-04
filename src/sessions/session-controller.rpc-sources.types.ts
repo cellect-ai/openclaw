@@ -1,6 +1,8 @@
 import type { OperationalRunInstanceRef } from "../agents/admitted-run-context.js";
 import type { ChatAbortDiagnosticReason } from "../gateway/chat-abort-diagnostics.js";
+import type { WebchatCompletionDeliveryState } from "../gateway/webchat-completion-delivery.js";
 import type { AgentRunDelegatedAuthority } from "../infra/agent-run-authority.types.js";
+import type { VerifiedRunStopActor } from "../infra/run-stop-actor.js";
 import type {
   SessionControllerInput,
   SessionControllerSourceAdapter,
@@ -30,6 +32,8 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   providerId?: string;
   authProviderId?: string;
   abortStopReason?: string;
+  stopActor?: VerifiedRunStopActor;
+  webchatCompletionDelivery?: WebchatCompletionDeliveryState;
   /** Owner-recorded diagnostic cause; does not change terminal lifecycle semantics. */
   abortDiagnosticReason?: ChatAbortDiagnosticReason;
   /** Latest argument-free validation diagnostic for operator-initiated aborts. */
@@ -40,6 +44,10 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   terminalOutcomeObserved?: boolean;
   /** Native lifecycle delegates the source's chat error response to detached dispatch. */
   chatErrorDispatchOwned?: true;
+  /** This dispatch failure publishes the client chat error; lifecycle must not add another. */
+  dispatchOwnsChatErrorTerminal?: true;
+  /** One client chat error frame has already been broadcast for this source. */
+  chatErrorTerminalBroadcast?: true;
   /** A terminal lifecycle event was observed and is awaiting persistence. */
   projectSessionTerminalPending?: boolean;
   /** Store timestamp expected from the observed terminal lifecycle event. */

@@ -4,6 +4,8 @@ import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { sql } from "kysely";
+import { inspectLegacyRequesterRecovery } from "../../../config/sessions/legacy-requester-recovery.js";
+import { SessionStoreMigrationRequiredError } from "../../../config/sessions/migration-required.js";
 import type { DoctorSessionScanScope } from "../../../config/sessions/session-accessor.sqlite-canonical-inventory.js";
 import { publishSessionEntryCacheInvalidation } from "../../../config/sessions/session-accessor.sqlite-entry-cache.js";
 import { invalidateSessionEntryMaintenanceAgeFact } from "../../../config/sessions/session-accessor.sqlite-maintenance-age.js";
@@ -123,6 +125,7 @@ export async function scanDoctorSessionEntryRecords(
             WHERE key IN (${sql.join(LEGACY_SESSION_ENTRY_STATE_FIELDS)})
               OR key IN ('provider', 'lastProvider', 'room')
               OR key = 'mainRestartRecovery'
+              OR key LIKE 'restartRecovery%'
               OR key = 'resumeAfterRestart'
               OR (key = 'pendingFinalDelivery' AND json_typeof(value) = 'boolean')
               OR (key = 'status' AND value #>> '{}' IN ('running', 'queued'))
@@ -133,6 +136,7 @@ export async function scanDoctorSessionEntryRecords(
             WHERE key IN (${sql.join(LEGACY_SESSION_ENTRY_STATE_FIELDS)})
               OR key IN ('provider', 'lastProvider', 'room')
               OR key = 'mainRestartRecovery'
+              OR key LIKE 'restartRecovery%'
               OR key = 'resumeAfterRestart'
               OR (key = 'pendingFinalDelivery' AND type IN ('true', 'false'))
               OR (key = 'status' AND value IN ('running', 'queued'))
@@ -144,6 +148,12 @@ export async function scanDoctorSessionEntryRecords(
         const visitLegacyRow = (row: { session_key: string; entry_json: string }) => {
           const entry = safeParseJsonRecord(row.entry_json);
           if (entry) {
+            const requesterRecovery = inspectLegacyRequesterRecovery(entry);
+            if (requesterRecovery) {
+              throw new SessionStoreMigrationRequiredError(
+                `${row.session_key}: ${requesterRecovery.warning}`,
+              );
+            }
             assertSupportedSessionStoreEntry(entry);
             visit({ sessionKey: row.session_key, entry });
           }

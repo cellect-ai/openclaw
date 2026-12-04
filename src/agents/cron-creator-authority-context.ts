@@ -98,7 +98,7 @@ export function bindRequesterYieldCronAuthority(
   const scope = activeCronCreatorAuthority.getStore();
   const authority = getGatewayToolCallerIdentity()?.approvalAuthority;
   if (
-    !scope?.managementEntitlement ||
+    (!scope?.managementEntitlement && !scope?.requesterOwner) ||
     scope.runId !== runId ||
     !authority ||
     authority.operationalRunInstance.runId !== runId
@@ -120,7 +120,7 @@ export function bindRequesterYieldCronAuthority(
 }
 
 /** Capture live management and separately admitted owner identity before the requester yields. */
-export function captureActiveCronManagementAuthority(params: {
+export function captureActiveRequesterContinuationAuthority(params: {
   runId: string;
   sessionKey: string;
   agentId: string;
@@ -128,7 +128,7 @@ export function captureActiveCronManagementAuthority(params: {
   | {
       sessionId: string;
       lifecycleGeneration: string;
-      managementEntitlement: CronManagementEntitlement;
+      managementEntitlement?: CronManagementEntitlement;
       requesterOwner?: CronCreatorAuthorityCapability["requesterOwner"];
       isActive: () => boolean;
     }
@@ -139,7 +139,7 @@ export function captureActiveCronManagementAuthority(params: {
   const context = getAgentRunContext(params.runId);
   const sessionId = context?.sessionId;
   if (
-    !scope?.managementEntitlement ||
+    (!scope?.managementEntitlement && !scope?.requesterOwner) ||
     scope.runId !== params.runId ||
     caller?.sessionKey !== params.sessionKey ||
     caller.agentId !== params.agentId ||
@@ -158,6 +158,7 @@ export function captureActiveCronManagementAuthority(params: {
         scope.active &&
         !scope.signal.aborted &&
         scope.isCurrent?.() !== false &&
+        scope.requesterOwner?.isCurrent() !== false &&
         (scope.managementEntitlement?.source !== "channel-owner" ||
           scope.managementEntitlement.isCurrent()) &&
         !caller.approvalSignals?.some((signal) => signal.aborted) &&
@@ -185,6 +186,7 @@ export function bindRequesterOwnerIdentity(params: {
   sessionKey?: string;
   sessionId?: string;
   agentId?: string;
+  commandOwnerOnly?: boolean;
 }):
   | {
       isCurrent: () => boolean;
@@ -192,6 +194,9 @@ export function bindRequesterOwnerIdentity(params: {
       senderId?: string;
       channel?: string;
       accountId?: string;
+      sourceTurnId?: string;
+      chatId?: string;
+      eventId?: string;
     }
   | undefined {
   const scope = activeCronCreatorAuthority.getStore();
@@ -202,6 +207,7 @@ export function bindRequesterOwnerIdentity(params: {
   if (
     !scope ||
     !owner ||
+    (params.commandOwnerOnly && !scope.managementEntitlement) ||
     scope.callerOrigin.kind !== "unknown" ||
     !scope.isCurrent ||
     !params.runId ||
@@ -241,6 +247,9 @@ export function bindRequesterOwnerIdentity(params: {
     senderId: owner.senderId,
     channel: owner.channel,
     accountId: owner.accountId,
+    sourceTurnId: owner.sourceTurnId,
+    chatId: owner.chatId,
+    eventId: owner.eventId,
     assertCurrent: () => {
       if (!isCurrent()) {
         throw new Error("Requester owner identity is no longer active for this continuation");
@@ -409,6 +418,13 @@ export function runWithCronCreatorAuthorityResolver<T>(params: {
   );
 }
 
+// Inbound message custody retains the sender for Fi reauthorization alone.
+function hasRequesterIdentityOnly(scope: CronCreatorAuthorityRunScope): boolean {
+  return Boolean(
+    scope.requesterOwner && !scope.managementEntitlement && !hasCronAuthenticatedRequester(scope),
+  );
+}
+
 /** Binds the resolver to the exact active run and revokes retained callbacks at settlement. */
 export function bindActiveCronCreatorAuthorityResolver(
   runId: string | undefined,
@@ -421,7 +437,8 @@ export function bindActiveCronCreatorAuthorityResolver(
     resolver?.runId !== normalizedRunId ||
     authority?.active !== true ||
     authority.runId !== normalizedRunId ||
-    (authority.managementEntitlement && authority.callerOrigin.kind === "unknown")
+    (authority.managementEntitlement && authority.callerOrigin.kind === "unknown") ||
+    hasRequesterIdentityOnly(authority)
   ) {
     return undefined;
   }
@@ -477,7 +494,8 @@ export function bindActiveOperatorTurnAuthority(runId: string | undefined):
     !normalizedRunId ||
     authority?.active !== true ||
     authority.runId !== normalizedRunId ||
-    authority.callerOrigin.kind === "unknown"
+    authority.callerOrigin.kind === "unknown" ||
+    hasRequesterIdentityOnly(authority)
   ) {
     return undefined;
   }

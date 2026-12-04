@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   createChannelIngressError,
   createChannelIngressMonitor,
@@ -5,11 +6,14 @@ import {
   type ChannelIngressMonitorLifecycle,
   type ChannelIngressQueue,
 } from "openclaw/plugin-sdk/channel-outbound";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getMatrixRuntime } from "../../runtime.js";
 import type { MatrixSyncIngressHandler } from "../client/file-sync-store.js";
 import { isPollEventType } from "../poll-types.js";
+import { isMatrixThreadNotCanonicalError } from "../projection-execution.js";
 import type { MatrixClient, MatrixRawEvent } from "../sdk.js";
 import { getMatrixEventProjection } from "../sdk/event-helpers.js";
+import { emitMatrixLog } from "../sdk/logger.js";
 import { EventType } from "./types.js";
 
 type MatrixIngressEvent = {
@@ -18,7 +22,8 @@ type MatrixIngressEvent = {
   historical?: boolean;
 };
 
-type MatrixIngressPayload = MatrixIngressEvent & { version: 1 };
+type MatrixIngressPayload = { version: 1; rawEvent: string };
+export type MatrixIngressLifecycle = ChannelIngressMonitorLifecycle;
 
 const MatrixIngressPayloadError = createChannelIngressError("MatrixIngressPayloadError");
 
@@ -33,7 +38,7 @@ function inspectMatrixIngressEvent(raw: MatrixIngressEvent) {
   ) {
     throw new MatrixIngressPayloadError("Matrix ingress event is missing its room or event ID");
   }
-  return { eventId: raw.event.event_id, laneKey: `room:${raw.roomId}` };
+  return { eventId: JSON.stringify([raw.roomId, raw.event.event_id]), laneKey: raw.roomId };
 }
 
 export function createMatrixIngressMonitor(params: {
@@ -48,6 +53,27 @@ export function createMatrixIngressMonitor(params: {
   onError?: (error: unknown) => void;
   queue?: ChannelIngressQueue<MatrixIngressPayload>;
 }) {
+  const diagnosticId = randomUUID();
+  let diagnosticCount = 0;
+  const observe = (phase: string, facts: Record<string, string | number | boolean> = {}) => {
+    if (diagnosticCount >= 64) {
+      return;
+    }
+    diagnosticCount += 1;
+    try {
+      emitMatrixLog("debug", "MatrixIngress", [
+        JSON.stringify({
+          monitor: diagnosticId,
+          sequence: diagnosticCount,
+          phase,
+          ...facts,
+          exhausted: diagnosticCount === 64,
+        }),
+      ]);
+    } catch {
+      // Diagnostics cannot change ingress settlement.
+    }
+  };
   let queue = params.queue;
   const getQueue = () =>
     (queue ??= getMatrixRuntime().state.openChannelIngressQueue<MatrixIngressPayload>({
@@ -66,10 +92,20 @@ export function createMatrixIngressMonitor(params: {
       version: 1,
       serialize: (raw) => raw,
       deserialize: (body) => body,
-      encode: ({ body }) => ({ version: 1, ...body }),
+      encode: ({ body }) => ({ version: 1, rawEvent: JSON.stringify(body) }),
       decode: (payload) => {
-        inspectMatrixIngressEvent(payload);
-        return { version: payload.version, body: payload };
+        const body = JSON.parse(payload.rawEvent) as MatrixIngressEvent;
+        inspectMatrixIngressEvent(body);
+        if (
+          !isRecord(body.event) ||
+          typeof body.event.sender !== "string" ||
+          typeof body.event.type !== "string" ||
+          typeof body.event.origin_server_ts !== "number" ||
+          !isRecord(body.event.content)
+        ) {
+          throw new MatrixIngressPayloadError("Invalid Matrix durable ingress event");
+        }
+        return { version: payload.version, body };
       },
       createClaimError: (kind) =>
         new MatrixIngressPayloadError(
@@ -79,16 +115,21 @@ export function createMatrixIngressMonitor(params: {
         ),
     },
     deliver: async ({ roomId, event, historical }, lifecycle) => {
+      observe("deliver-entered", { historical: historical === true });
       if (historical) {
+        observe("historical-skipped");
         return;
       }
       if (event.type === EventType.RoomMessageEncrypted && !params.client.crypto) {
+        observe("crypto-unavailable");
         // The existing event listener explains how to enable encryption.
         return;
       }
       // Persist ciphertext before the sync cursor, then decrypt from local SDK
       // state on every attempt so a late room key can recover a queued message.
+      observe("hydrate-entered");
       const [hydrated] = await params.client.hydrateEvents(roomId, [event]);
+      observe("hydrate-returned", { hydrated: Boolean(hydrated) });
       if (
         !hydrated ||
         hydrated.type === EventType.RoomMessageEncrypted ||
@@ -96,7 +137,10 @@ export function createMatrixIngressMonitor(params: {
       ) {
         throw new Error("Matrix ingress event is waiting for decryption");
       }
-      return await params.dispatch(roomId, hydrated, lifecycle);
+      observe("dispatch-entered");
+      const result = await params.dispatch(roomId, hydrated, lifecycle);
+      observe("dispatch-returned", { outcome: result?.kind ?? "void" });
+      return result;
     },
     pollIntervalMs: 1_000,
     retention: "standard",
@@ -107,7 +151,9 @@ export function createMatrixIngressMonitor(params: {
       resolveNonRetryableFailure: (error) =>
         error instanceof MatrixIngressPayloadError
           ? { reason: "invalid-event", message: error.message }
-          : null,
+          : isMatrixThreadNotCanonicalError(error)
+            ? { reason: "matrix-thread-not-canonical", message: (error as Error).message }
+            : null,
     },
     onError: params.onError,
   });
@@ -153,7 +199,9 @@ export function createMatrixIngressMonitor(params: {
     if (events.length === 0) {
       return;
     }
+    observe("sync-selected", { count: events.length, hasSavedSync });
     await (initializeOrder ??= (async () => {
+      observe("order-load-entered");
       const ingressQueue = getQueue();
       const { pending, claims } = ingressQueue.listUnsettled
         ? await ingressQueue.listUnsettled()
@@ -161,6 +209,7 @@ export function createMatrixIngressMonitor(params: {
             pending: await ingressQueue.listPending({ limit: "all" }),
             claims: await ingressQueue.listClaims(),
           };
+      observe("order-load-returned", { pending: pending.length, claims: claims.length });
       for (const row of [...pending, ...claims]) {
         lastReceivedAt = Math.max(lastReceivedAt, row.receivedAt);
       }
@@ -168,8 +217,12 @@ export function createMatrixIngressMonitor(params: {
     // Sync-store callbacks are serialized. Matrix IDs do not encode order, so
     // continue the queued receipt order instead of tying a whole batch on time.
     for (const event of events) {
+      observe("admit-entered", { historical: event.historical === true });
       const result = await monitor.admit(event, {
         receivedAt: Math.max(Date.now(), lastReceivedAt + 1),
+      });
+      observe("admit-returned", {
+        outcome: result.kind === "durable" ? result.queueResult.kind : result.kind,
       });
       if (result.kind === "durable") {
         const admitted = result.queueResult;

@@ -2,16 +2,13 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
+import { emitAgentEvent } from "../infra/agent-events.js";
 import {
   captureDiagnosticToolExecutionAwaiting,
   recordDiagnosticToolExecutionDeadline,
 } from "../infra/diagnostic-tool-execution-liveness.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
-import {
-  DEFAULT_EXEC_APPROVAL_TIMEOUT_MS,
-  resolveExecApprovalAllowedDecisions,
-  type ExecApprovalDecision,
-} from "../infra/exec-approvals.js";
+import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../infra/exec-approvals.js";
 import {
   execRequestAbortSignal,
   retainExecRequestProcess,
@@ -34,7 +31,6 @@ import { registerSecretEgressProxyProcess } from "../secrets/egress-proxy/regist
  * Spawns host/sandbox processes, manages session updates/backgrounding,
  * approval messaging constants, environment safety, and exit outcome shaping.
  */
-import { formatFencedCodeBlock } from "../shared/markdown-code.js";
 import {
   normalizeDeliveryContext,
   type DeliveryContext,
@@ -74,6 +70,7 @@ import { recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { openPrivateTempFileStream } from "./sessions/tools/private-temp-file.js";
 import { createStreamingBinaryOutputSanitizer } from "./shell-utils.js";
+import { registerTrustedToolNoStartError } from "./tool-result-error.js";
 import {
   getGatewayToolCallerIdentity,
   withoutGatewayToolCallerIdentity,
@@ -107,8 +104,6 @@ export const DEFAULT_PATH =
 export const DEFAULT_APPROVAL_TIMEOUT_MS = DEFAULT_EXEC_APPROVAL_TIMEOUT_MS;
 /** Gateway request timeout for approval registration/wait calls. */
 export const DEFAULT_APPROVAL_REQUEST_TIMEOUT_MS = DEFAULT_APPROVAL_TIMEOUT_MS + 10_000;
-const DEFAULT_APPROVAL_RUNNING_NOTICE_MS = 10_000;
-const APPROVAL_SLUG_LENGTH = 8;
 
 /** Live handle returned after an exec process has started. */
 export type ExecProcessHandle = {
@@ -135,65 +130,6 @@ export function applyShellPath(env: Record<string, string>, shellPath?: string |
   if (merged) {
     env[pathKey] = merged;
   }
-}
-
-/** Creates the short approval id shown in `/approve` prompts. */
-export function createApprovalSlug(id: string) {
-  return id.slice(0, APPROVAL_SLUG_LENGTH);
-}
-
-/** Builds the user-facing approval-pending message for foreground exec. */
-export function buildApprovalPendingMessage(params: {
-  warningText?: string;
-  approvalSlug: string;
-  approvalId: string;
-  allowedDecisions?: readonly ExecApprovalDecision[];
-  command: string;
-  cwd: string | undefined;
-  host: "gateway" | "node";
-  nodeId?: string;
-  processContinuationAvailable?: boolean;
-}) {
-  const commandBlock = formatFencedCodeBlock(params.command, "sh");
-  const lines: string[] = [];
-  const allowedDecisions = params.allowedDecisions ?? resolveExecApprovalAllowedDecisions();
-  const decisionText = allowedDecisions.join("|");
-  const warningText = params.warningText?.trim();
-  if (warningText) {
-    lines.push(warningText, "");
-  }
-  lines.push(`Approval required (id ${params.approvalSlug}, full ${params.approvalId}).`);
-  lines.push(`Host: ${params.host}`);
-  if (params.nodeId) {
-    lines.push(`Node: ${params.nodeId}`);
-  }
-  lines.push(`CWD: ${params.cwd ?? "(node default)"}`);
-  lines.push("Command:");
-  lines.push(commandBlock);
-  lines.push("Mode: foreground (interactive approvals available).");
-  if (params.processContinuationAvailable !== false) {
-    lines.push(
-      allowedDecisions.includes("allow-always")
-        ? "Background mode requires pre-approved policy (allow-always or ask=off)."
-        : "Background mode requires an effective policy that allows pre-approval (for example ask=off).",
-    );
-  }
-  lines.push(`Reply with: /approve ${params.approvalSlug} ${decisionText}`);
-  if (!allowedDecisions.includes("allow-always")) {
-    lines.push("Allow Always is unavailable for this command.");
-  }
-  lines.push("If the short code is ambiguous, use the full id in /approve.");
-  return lines.join("\n");
-}
-
-export function resolveApprovalRunningNoticeMs(value?: number) {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    return DEFAULT_APPROVAL_RUNNING_NOTICE_MS;
-  }
-  if (value <= 0) {
-    return 0;
-  }
-  return Math.floor(value);
 }
 
 /** Starts a host or sandbox exec process and registers it for polling/backgrounding. */
@@ -241,6 +177,17 @@ export async function runExecProcess({
   /** Start-time routing policy for detached exec system events. */
   eventRouting?: EventSessionRoutingPolicy;
   notifyDeliveryContext?: DeliveryContext;
+  /** Agent run that started this command; binds its completion to that run. */
+  originRunId?: string;
+  /** Exact tool execution owner, distinct from completion-notification routing. */
+  executionOwner?: {
+    agentId?: string;
+    sessionKey?: string;
+    runId?: string;
+    toolCallId: string;
+  };
+  /** Restrict this sandbox command's descendants to its native process lifetime. */
+  closeProcessTree?: boolean;
   timeoutSec: number | null;
   deadlineSource?: "default" | "explicit";
   /** Whether exec may return a supervised session for later continuation. */
@@ -259,6 +206,11 @@ export async function runExecProcess({
   initiateSpawn?: SpawnInitiation;
   releaseSpawn?: (reason?: "retry") => void;
 }): Promise<ExecProcessHandle> {
+  if (opts.closeProcessTree && (!opts.sandbox?.prepareProcessCleanup || opts.usePty)) {
+    throw registerTrustedToolNoStartError(
+      new Error("Sandbox process-tree cleanup is unavailable for this command."),
+    );
+  }
   const requestSignal = execRequestAbortSignal(opts.requestOwners);
   const startupSignal =
     requestSignal && initialStartupSignal
@@ -296,6 +248,7 @@ export async function runExecProcess({
         sandboxContainerName: opts.sandbox?.containerName,
         cleanupMs: resolveProcessCleanupMs(opts.cleanupMs),
         agentId: opts.agentId,
+        startedByRunId: opts.originRunId,
         eventRouting: opts.eventRouting,
         notifyDeliveryContext: normalizeDeliveryContext(opts.notifyDeliveryContext),
         notifyOnExit: opts.notifyOnExit,
@@ -444,7 +397,7 @@ export async function runExecProcess({
       if (!opts.sandbox && managedRun?.waitForExtinction) {
         finalOutcome = await settleHostExecDescendants(session, managedRun, outcome, opts.warnings);
       }
-      if (outcome.exitReason !== "exit") {
+      if (outcome.exitReason !== "exit" || opts.closeProcessTree) {
         beginSandboxTermination();
       }
       await sandboxTermination;
@@ -468,6 +421,27 @@ export async function runExecProcess({
         const message = errors.map((error) => formatErrorMessage(error)).join("\n");
         throw new AggregateError(errors, message);
       }
+      const owner = opts.executionOwner;
+      if (
+        opts.closeProcessTree &&
+        sandboxTermination !== undefined &&
+        owner?.runId &&
+        owner.sessionKey &&
+        owner.agentId
+      ) {
+        // Native cleanup proof, not a model-visible tool result or a turn-end guess.
+        // Emit before releasing this process's owner; background exits use this same path.
+        emitAgentEvent({
+          runId: owner.runId,
+          stream: "sandbox_process",
+          data: {
+            phase: "cleanup-complete",
+            toolCallId: owner.toolCallId,
+            sessionKey: owner.sessionKey,
+            agentId: owner.agentId,
+          },
+        });
+      }
     } catch (error) {
       session.finalizationFailed = true;
       recordAgentCleanupFailure();
@@ -487,14 +461,19 @@ export async function runExecProcess({
       appendOutput(session, "stderr", `\n${detail}\n`);
       finalOutcome.aggregated = session.aggregated.trim();
     } finally {
-      finalOutcome = await settleExecProcessExit({
-        session,
-        outcome: finalOutcome,
-        onSettledBeforeNotify,
-        notifyOnExit: (settledSession, status) =>
-          maybeNotifyOnExit(settledSession, status, opts.subagentSession === true),
-        failureOutcome: runtimeErrorOutcome,
-      });
+      try {
+        finalOutcome = await settleExecProcessExit({
+          session,
+          outcome: finalOutcome,
+          onSettledBeforeNotify,
+          notifyOnExit: (settledSession, status) =>
+            maybeNotifyOnExit(settledSession, status, opts.subagentSession === true),
+          failureOutcome: runtimeErrorOutcome,
+        });
+      } finally {
+        session.finalizing = false;
+        delete session.startedByRunId;
+      }
     }
     return finalOutcome;
   };
@@ -755,3 +734,9 @@ export async function runExecProcess({
     },
   };
 }
+
+export {
+  createApprovalSlug,
+  buildApprovalPendingMessage,
+  resolveApprovalRunningNoticeMs,
+} from "./bash-tools.exec-approval-message.js";

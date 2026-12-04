@@ -63,6 +63,7 @@ import { replyCallbackCustody } from "./reply-callback-custody.js";
 import { resolveReplySteeringIntent } from "./reply-steering-intent.js";
 import { resolveReplyToMode } from "./reply-threading.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "./reply-tool-authority-inbound.js";
+import { prepareReplyWorkshopAuthoring } from "./reply-workshop-authoring.js";
 import { resolveRoutedDeliveryThreadId } from "./routed-delivery-thread.js";
 import {
   bindSourceReplyDeliveryRuntime,
@@ -406,18 +407,22 @@ export async function executePreparedReplyRun(
     providedReplyOperation && channelOwnerAuthority
       ? channelOwnerAuthority.isCurrent()
       : command.senderIsOwner;
-  const authorityRunId =
-    freshChannelCronAuthorityTurn && command.senderIsOwner
-      ? (opts?.runId ?? crypto.randomUUID())
-      : undefined;
   const inheritedCronCreatorAuthorityCapability = opts?.cronCreatorAuthorityCapability;
   const createChannelCronAuthority =
     !inheritedCronCreatorAuthorityCapability && freshChannelCronAuthorityTurn && messageProvider
-      ? createReplyCronAuthorityFactory(sessionCtx, {
+      ? createReplyCronAuthorityFactory(command.senderIsOwner ? sessionCtx : undefined, {
           channel: messageProvider,
           senderId: sessionCtx.SenderId,
           accountId: ctx.AccountId ?? sessionCtx.AccountId,
+          sourceTurnId,
+          chatId: normalizeOptionalString(sessionCtx.ChannelContext?.chat?.id),
+          eventId: normalizeOptionalString(sessionCtx.ChannelContext?.chat?.eventId),
+          matrixContext: messageProvider === "matrix" ? ctx : undefined,
         })
+      : undefined;
+  const authorityRunId =
+    freshChannelCronAuthorityTurn && (command.senderIsOwner || createChannelCronAuthority)
+      ? (opts?.runId ?? crypto.randomUUID())
       : undefined;
   if (authorityRunId && !inheritedCronCreatorAuthorityCapability && !createChannelCronAuthority) {
     logReplyCronOwnerWithoutAuthority(sessionCtx, {
@@ -443,6 +448,7 @@ export async function executePreparedReplyRun(
     transcriptPrompt: transcriptCommandBody,
     ...(userTurnTranscriptRecorder ? { userTurnTranscriptRecorder } : {}),
     currentInboundEventKind: inboundEventKind,
+    expectedQuestionId: sessionCtx.ExpectedQuestionId,
     currentInboundAudio: hasInboundAudio(sessionCtx),
     gatewayLocalUserIngress: getGatewayLocalUserIngress(ctx),
     channelAdmissionEvidence:
@@ -622,7 +628,9 @@ export async function executePreparedReplyRun(
       },
       timeoutMs,
       runTimeoutOverrideMs:
-        opts?.timeoutOverrideMs !== undefined || opts?.timeoutOverrideSeconds !== undefined
+        opts?.timeoutOverrideMs !== undefined ||
+        opts?.timeoutOverrideSeconds !== undefined ||
+        preparedSessionState.sessionEntry?.timeoutSeconds !== undefined
           ? timeoutMs
           : undefined,
       blockReplyBreak: resolvedBlockStreamingBreak,
@@ -647,6 +655,13 @@ export async function executePreparedReplyRun(
       terminalReplyExpectation,
       suppressTranscriptOnlyAssistantPersistence: isRoomEvent,
       ...(opts?.skillLibraryAuthoring ? { skillLibraryAuthoring: opts.skillLibraryAuthoring } : {}),
+      skillWorkshopWorkspaceAuthoring: prepareReplyWorkshopAuthoring(ctx, {
+        agentId,
+        sessionKey,
+        provider,
+        model,
+        freshHuman: freshChannelCronAuthorityTurn,
+      }),
       ...(!useFastReplyRuntime &&
       isReasoningTagProvider(provider, { config: cfg, workspaceDir, modelId: model })
         ? { enforceFinalTag: true }

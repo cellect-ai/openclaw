@@ -43,6 +43,8 @@ export type RealtimeVoiceAgentConsultResult = { text: string; yielded?: true };
 const REALTIME_VOICE_YIELD_ACK_MAX_CHARS = 500;
 const REALTIME_VOICE_YIELD_ACK_FALLBACK =
   "I started that work and will share the result when it is ready.";
+const REALTIME_VOICE_TIMEOUT_FALLBACK =
+  'That check timed out before I got a result. Say "retry" and I will resume the request.';
 
 /**
  * Sender-auth contract revision for official realtime voice plugins.
@@ -226,24 +228,42 @@ export function buildRealtimeVoiceAgentToolAuthorityOverlay(params: {
   };
 }
 
-function assertRealtimeVoiceConsultNotInterrupted(
-  abortSignal: AbortSignal,
-  meta?: EmbeddedAgentRunMeta,
-): void {
+/** A dead caller is a refusal, not a speakable model failure. */
+function isCallerAuthorityRefusal(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : "";
+  return (
+    message.startsWith("Talk caller source ") ||
+    message.startsWith("Talk consultation source ") ||
+    message.startsWith("Gateway caller authority ") ||
+    message.startsWith("Gateway device source ") ||
+    message.startsWith("operator execution authority ") ||
+    message.startsWith("operator source authority ") ||
+    message.startsWith("operator source identity changed") ||
+    message.startsWith("operator profile is unavailable") ||
+    message.startsWith("Your operator role changed")
+  );
+}
+
+function resolveRealtimeVoiceConsultInterruption(params: {
+  abortSignal: AbortSignal;
+  fallbackText?: string;
+  logger: Pick<RuntimeLogger, "warn">;
+  meta?: EmbeddedAgentRunMeta;
+}): RealtimeVoiceAgentConsultResult | undefined {
   const outcome = buildAgentRunTerminalOutcomeFromLifecycleEvent({
     phase: "end",
-    data: meta,
-    abortSignal,
+    data: params.meta,
+    abortSignal: params.abortSignal,
   });
   const classification = classifyAgentRunTerminalOutcome(outcome);
-  // Preserve the run owner's interruption before projecting partial or empty text
-  // into speech. A timeout must remain a failure, not a silent cancellation.
   if (classification === "cancellation") {
     throw new DOMException("Realtime voice agent consult cancelled", "AbortError");
   }
   if (classification === "timeout") {
-    throw new DOMException("Realtime voice agent consult timed out", "TimeoutError");
+    params.logger.warn("[talk] agent consult timed out before producing a speakable result");
+    return { text: params.fallbackText ?? REALTIME_VOICE_TIMEOUT_FALLBACK };
   }
+  return undefined;
 }
 
 type ConsultRealtimeVoiceAgentParams = {
@@ -268,6 +288,12 @@ type ConsultRealtimeVoiceAgentParams = {
   senderId?: string | null;
   /** Trusted owner bit established by the caller's ingress authorization boundary. */
   senderIsOwner?: boolean;
+  /** Host-attested channel identity; never supplied by model tool arguments. */
+  channelContext?: RunEmbeddedAgentParams["channelContext"];
+  /** Routing attested by the host binding, independent of historical metadata. */
+  deliveryContext?: DeliveryContext;
+  /** Ingress-owned trigger; bound human voice uses the normal user hook path. */
+  trigger?: RunEmbeddedAgentParams["trigger"];
   contextMode?: RealtimeVoiceAgentConsultContextMode;
   provider?: RunEmbeddedAgentParams["provider"];
   model?: RunEmbeddedAgentParams["model"];
@@ -340,6 +366,9 @@ async function consultRealtimeVoiceAgentInternal(
     readConsistency: "latest",
   });
   const resolvedDeliveryContext =
+    (hasDeliveryTargetFields(params.deliveryContext)
+      ? normalizeDeliveryContext(params.deliveryContext)
+      : undefined) ??
     (await (async () => {
       const { cfg, agentRuntime, sessionKey, spawnedBy } = params;
       const requesterSessionKey = spawnedBy?.trim();
@@ -386,7 +415,8 @@ async function consultRealtimeVoiceAgentInternal(
         // Best-effort routing enrichment only; consults should still work without it.
       }
       return undefined;
-    })()) ?? deliveryContextFromSession(initialSessionEntry);
+    })()) ??
+    deliveryContextFromSession(initialSessionEntry);
   const agentDir = params.agentRuntime.resolveAgentDir(params.cfg, agentId);
   const workspaceDir =
     resolveIngressWorkspaceOverrideForSessionRun({
@@ -614,6 +644,8 @@ async function consultRealtimeVoiceAgentInternal(
           sandboxSessionKey: resolveRealtimeVoiceAgentSandboxSessionKey(agentId, params.sessionKey),
           agentId,
           ...toolAuthorityOverlay,
+          channelContext: params.channelContext,
+          trigger: params.trigger,
           // ASR voice ingress has no trace/client-tool or privileged handoff capability.
           messageProvider: toolAuthorityOverlay.messageProvider,
           messageTo: consultDeliveryContext?.to,
@@ -626,7 +658,7 @@ async function consultRealtimeVoiceAgentInternal(
           workspaceDir,
           cwd,
           config: params.cfg,
-          prompt: buildRealtimeVoiceAgentConsultPrompt(params),
+          prompt: buildRealtimeVoiceAgentConsultPrompt({ ...params, agentId }),
           provider: params.provider,
           model: params.model,
           // Same voice thinking as main for every runtime: Talk config, else high. The command
@@ -658,13 +690,39 @@ async function consultRealtimeVoiceAgentInternal(
         }
         throw error;
       }
-      const result = await runPromise
-        .catch((error: unknown) => {
-          assertRealtimeVoiceConsultNotInterrupted(abortSignal);
+      let result: Awaited<typeof runPromise>;
+      try {
+        result = await runPromise;
+      } catch (error) {
+        const interruption = resolveRealtimeVoiceConsultInterruption({
+          abortSignal,
+          fallbackText: params.fallbackText,
+          logger: params.logger,
+        });
+        if (interruption) {
+          return interruption;
+        }
+        if (isCallerAuthorityRefusal(error)) {
           throw error;
-        })
-        .finally(() => runRegistration?.cleanup?.());
-      assertRealtimeVoiceConsultNotInterrupted(abortSignal, result.meta);
+        }
+        params.logger.warn("[talk] agent consult failed before producing a speakable result");
+        return {
+          text:
+            params.fallbackText ??
+            "I couldn't complete that check just now. Please ask me to try again.",
+        };
+      } finally {
+        runRegistration?.cleanup?.();
+      }
+      const interruption = resolveRealtimeVoiceConsultInterruption({
+        abortSignal,
+        fallbackText: params.fallbackText,
+        logger: params.logger,
+        meta: result.meta,
+      });
+      if (interruption) {
+        return interruption;
+      }
 
       if (result.meta?.yielded === true) {
         const acknowledgment =
@@ -688,7 +746,11 @@ async function consultRealtimeVoiceAgentInternal(
         params.logger.warn(
           "[talk] agent consult produced no answer: agent returned no speakable text",
         );
-        return { text: params.fallbackText ?? "I need a moment to verify that before answering." };
+        return {
+          text:
+            params.fallbackText ??
+            "I couldn't complete that check just now. Please ask me to try again.",
+        };
       }
       return { text };
     });

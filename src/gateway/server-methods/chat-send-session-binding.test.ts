@@ -27,6 +27,7 @@ import {
   commitReplySessionInitialization,
   loadExactSessionEntryReadOnly,
   loadReplySessionInitializationSnapshot,
+  patchSessionEntryCore,
   loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
@@ -143,6 +144,7 @@ async function prepareBindingRequest(
 }
 
 const admissionScenarios = [
+  "timeout-change",
   "removed",
   "aborted",
   "released",
@@ -174,7 +176,9 @@ it.each(admissionScenarios)(
           ? "aborted"
           : dashboard
             ? "released"
-            : scenario;
+            : scenario === "timeout-change"
+              ? "released"
+              : scenario;
     await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
       await loadOrCreateProcessDeviceIdentityAsync();
       setRuntimeConfigSnapshot({});
@@ -212,6 +216,13 @@ it.each(admissionScenarios)(
           spawnDepth: 1,
         });
       }
+      if (scenario === "timeout-change") {
+        await upsertSessionEntryCore(scope, {
+          sessionId: initialSessionId,
+          updatedAt: Date.now(),
+          createdActor,
+        });
+      }
       const connection = new AbortController();
       const hasCurrentClientAuthority = vi.fn(() => true);
       const client = createBindingClient({
@@ -230,12 +241,26 @@ it.each(admissionScenarios)(
                 : ["operator.read", "operator.write", "operator.admin"],
       });
       const namespaceRun = prepareSystemAgentRunAdmission({}, runId, "main", "test");
+      const setupWaiting = createDeferred();
+      const preferenceChanged = createDeferred();
+      const startDispatch = chatDispatch.startChatDispatch;
       const {
         entered,
         release,
         observe: observeDispatch,
         hold: holdDispatch,
       } = holdProjectedChatDispatch();
+      observeDispatch.mockImplementation(async (prepared) => {
+        if (scenario === "timeout-change") {
+          const media = prepared.turn.pluginBoundMediaPromise;
+          prepared.turn.pluginBoundMediaPromise = media.then(async (value) => {
+            setupWaiting.resolve();
+            await preferenceChanged.promise;
+            return value;
+          });
+        }
+        await startDispatch(prepared);
+      });
       const context = createBindingContext();
       const repositoryScope = vi.spyOn(repositoryDispatch, "withRepositoryChatDispatch");
       let owned: Parameters<typeof chatDispatch.startChatDispatch>[0] | undefined;
@@ -265,6 +290,12 @@ it.each(admissionScenarios)(
         } else {
           await sendChat(request);
         }
+        if (scenario === "timeout-change") {
+          await setupWaiting.promise;
+          // A separate actor edits the preference while this run awaits media setup.
+          await patchSessionEntryCore(scope, () => ({ timeoutSeconds: 86400 }));
+          preferenceChanged.resolve();
+        }
         expect(respond).toHaveBeenCalledWith(
           true,
           dashboard
@@ -287,6 +318,11 @@ it.each(admissionScenarios)(
         assert(owned && prepared && runStarted && capability);
         // Initial resolution needs detached entries; later admission must not clone unrelated rows.
         expect.soft(unrelatedCloneCount()).toBeLessThanOrEqual(1);
+        if (scenario === "timeout-change") {
+          expect(owned.session.entry?.timeoutSeconds).toBeUndefined();
+          expect(loadExactSessionEntryReadOnly(scope)?.entry.timeoutSeconds).toBe(86400);
+          expect(options.replyOptions?.timeoutOverrideMs).toBe(owned.session.timeoutMs);
+        }
         const admittedContext = await namespaceRun.admit("embedded");
         capability.bind(admittedContext);
         const caller = createAdmittedGatewayToolCallerIdentity({
@@ -439,6 +475,7 @@ it.each(admissionScenarios)(
           ).toEqual([]);
         }
       } finally {
+        preferenceChanged.resolve();
         namespaceRun.close();
         reply?.complete();
         release.resolve();

@@ -50,7 +50,10 @@ const subagentKillRuntimeLoader = createLazyImportLoader(
 );
 
 export async function mutateSubagentRunForKill(
-  params: SubagentRunKillParams,
+  params: SubagentRunKillParams & {
+    /** Preserve unrelated input custody using the exact native run selection. */
+    preservePendingInputs?: true;
+  },
   captureExecution: () => ReturnType<typeof captureSubagentExecution>,
   stopAcceptance: { accepted: boolean; queuedOnly?: boolean },
   captureCleanup: (capture: ReturnType<typeof captureSessionControllerStop>) => void,
@@ -155,7 +158,8 @@ export async function mutateSubagentRunForKill(
     params.requiredSessionId !== undefined && params.beforeSessionKill !== undefined;
   const resolved = params.session;
   const legacy = resolveSubagentChildAuthority(initial).status === "legacy-unverified";
-  const exactRun = legacy || params.exactRunSelection === true;
+  const exactRun =
+    legacy || params.exactRunSelection === true || params.preservePendingInputs === true;
   const commands = params.commands ?? captureSubagentCommands(initial, resolved);
   const sessionId = resolved.entry?.sessionId;
   const captureSessionId = params.requiredSessionId ?? sessionId;

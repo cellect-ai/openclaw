@@ -7,6 +7,8 @@ export const databaseWorkerExtensionTestRoots = [
 ];
 
 export const databaseWorkerExtensionTestFiles = [
+  "extensions/cellect/admin-action-notice-operation.test.ts",
+  "extensions/cellect/admin-action-slack-notice.test.ts",
   "extensions/google/research-gateway.test.ts",
   "extensions/deep-research/src/jobs.test.ts",
   "extensions/deep-research/src/jobs.cancel.test.ts",
@@ -101,6 +103,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/discord/src/monitor/native-command.interaction-boundary.test.ts",
   "extensions/feishu/src/monitor.message-handler.ingress.test.ts",
   "extensions/feishu/src/doctor.test.ts",
+  "extensions/cellect/shadow-requester.test.ts",
   "extensions/googlechat/src/monitor-ingress.test.ts",
   "extensions/googlechat/src/monitor.test.ts",
   "extensions/imessage/src/monitor/ingress.test.ts",
@@ -172,6 +175,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/raft/src/gateway.test.ts",
   "extensions/telegram/src/message-dispatch-dedupe.test.ts",
   "extensions/google-meet/index.test.ts",
+  "extensions/google-meet/index.create.test.ts",
   "extensions/teams-meetings/index.test.ts",
   "extensions/teams-meetings/src/runtime.test.ts",
   "extensions/zoom-meetings/index.test.ts",
@@ -420,6 +424,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/imessage/src/monitor.last-route.test.ts",
   "extensions/imessage/src/monitor.plugin-payload.test.ts",
   "extensions/imessage/src/monitor.watch-subscribe-retry.test.ts",
+  "extensions/imessage/src/state-migrations.test.ts",
   "extensions/matrix/doctor-contract-api.account-state.test.ts",
   "extensions/matrix/doctor-contract-api.import.test.ts",
   "extensions/matrix/doctor-contract-api.test.ts",
@@ -433,6 +438,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/matrix/src/matrix/client/storage.test.ts",
   "extensions/matrix/src/matrix/credentials.test.ts",
   "extensions/matrix/src/matrix/delivery-plan.test.ts",
+  "extensions/matrix/src/matrix/projection-source-result.test.ts",
   "extensions/matrix/src/matrix/send.test.ts",
   "extensions/matrix/src/matrix/send.authority.integration.test.ts",
   "extensions/matrix/src/direct-encryption.test.ts",

@@ -232,6 +232,7 @@ export async function tryDispatchAcpReplyCore(
       (await claimPreparedPendingAgentQuestionAnswer(
         {
           sessionKey: acpResolution.sessionKey,
+          expectedQuestionId: params.ctx.ExpectedQuestionId,
           channelAnswerScope: resolveAcpChannelAnswerScope(params.ctx),
           text: pendingAnswerText,
           sourceRecorder: inputRecorder,

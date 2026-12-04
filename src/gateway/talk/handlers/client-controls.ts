@@ -13,7 +13,7 @@ import {
   appendClientVoiceTranscript,
   closeClientVoiceSession,
 } from "../../../talk/client-voice-session.js";
-import { captureGatewayOperatorRunAuthority } from "../../operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "../../operator-run-authority.js";
 import { readGatewayRequestMutationAuthority } from "../../server-methods/session-mutation-guards.js";
 import type { GatewayRequestHandlers } from "../../server-methods/types.js";
 import { defineValidatedGatewayHandler } from "../../server-methods/validation.js";
@@ -179,7 +179,7 @@ export const talkClientControlHandlers: GatewayRequestHandlers = {
         );
         return;
       }
-      const captured = await captureGatewayOperatorRunAuthority({
+      const captured = await prepareGatewayOperatorRunAuthority({
         client: client ?? null,
         context,
         hasCurrentClientAuthority,

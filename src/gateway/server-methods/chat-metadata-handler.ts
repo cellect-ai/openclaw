@@ -8,6 +8,7 @@ import type { ChatMetadataParams } from "../../../packages/gateway-protocol/src/
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
+import { isBrowserSessionReadAllowed } from "../matrix-browser-session-authorization.js";
 import type { UserModelAccountSelection } from "../model-account-authority.js";
 import { ModelAccountConnectAuthorityError } from "../model-account-connect-errors.js";
 import { prepareOperatorModelPresentation } from "../operator-model-presentation.js";
@@ -80,6 +81,16 @@ export async function resolveChatMetadataReadParams(
     const isCurrent = () => isRequestCurrent() && read.isCurrent();
     const assertVisible = () => {
       const currentConfig = (context.getCommittedRuntimeConfig ?? context.getRuntimeConfig)();
+      if (
+        !isBrowserSessionReadAllowed({
+          cfg: currentConfig,
+          client,
+          sessionKey: session.canonicalKey,
+          sessionEntry: session.entry ?? null,
+        })
+      ) {
+        throw new SessionMutationAuthorizationChangedError(hiddenSessionNotFound(sessionKey));
+      }
       const visible = createSessionListEntryFilter({
         client,
         cfg: currentConfig,

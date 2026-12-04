@@ -52,7 +52,7 @@ export type SessionActorStorageScope = {
 
 const currentBinding = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionActorStorageBinding"),
-  () => new AsyncLocalStorage<SessionActorStorageBinding>(),
+  () => new AsyncLocalStorage<SessionActorStorageBinding | undefined>(),
 );
 
 export function runWithSessionActorStorage<T>(
@@ -65,9 +65,13 @@ export function runWithSessionActorStorage<T>(
   return currentBinding.run(binding, run);
 }
 
-/** Independent work acquires its own actor instead of retaining the caller's admission. */
+/**
+ * Leave the inherited session-storage binding for this callback and for awaits
+ * it creates. AsyncLocalStorage.exit only covers the synchronous call.
+ * Independent work acquires its own actor instead of retaining the caller's admission.
+ */
 export function runWithoutSessionActorStorage<T>(run: () => T): T {
-  return currentBinding.exit(run);
+  return currentBinding.run(undefined, run);
 }
 
 /** Borrow the selected actor for an exact logical session, never a native fallback. */

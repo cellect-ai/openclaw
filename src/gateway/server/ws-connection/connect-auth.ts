@@ -13,6 +13,7 @@ import {
   normalizeDevicePublicKeyBase64Url,
 } from "../../../infra/device-identity.js";
 import { verifyDeviceToken } from "../../../infra/device-pairing-tokens.js";
+import { getPairedDevice } from "../../../infra/device-pairing.js";
 import {
   CLOUD_WORKER_PAIRING_SETUP_BOOTSTRAP_PROFILE,
   deviceBootstrapProfilesEqual,
@@ -20,7 +21,10 @@ import {
 import { intersectOperatorScopes } from "../../../shared/operator-scope-compat.js";
 import { resolveRuntimeServiceBuildId } from "../../../version.js";
 import { captureGatewayAuthPolicy } from "../../auth-policy.js";
-import { AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET } from "../../auth-rate-limit.js";
+import {
+  AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET,
+  buildRateLimitIdentityKey,
+} from "../../auth-rate-limit.js";
 import type { GatewayAuthResult } from "../../auth.js";
 import { getRemoteControlUiIngressContext } from "../../ingress-attribution.js";
 import {
@@ -46,6 +50,7 @@ import {
 } from "./connect-admission.js";
 import { emitGatewayAuthSecurityEvent } from "./connect-auth-security.js";
 import { isControlUiOperatorBootstrapProfile } from "./connect-device-metadata.js";
+import { checkGatewayConnectDeviceProof } from "./connect-device-proof.js";
 import {
   evaluateMissingDeviceIdentity,
   isTrustedProxyControlUiOperatorAuth,
@@ -84,6 +89,37 @@ export async function authenticateGatewayConnect(
     ip: context.browserRateLimitClientIp,
     run: async () => await authenticateGatewayConnectCore(context),
   });
+}
+
+/**
+ * Limiter key for a remote connect that proves possession of a paired device's
+ * key. Failures are otherwise keyed on the attributed client (the forwarded
+ * client IP behind a trusted proxy, the socket peer otherwise), so an anonymous
+ * client failing from a shared proxy egress or NAT address would lock out every
+ * device behind it. Unpaired or unproven devices stay on the client bucket, so
+ * minting fresh keypairs cannot buy fresh buckets.
+ */
+async function resolvePairedDeviceRateLimitSubject(
+  context: GatewayConnectPhaseContext,
+  params: {
+    device: GatewayConnectPhaseContext["connectParams"]["device"];
+    role: Parameters<typeof checkGatewayConnectDeviceProof>[1]["role"];
+    scopes: string[];
+  },
+): Promise<string | undefined> {
+  const { device, role, scopes } = params;
+  if (!device || !context.authRateLimiter || context.isLocalClient) {
+    return undefined;
+  }
+  const proof = checkGatewayConnectDeviceProof(context, { device, role, scopes });
+  if (!proof.ok) {
+    return undefined;
+  }
+  const paired = await getPairedDevice(device.id);
+  if (!paired || normalizeDevicePublicKeyBase64Url(paired.publicKey) !== proof.devicePublicKey) {
+    return undefined;
+  }
+  return buildRateLimitIdentityKey("device", device.id);
 }
 
 async function authenticateGatewayConnectCore(
@@ -132,7 +168,7 @@ async function authenticateGatewayConnectCore(
     return undefined;
   }
   let { scopes } = admission;
-  const { role, isControlUi, startupPending } = admission;
+  const { role, isControlUi, isWebchat, startupPending } = admission;
   const startupBootstrapConnect = startupPending && isStartupNodeBootstrapConnect(connectParams);
 
   const device = connectParams.device;
@@ -146,6 +182,12 @@ async function authenticateGatewayConnectCore(
   if (hasRawHandshakeCredentials) {
     advanceHandshakePhase("auth_credentials_received");
   }
+  const deviceRateLimitSubject = await resolvePairedDeviceRateLimitSubject(context, {
+    device,
+    role,
+    scopes,
+  });
+  const rateLimitSubject = deviceRateLimitSubject ?? browserRateLimitClientIp;
   const connectAuthState = await resolveConnectAuthState({
     resolvedAuth,
     connectAuth: connectParams.auth,
@@ -154,7 +196,8 @@ async function authenticateGatewayConnectCore(
     trustedProxies,
     allowRealIpFallback,
     rateLimiter: authRateLimiter,
-    clientIp: browserRateLimitClientIp,
+    clientIp: rateLimitSubject,
+    rateLimitSubject: deviceRateLimitSubject,
   });
   const { sharedAuthOk, pendingSharedAuthFailure, bootstrapTokenCandidate } = connectAuthState;
   let { authResult, authOk, authMethod } = connectAuthState;
@@ -165,7 +208,7 @@ async function authenticateGatewayConnectCore(
     }
     rejectedPendingSharedAuthFailure = false;
     await authRateLimiter?.recordFailureAndDelay(
-      browserRateLimitClientIp,
+      rateLimitSubject,
       AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET,
     );
   };
@@ -435,7 +478,7 @@ async function authenticateGatewayConnectCore(
         scopes,
         requireBootstrapToken: startupBootstrapConnect,
         rateLimiter: authRateLimiter,
-        clientIp: browserRateLimitClientIp,
+        clientIp: rateLimitSubject,
         verifyBootstrapToken: verifyDeviceBootstrapToken,
         async verifyDeviceToken(paramsLocal) {
           const verified = await verifyDeviceToken({
@@ -533,9 +576,9 @@ async function authenticateGatewayConnectCore(
     : undefined;
   // A host-issued Control UI handoff creates a durable browser token. Bind both
   // the bootstrap session and that token to the current shared-auth generation.
-  const controlUiBootstrapSharedGatewaySessionGeneration =
+  const browserBootstrapSharedGatewaySessionGeneration =
     authMethod === "bootstrap-token" &&
-    isControlUi &&
+    (isControlUi || isWebchat) &&
     role === "operator" &&
     isControlUiOperatorBootstrapProfile({
       profile: issuedBootstrapProfile,
@@ -546,11 +589,11 @@ async function authenticateGatewayConnectCore(
   const sessionUsesSharedGatewayAuth =
     usesSharedGatewayAuth ||
     deviceTokenSharedGatewaySessionGeneration !== undefined ||
-    controlUiBootstrapSharedGatewaySessionGeneration !== undefined;
+    browserBootstrapSharedGatewaySessionGeneration !== undefined;
   const sessionSharedGatewaySessionGeneration =
     sharedGatewaySessionGeneration ??
     deviceTokenSharedGatewaySessionGeneration ??
-    controlUiBootstrapSharedGatewaySessionGeneration;
+    browserBootstrapSharedGatewaySessionGeneration;
   if (sessionUsesSharedGatewayAuth) {
     const requiredSharedGatewaySessionGeneration = getRequiredSharedGatewaySessionGeneration?.();
     if (

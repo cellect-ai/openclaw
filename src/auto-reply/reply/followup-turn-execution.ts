@@ -440,7 +440,7 @@ export async function executeFollowupTurn(params: {
       // Maintenance copies and synthetic turns must not reuse the source factory.
       const run = turn.queued.run;
       const capability =
-        run.senderIsOwner &&
+        (run.senderIsOwner || run.messageProvider === "matrix") &&
         isFreshChannelCronAuthorityTurn({
           messageProvider: run.messageProvider,
           senderId: run.senderId,

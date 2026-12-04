@@ -16,6 +16,7 @@ import { captureExecRequestCustodySelection } from "../../infra/exec-request-con
 import type { ExplicitRunStopSource } from "../../sessions/session-run-stopped.js";
 
 export async function abortControlledSubagents(params: {
+  preservePendingInputs?: true;
   cfg: OpenClawConfig;
   sessionKey: string;
   agentId?: string;
@@ -217,6 +218,7 @@ export async function abortControlledSubagents(params: {
       await beforeKill();
     } else {
       descendants = await killAllControlledSubagentRuns({
+        preservePendingInputs: params.preservePendingInputs,
         cfg: params.cfg,
         controller,
         runs: requestSelection.runs,

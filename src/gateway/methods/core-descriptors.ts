@@ -342,6 +342,9 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["chat.metadata", "chat", "operator.read", "<=2026.7", SESSION_METADATA_READ],
   ["chat.message.get", "chat", "operator.read", "<=2026.7"],
   ["chat.abort", "chat-abort", "operator.write", "<=2026.7"],
+  ["chat.handoff.arm", "chat", "operator.write", "<=2026.9", { compatibilityRestored: true }],
+  ["chat.handoff.seen", "chat", "operator.write", "<=2026.9", { compatibilityRestored: true }],
+  ["conversation.continue", "chat", "operator.admin", "<=2026.9", { compatibilityRestored: true }],
   ["chat.send", "chat-send", "operator.write", "<=2026.7", { startup: true }],
   // Operator terminal: admin-only PTY surface. Appended to the advertised block
   // so existing advertised method indices stay stable for older clients.
@@ -357,6 +360,13 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["assistant.media.get", null, "operator.read", "<=2026.7", UNADVERTISED],
   ["sessions.get", "sessions-read", "operator.read", "<=2026.7", UNADVERTISED_OBSERVATION],
   ["sessions.resolve", "sessions-read", "operator.read", "<=2026.7", UNADVERTISED],
+  [
+    "talk.binding.resolve",
+    "talk",
+    "operator.admin",
+    "<=2026.9",
+    { ...UNADVERTISED, compatibilityRestored: true },
+  ],
   ["sessions.usage", "usage", "operator.read", "<=2026.7", UNADVERTISED],
   ["sessions.usage.timeseries", "usage", "operator.read", "<=2026.7", UNADVERTISED],
   ["sessions.usage.logs", "usage", "operator.read", "<=2026.7", UNADVERTISED],
@@ -650,6 +660,7 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["users.merge", "users", "operator.admin", "2026.9", PROFILE_DEPENDENT],
   ["gateway.stop.request", "restart", "operator.admin", "2026.9", CONTROL_PLANE_WRITE],
   ["diagnostics.heapSnapshot", "diagnostics", "operator.admin", "2026.9"],
+
   ["sessions.catalog.import", "session-catalog", "operator.write", "2026.9"],
   ["backup.status", "backup", "operator.read", "2026.9"],
   ["backup.recordOutcome", "backup", "operator.admin", "2026.9", CONTROL_PLANE_WRITE],
@@ -734,6 +745,11 @@ export const CORE_GATEWAY_METHOD_SPECS = [
     "2026.10",
     { startup: true, ...OBSERVATION },
   ],
+  ["talk.voice.preview", "talk", "operator.write", "<=2026.9", { compatibilityRestored: true }],
+  ["talk.session.announce", "talk", "operator.talk", "<=2026.10", { compatibilityRestored: true }],
+  // Fi shadow reports deliver into an existing cellect-fi-user Matrix session.
+  ["fi.shadow.announce", "fi-shadow", "operator.admin", "2026.11"],
+  ["fi.review.announce", "fi-review", "operator.admin", "2026.11"],
   ["sessions.files.preview", "sessions-files", "operator.read", "2026.10"],
   ["sessions.files.preview.release", "sessions-files", "operator.read", "2026.10"],
   ["users.channelIdentity", "users", "operator.sessions.read", "2026.10", PROFILE_DEPENDENT],

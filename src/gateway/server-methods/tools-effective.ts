@@ -21,6 +21,7 @@ import { applyFinalEffectiveToolPolicy } from "../../agents/embedded-agent-runne
 import { readGitHubPublicationConfiguration } from "../../agents/github-tool-identity-config.js";
 import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
 import { agentHarnessExposesOpenClawTools } from "../../agents/harness/tool-surface.js";
+import { resolveSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
 import { isSessionProjectMoveEligible } from "../../agents/session-project-guidance.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { readToolAllowlistIntersection } from "../../agents/tool-policy-shared.js";
@@ -35,7 +36,6 @@ import type {
   EffectiveToolInventoryNotice,
   EffectiveToolInventoryResult,
 } from "../../agents/tools-effective-inventory.types.js";
-import { resolveSessionToolPreviewSandboxPolicy } from "../../agents/tools-effective-sandbox-policy.js";
 import { resolveReplyToMode } from "../../auto-reply/reply/reply-threading.js";
 import { resolveRuntimeConfigCacheKey } from "../../config/config.js";
 import { captureSessionEntryMetadataRead } from "../../config/sessions/session-entry-source-authority.js";
@@ -580,19 +580,20 @@ async function resolveTrustedToolsEffectiveContext(
       loaded.entry.chatType ?? origin?.chatType,
     ),
   };
+  // Use the already-read session's immutable isolation and mode override. Do
+  // not activate a sandbox merely to describe its effective tool policy.
+  const sandbox = resolveSandboxRuntimeStatus({
+    cfg: context.cfg,
+    agentId: context.agentId,
+    sessionKey: canonicalKey,
+    preparedSessionEntry: loaded.entry,
+  });
   return {
     ...context,
     capabilityProfile: await prepareConversationCapabilityProfile({
       config: context.cfg,
       sessionKey: context.sessionKey,
       preparedSessionEntry: { sessionKey: canonicalKey, entry: loaded.entry },
-      sandboxToolPolicy: await resolveSessionToolPreviewSandboxPolicy({
-        cfg: context.cfg,
-        agentId: context.agentId,
-        sessionKey: canonicalKey,
-        sessionEntry: loaded.entry,
-        context: params.context,
-      }),
       agentId: context.agentId,
       modelProvider: context.modelProvider,
       modelId: context.modelId,
@@ -602,6 +603,7 @@ async function resolveTrustedToolsEffectiveContext(
       groupChannel: context.groupChannel,
       groupSpace: context.groupSpace,
       spawnedBy: context.spawnedBy,
+      sandboxToolPolicy: sandbox.sandboxed ? sandbox.toolPolicy : undefined,
     }),
   };
 }

@@ -2,10 +2,12 @@ import type { ChatType } from "../channels/chat-type.js";
 import type { InboundEventKind } from "../channels/inbound-event/kind.js";
 import type { ConversationReadInvocationOrigin } from "../channels/plugins/conversation-read-origin.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { MediaFact } from "../media/media-facts.js";
 import type { MemoryAudience } from "../plugins/memory-provider-types.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
 import type { SkillSnapshot } from "../skills/types.js";
+import type { SkillWorkshopRunOptions } from "../skills/workshop-host/skill-workshop-tool-factory.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import type {
   AgentRunClientContext,
@@ -54,6 +56,8 @@ export type OpenClawSharedToolsOptions = {
   nativeChannelId?: string;
   /** Producer-authored bare upload handles mapped to exact sandbox paths. */
   stagedMediaPaths?: ReadonlyMap<string, string>;
+  /** Media attached to the current inbound turn (forwarded to spawned subagents). */
+  currentTurnMedia?: readonly MediaFact[];
   /** Durable store key when it differs from the sandbox/policy session key. */
   runSessionKey?: string;
   /** Ephemeral session UUID — regenerated on /new and /reset. */
@@ -82,6 +86,8 @@ export type OpenClawSharedToolsOptions = {
    * boundary should opt out explicitly.
    */
   wrapBeforeToolCallHook?: boolean;
+  /** Run-owned Workshop authority: review guard and personal library access. */
+  skillWorkshop?: SkillWorkshopRunOptions;
   /** Run-owner-granted personal-library authority; adds `skill_library`. */
   skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
   webFetchHostnameAllowlistRef?: { value?: string[] };

@@ -416,6 +416,7 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
   },
   { commandPath: ["exec-approvals"], policy: { networkProxy: "bypass" } },
   { commandPath: ["exec-policy"], policy: { networkProxy: "bypass" } },
+  { commandPath: ["deliveries"], policy: { networkProxy: "bypass" } },
   { commandPath: ["hooks"], policy: { networkProxy: "bypass" } },
   ...[["hooks"], ["hooks", "list"], ["hooks", "info"], ["hooks", "check"]].map(
     (commandPath): CliCommandCatalogEntry => ({

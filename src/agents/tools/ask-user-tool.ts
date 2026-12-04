@@ -398,12 +398,17 @@ function noAnswerResult(
     );
   }
   const payload = { status: "no_answer" as const };
-  const note = replacedByComposer
-    ? QUESTION_COMPOSER_REPLACEMENT_GUIDANCE
-    : status === "cancelled"
-      ? "The question was cancelled; proceed with best judgment."
-      : "No answer arrived; proceed with best judgment.";
-  return textResult(`${note}\n\n${JSON.stringify(payload)}`, payload);
+  if (replacedByComposer) {
+    return textResult(
+      `${QUESTION_COMPOSER_REPLACEMENT_GUIDANCE}\n\n${JSON.stringify(payload)}`,
+      payload,
+    );
+  }
+  const note = status === "cancelled" ? "The question was cancelled." : "No answer arrived.";
+  return textResult(
+    `${note} Continue only independent work or choices with a safe default. Consequential unresolved facts and consent remain unanswered; wait before dependent work.\n\n${JSON.stringify(payload, null, 2)}`,
+    payload,
+  );
 }
 
 async function waitForPromptDelivery(
@@ -510,6 +515,8 @@ export function createAskUserTool(params: {
   return {
     label: "Ask User",
     name: "ask_user",
+    // Human answers must resume the model tool call, never an unattended guest cell.
+    catalogMode: "direct-only",
     displaySummary: ASK_USER_TOOL_DISPLAY_SUMMARY,
     description: describeAskUserTool(),
     parameters: AskUserToolSchema,
@@ -686,10 +693,14 @@ export function createAskUserTool(params: {
               isReplyDispatchDeliveryError(deliveryResult.error) &&
               deliveryResult.error.outcome === "failed-deliver"
             ) {
-              const details = { status: "delivery_failed" as const };
+              const details = {
+                status: "delivery_failed" as const,
+                ok: false,
+                error: "Question delivery could not be confirmed. Please ask again.",
+              };
               return {
                 ...textResult(
-                  `The prompt became visible, but its controls failed to deliver. The question was cancelled; no retry/fallback should be sent.\n\n${JSON.stringify(details)}`,
+                  `The prompt became visible, but its controls failed to deliver. The question was cancelled; do not send a duplicate prompt automatically.\n\n${JSON.stringify(details, null, 2)}`,
                   details,
                 ),
                 terminate: true,

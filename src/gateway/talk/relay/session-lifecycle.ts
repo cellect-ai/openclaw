@@ -7,7 +7,6 @@ import type { RealtimeVoiceCloseOptions } from "../../../talk/provider-types.js"
 import { closeTalkRelaySessionsForConnection } from "../relay-session-lifecycle.js";
 import { forgetUnifiedTalkSession, registerTalkConnectionCleanup } from "../session-registry.js";
 import {
-  isTalkVoiceSessionReplacing,
   registerTalkVoiceSession,
   unregisterTalkVoiceSession,
 } from "../voice-selection.js";
@@ -140,11 +139,7 @@ export function finishRelaySessionClose(
   const releaseFinalPersistence = beginLifecycleWriteCustody("talk-final-persistence");
   let providerCloseFailed = false;
   const disposition =
-    options?.disposition ??
-    (session.speakerMxid ||
-    isTalkVoiceSessionReplacing(session.id, session.connId, session.sessionTarget.agentId)
-      ? "detach"
-      : "abort");
+    options?.disposition ?? (session.speakerMxid ? "detach" : "abort");
   session.closeDisposition = disposition;
   unregisterTalkVoiceSession(session.id, session.connId, session.sessionTarget.agentId);
   session.transcriptReadiness.close();

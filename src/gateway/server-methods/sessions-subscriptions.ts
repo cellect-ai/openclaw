@@ -7,10 +7,15 @@ import {
   validateSessionsViewerPresenceSetParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
+import {
+  isBrowserSessionReadAllowed,
+  requiresBrowserSessionReadBoundary,
+} from "../matrix-browser-session-authorization.js";
 import { canReviewOperatorApproval } from "../operator-approval-authorization.js";
 import { APPROVALS_SCOPE } from "../operator-scopes.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { sessionObserverScopeKey } from "../session-observer-model.js";
+import { hasSessionReadAccessChanged } from "../session-sharing-policy.js";
 import { resolveRequestedSessionStoreTarget } from "../session-store-key.js";
 import { resolveSessionSubscriptionKey } from "../session-subscription-keys.js";
 import { respondError } from "./response.js";
@@ -129,11 +134,35 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
         read = await retainSessionScopedRead(options, canonicalKey, requestedAgentId, {
           // Activity and labels may change while approvals load without revoking access.
           allowMetadataChanges: true,
+          // Only browser callers need the retained row for the owning-app boundary.
+          retain: requiresBrowserSessionReadBoundary(client),
+          entryMatches: (previous, current) =>
+            !hasSessionReadAccessChanged(previous, current) &&
+            isBrowserSessionReadAllowed({
+              cfg: context.getRuntimeConfig(),
+              client,
+              sessionKey: canonicalKey,
+              sessionEntry: current ?? null,
+            }),
           requireMaterialized:
             readGatewayRequestMutationAuthority(options).sessionScope === "operator.sessions.read",
           // Its creator observes the first turn; delivery still filters every event by visibility.
           allowStartableMain: true,
         });
+        const assertBrowserBoundary = () => {
+          read?.assertCurrent();
+          if (
+            !isBrowserSessionReadAllowed({
+              cfg: (context.getCommittedRuntimeConfig ?? context.getRuntimeConfig)(),
+              client,
+              sessionKey: read?.prepared.canonicalKey ?? canonicalKey,
+              sessionEntry: read?.prepared.entry ?? null,
+            })
+          ) {
+            throw new Error("Matrix conversation access requires the owning app");
+          }
+        };
+        assertBrowserBoundary();
         options.sessionMutationCommitGuard?.();
         const includeApprovals = Boolean(connId) && params.includeApprovals === true;
         // Provisional observers deliver events while the snapshot is prepared, then roll back on failure.
@@ -206,6 +235,7 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
               throw new Error("session approval replay was stopped; subscribe again");
             }
           }
+          assertBrowserBoundary();
           mark?.("observerCommit");
           rollback?.commit();
           mark?.("response");

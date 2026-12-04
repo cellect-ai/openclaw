@@ -748,6 +748,22 @@ describe("channel turn delivery", () => {
     },
   );
 
+  it("does not send directly when an exact durable final cannot be negotiated", async () => {
+    resolveOutboundDurableFinalDeliverySupport.mockResolvedValueOnce({
+      ok: false,
+      reason: "capability_mismatch",
+      capability: "reconcileUnknownSend",
+    });
+    const deliver = vi.fn();
+    await expect(
+      runAssembled({
+        delivery: { deliver, durable: { noDirectFallback: true } },
+      }),
+    ).rejects.toThrow("Required final delivery is unavailable");
+    expect(sendDurableMessageBatch).not.toHaveBeenCalled();
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
   it("observes provider-finalized content and identity after deferred delivery settles", async () => {
     const events: string[] = [];
     const channel = new PluginInstance("telegram");

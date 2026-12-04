@@ -2,7 +2,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { retireUnadoptedReplySource } from "../../auto-reply/reply/reply-source-binding.js";
 import { formatErrorMessage as formatError, readErrorName } from "../../infra/errors.js";
+import { beginLifecycleWriteCustody } from "../../infra/lifecycle-write-custody.js";
 import { bindGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
+import { retainGatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
   reserveSessionControllerSource,
@@ -30,6 +32,7 @@ import {
   handleRealtimeVoiceHarnessBridgeEvent,
 } from "../../talk/realtime-session-harness.js";
 import type { TalkEvent } from "../../talk/talk-events.js";
+import { isNoiseOnlyVoiceTranscript } from "../../talk/voice-transcript.js";
 import type {
   TalkClientGatewayControlOptions,
   ReusableTalkAgentConsult,
@@ -55,12 +58,16 @@ export function createTalkClientGatewayControlOwner(
   let retainedExactSpeechTexts: string[] = [];
   let closeProvider: (() => Promise<void>) | undefined;
   let closing: Promise<void> | undefined;
+  // A disconnect has no RPC root; the creating root keeps provider teardown in drain custody.
+  let cleanupAdmission: ReturnType<typeof retainGatewayRootWorkAdmissionContinuationScope>;
   const lifetime = new AbortController();
   const { signal } = lifetime;
   let transcriptSequence = 0;
   let acceptingProviderTranscripts = true;
   let appendTranscript = params.appendTranscript;
   const transcriptReadiness = createClientVoiceTranscriptReadiness({
+    agentId: params.sessionTarget.agentId,
+    voiceSessionId: params.voiceSessionId,
     flushTranscript: params.flushTranscript,
   });
   const entryPrefix = `gateway-${randomUUID()}`;
@@ -381,7 +388,13 @@ export function createTalkClientGatewayControlOwner(
     if (!acceptingProviderTranscripts || (signal.aborted && !final)) {
       return;
     }
-    if (final ? !text.trim() : !text) {
+    if (role === "user" && isNoiseOnlyVoiceTranscript(text)) {
+      if (final) transcriptReadiness.observeUserTranscript("", true);
+      return;
+    }
+    const userTranscript =
+      role === "user" ? transcriptReadiness.observeUserTranscript(text, final) : undefined;
+    if (!text.trim()) {
       return;
     }
     if (!signal.aborted) {
@@ -409,10 +422,14 @@ export function createTalkClientGatewayControlOwner(
       entryId,
       role,
       text,
-    }).then(undefined, (error: unknown) => {
-      transcriptReadiness.fail(error);
-      warn(`talk Gateway control transcript failed: ${formatError(error)}`);
-    });
+      confirmation: userTranscript?.confirmation ?? null,
+    }).then(
+      () => userTranscript?.persisted(),
+      (error: unknown) => {
+        transcriptReadiness.fail(error);
+        warn(`talk Gateway control transcript failed: ${formatError(error)}`);
+      },
+    );
     if (role === "user" && !signal.aborted) {
       runControl.handleSpoken(text, params.flushTranscript);
     }
@@ -556,10 +573,17 @@ export function createTalkClientGatewayControlOwner(
       }
       ready = false;
       retainedExactSpeechTexts = [];
+      // Provider shutdown can emit final speech before transcript flush. Keep the
+      // complete closing prefix owned even when socket cleanup has no admitted root.
+      const releaseFinalPersistence = cleanupAdmission
+        ? beginLifecycleWriteCustody("talk-final-persistence")
+        : undefined;
       const preserveRuns = options?.preserveRuns ?? true;
       acceptingProviderTranscripts = !options?.skipProvider && closeProvider !== undefined;
       // Disconnect and restart must still join retired transports while teardown drains.
       pendingOwners.add(owner);
+      // Only a provider or transcript close of uncertain outcome keeps its drain custody.
+      let uncertainClose = false;
       // Fence admission synchronously, then defer teardown so provider callbacks
       // can re-enter close after the closing promise has been assigned.
       closing = (params.withCloseSettlement ?? ((run) => run()))(() => {
@@ -591,6 +615,9 @@ export function createTalkClientGatewayControlOwner(
             const [providerResult] = await Promise.allSettled([providerClose, controlCleanup]);
             // Provider shutdown can append final speech; its complete write prefix owns this barrier.
             const [transcriptResult] = await Promise.allSettled([params.flushTranscript()]);
+            // Record uncertainty first: a failing logical close must not release custody.
+            uncertainClose =
+              providerResult?.status === "rejected" || transcriptResult?.status === "rejected";
             if (!options?.preserveLogicalSession) {
               await params.closeLogicalSession();
             }
@@ -601,9 +628,21 @@ export function createTalkClientGatewayControlOwner(
               throw transcriptResult.reason;
             }
           })
-          .finally(() => {
-            pendingOwners.delete(owner);
-          });
+          .then(
+            () => {
+              releaseFinalPersistence?.();
+              cleanupAdmission?.release();
+              pendingOwners.delete(owner);
+            },
+            (error: unknown) => {
+              if (!cleanupAdmission || !uncertainClose) {
+                releaseFinalPersistence?.();
+                cleanupAdmission?.release();
+                pendingOwners.delete(owner);
+              }
+              throw error;
+            },
+          );
       });
       // preserveRuns keeps accepted work alive, not a retired transport's presentation authority.
       params.runAgentConsult.revokeRequesterFinal?.();
@@ -614,7 +653,14 @@ export function createTalkClientGatewayControlOwner(
   };
   // Track creation before the provider resolves. Replacement activates only after
   // startup succeeds, so a failed new transport cannot evict the current one.
-  owner.assertOpen();
+  try {
+    owner.assertOpen();
+  } catch (error) {
+    // The detached root is ours until the owner takes it below.
+    params.liveRoot?.release();
+    throw error;
+  }
+  cleanupAdmission = params.liveRoot ?? retainGatewayRootWorkAdmissionContinuationScope();
   pendingOwners.add(owner);
   registerTalkConnectionCleanup(params.connId, "browser-control", async () => {
     const pendingCloses: Promise<void>[] = [];

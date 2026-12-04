@@ -14,6 +14,7 @@ import {
   resolveTalkAgentConsultAuthority,
   type TalkAgentConsultAuthority,
 } from "./client-tool-authority.js";
+import { registerTalkVoiceSession } from "./voice-selection.js";
 
 function readOnlyConsultAuthority() {
   const client = sharingPolicyClient({ scopes: ["operator.read"] });
@@ -50,7 +51,7 @@ export function createRunner(
     senderIsOwner: false,
     toolsAllow: ["read"],
   },
-  options: { ownerConnId?: string } = {},
+  options: { ownerConnId?: string; sessionCapsule?: string; detachLiveRoot?: boolean } = {},
 ) {
   return createConsultRunner({ registerRun, authority, ...options });
 }
@@ -98,4 +99,34 @@ export function resetConsultFixture() {
     });
     return { text: "done" };
   });
+}
+
+export function registerConsultVoiceSession() {
+  return registerTalkVoiceSession({
+    voiceSessionId: "voice-session",
+    connId: "voice-fixture",
+    sessionTarget: {
+      agentId: "researcher",
+      sessionKey: "main",
+      canonicalKey: "agent:researcher:talk",
+      storePath: "/tmp/sessions",
+      assertCurrent: vi.fn(),
+    },
+    selection: { provider: "fixture", voices: [], canChange: false },
+    launch: { provider: "fixture" },
+    providerReady: true,
+  });
+}
+
+/** A browser call the way client-create builds it: its own root, released with the voice session. */
+export function createDetachedCall() {
+  const runner = createRunner(undefined, undefined, { detachLiveRoot: true });
+  const closeVoice = registerConsultVoiceSession();
+  return {
+    runner,
+    close: () => {
+      closeVoice();
+      runner.liveRoot?.release();
+    },
+  };
 }

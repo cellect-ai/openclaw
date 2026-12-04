@@ -1,9 +1,14 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { waitForGatewayDispatch } from "../../gateway/server-in-process-dispatch.js";
 import type { DispatchGatewayMethodInProcessOptions } from "../../gateway/server-plugin-in-process-dispatch.types.js";
 import * as agentRuns from "../../infra/agent-run-registry.js";
+import { buildAgentHookContextChannelFields } from "../../plugins/hook-agent-context.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { createTestAdmittedRunContext } from "../admitted-run-context.test-support.js";
+import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import {
+  getAdmittedRunDelegatedAuthority,
+  prepareSystemAgentRunAdmission,
+} from "../admitted-run-context.js";
 import {
   bindRequesterOwnerIdentity,
   bindRequesterYieldCronAuthority,
@@ -29,7 +34,10 @@ const fixture = vi.hoisted(() => ({
   wait: vi.fn(),
   gatewayContext: {},
 }));
-vi.mock("../../config/config.js", () => ({ getRuntimeConfig: () => ({}) }));
+vi.mock("../../config/config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../config/config.js")>()),
+  getRuntimeConfig: () => ({}),
+}));
 // mock-isolation: The fixture owns dispatch and continuation custody without booting a Gateway.
 vi.mock("../../gateway/server-plugin-in-process-dispatch.js", () => ({
   getInProcessGatewayRequestContext: () => fixture.gatewayContext,
@@ -178,10 +186,17 @@ async function inRun<T>(
   scope?: NonNullable<ReturnType<typeof createCronCreatorAuthorityCapability>>,
   requesterOrigin?: RequesterOrigin,
 ) {
-  const { operationalRunInstance } = createTestAdmittedRunContext(runId);
-  const approvalAuthority = agentRuns.claimAgentRunDelegatedAuthority(operationalRunInstance);
-  agentRuns.registerAgentRunContext(runId, { ...requester, sessionId: SESSION_ID });
+  const admission = prepareSystemAgentRunAdmission({}, runId, "main", "owner-continuation-test");
   try {
+    const admitted = await admission.admit("embedded");
+    const { operationalRunInstance } = admitted;
+    const approvalAuthority = getAdmittedRunDelegatedAuthority(admitted)!;
+    expect(approvalAuthority).toBeDefined();
+    agentRuns.registerAgentRunContext(runId, {
+      ...requester,
+      sessionId: SESSION_ID,
+      delegatedAuthority: approvalAuthority,
+    });
     return await withGatewayToolCallerIdentity(
       {
         ...requester,
@@ -197,16 +212,21 @@ async function inRun<T>(
       () => (scope ? runWithCronCreatorAuthorityCapability(scope, work) : work()),
     );
   } finally {
-    agentRuns.releaseAgentRunDelegatedAuthority(approvalAuthority);
+    admission.close();
     agentRuns.clearAgentRunContext(runId);
   }
 }
-afterEach(() => {
+let state: Awaited<ReturnType<typeof createOpenClawTestState>>;
+beforeEach(async () => {
+  state = await createOpenClawTestState({ label: "owner-continuation" });
+});
+afterEach(async () => {
   revokeRequesterCronAuthority(SESSION);
   fixture.callGateway.mockReset();
   fixture.wait.mockReset();
   vi.useRealTimers();
   vi.clearAllMocks();
+  await state.cleanup();
 });
 
 describe("child followup requester continuation", () => {
@@ -319,6 +339,9 @@ describe("child followup requester continuation", () => {
       senderId: "owner",
       channel: "telegram",
       accountId: "test",
+      sourceTurnId: "channel-user:v1:original-owner-task",
+      chatId: "original-chat",
+      eventId: "original-event",
       isCurrent: () => ownerCurrent,
     };
     const capability = createCronCreatorAuthorityCapability(
@@ -390,6 +413,20 @@ describe("child followup requester continuation", () => {
           });
           expect(binding?.isCurrent()).toBe(true);
           binding!.assertCurrent();
+          const hook = buildAgentHookContextChannelFields({
+            runId: admission!.runId,
+            sessionKey: SESSION,
+            sessionId: SESSION_ID,
+          });
+          expect(hook.requesterContinuation).toMatchObject({
+            sourceTurnId: "channel-user:v1:original-owner-task",
+            senderId: "owner",
+            accountId: "test",
+            channel: "telegram",
+            chatId: "original-chat",
+            eventId: "original-event",
+          });
+          hook.requesterContinuation!.assertCurrent();
           invoked();
         },
         scope,

@@ -12,6 +12,7 @@ type SubagentDeliveryPath = "steered" | "direct" | "queued" | "none";
 type SubagentAnnounceDeliveryFailureReason =
   | "completion_handoff_pending"
   | "completion_handoff_unavailable"
+  | "delivery_failed"
   | "delivery_suppressed"
   | "requester_abandoned"
   | "requester_turn_pending"
@@ -53,7 +54,11 @@ export type SubagentAnnounceDirectParams = {
   /** Exact producer-owned outputs admitted as inputs to the completion turn. */
   inputAttachments?: AgentRunRequest["attachments"];
   expectsCompletionMessage: boolean;
+  /** Host-only steering of a reserved requester input; does not change completion reply policy. */
+  steerActiveRequester?: true;
   completionTarget?: "parent";
+  completionRequesterSessionId?: string;
+  completionRequesterLifecycleRevision?: string;
   requireVisibleReply?: boolean;
   requireDirectDelivery?: boolean;
   bestEffortDeliver?: boolean;

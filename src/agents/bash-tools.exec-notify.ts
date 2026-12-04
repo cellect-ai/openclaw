@@ -278,6 +278,7 @@ export function wakeOwedExec(
       agentId: owed.to.agentId,
       sessionKey: owed.to.sessionKey,
       source: "exec",
+      replyExpectation: "optional",
       contextKey: owed.id,
       sourceTurnId: owed.id,
     });
@@ -341,6 +342,18 @@ async function notifyOnExit(
     {
       sessionKey: eventSessionKey,
       contextKey: `exec:${session.id}`,
+      ...(session.startedByRunId
+        ? {
+            origin: {
+              runId: session.startedByRunId,
+              sessionKey,
+              outcome:
+                status === "completed" && session.exitCode === 0
+                  ? ("success" as const)
+                  : ("failure" as const),
+            },
+          }
+        : {}),
       deliveryContext: session.notifyDeliveryContext,
     },
     readExecRequestOwners(session),

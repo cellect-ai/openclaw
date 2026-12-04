@@ -138,7 +138,7 @@ const AskUserQuestionSchema = Type.Object(
 
 export const AskUserToolSchema = Type.Object(
   {
-    questions: Type.Optional(Type.Array(AskUserQuestionSchema, { minItems: 1, maxItems: 3 })),
+    questions: Type.Optional(Type.Array(AskUserQuestionSchema, { minItems: 1, maxItems: 5 })),
     requiredAction: Type.Optional(
       Type.Object(
         {

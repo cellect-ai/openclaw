@@ -3,6 +3,7 @@ import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error
 import { isSessionWorkStartInvalidatedError } from "../config/sessions/work-start-error.js";
 import { formatErrorMessage, readErrorName, toErrorObject } from "../infra/errors.js";
 import { readOperatorAuthorityFailure } from "../infra/operator-authority-error.js";
+import { ConversationRunStopReason } from "../infra/run-stop-actor.js";
 import {
   diagnosticLogger as diag,
   logLaneDequeue,
@@ -84,6 +85,7 @@ export function isCommandLaneTaskTimeoutError(err: unknown, lane?: string): bool
 
 function isExpectedNonErrorLaneFailure(err: unknown): boolean {
   return (
+    err instanceof ConversationRunStopReason ||
     (err instanceof Error &&
       (err.name === "LiveSessionModelSwitchError" ||
         err.name === "MemoryFlushToolsUnavailableError")) ||

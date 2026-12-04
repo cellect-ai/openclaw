@@ -144,9 +144,13 @@ const schemaModulesSource = withoutComments(
 const ownerModules = [
   ...schemaModulesSource.matchAll(/^export \* from "\.\/schema\/([^"]+)\.js";$/gmu),
 ].map(([, moduleName = ""]) => moduleName);
+// The fork preserves these two shipped Fi RPC owners alongside the 77 upstream owners.
+const carriedOwners = ["fi-shadow-announce", "fi-review-announce"];
 check(
-  ownerModules.length === 77 && new Set(ownerModules).size === ownerModules.length,
-  "schema-modules.ts must contain one unique 77-module owner list",
+  ownerModules.length === 77 + carriedOwners.length &&
+    carriedOwners.every((owner) => ownerModules.includes(owner)) &&
+    new Set(ownerModules).size === ownerModules.length,
+  "schema-modules.ts must contain 77 upstream owners and the two named Fi owners, without duplicates",
 );
 check(
   schemaModulesSource.split("\n").filter(Boolean).length === ownerModules.length,

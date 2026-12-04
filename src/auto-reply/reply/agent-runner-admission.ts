@@ -47,6 +47,7 @@ export async function prepareReplyTurnExecution(params: AgentTurnParams, runId: 
     bindGatewayContextResolver(context, gatewayContextResolver);
     admittedRunContext.current = context;
     params.followupRun.run.skillLibraryAuthoring?.bind(context);
+    params.followupRun.run.skillWorkshopWorkspaceAuthoring?.bind(context);
   };
   const cronAdmission =
     automation && sessionKey

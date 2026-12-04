@@ -60,6 +60,11 @@ export const execSchema = Type.Object({
         "Survive Gateway restart using Linux systemd user services or macOS launchd jobs; requires background or yieldMs. No interactive input or proxy-backed secrets.",
     }),
   ),
+  closeProcessTree: Type.Optional(
+    Type.Boolean({
+      description: "Sandbox only: reap command descendants before reporting final completion.",
+    }),
+  ),
   timeoutSeconds: Type.Optional(
     Type.Number({
       description: "Process lifetime in seconds; 0 disables.",

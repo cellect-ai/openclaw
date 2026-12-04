@@ -218,6 +218,20 @@ export async function runTalkNodePermissionParity({
       let directVoiceSessionId: string | undefined;
       let activeSignal: AbortSignal | undefined;
       let activeRunId: string | undefined;
+      // A live call retains the request root until close. Dispatch settlement
+      // waits for that root, so the call has to be released first.
+      const releaseDirectCall = async () => {
+        if (!directVoiceSessionId) {
+          return;
+        }
+        const id = directVoiceSessionId;
+        directVoiceSessionId = undefined;
+        await closeTalkClientGatewayControlSession({
+          voiceSessionId: id,
+          sessionKey,
+          connId: connectionId,
+        });
+      };
       const dispatch = (
         method: string,
         params: Record<string, unknown>,
@@ -413,6 +427,7 @@ export async function runTalkNodePermissionParity({
           await task;
         }
         diagnostic.lastCompletedAwait = "request-settled";
+        await releaseDirectCall();
         await waitForDispatchEnd();
         diagnostic.lastCompletedAwait = "dispatch-settled";
         if (publicOnly && decision === "source-revoke") {
@@ -454,16 +469,12 @@ export async function runTalkNodePermissionParity({
         }
         diagnostic.cleanup = "request-settlement";
         await task?.catch(() => {});
-        diagnostic.cleanup = "dispatch-settlement";
-        await waitForDispatchEnd();
         if (directVoiceSessionId) {
           diagnostic.cleanup = "direct-session-close";
-          await closeTalkClientGatewayControlSession({
-            voiceSessionId: directVoiceSessionId,
-            sessionKey,
-            connId: connectionId,
-          });
+          await releaseDirectCall();
         }
+        diagnostic.cleanup = "dispatch-settlement";
+        await waitForDispatchEnd();
         source.release();
         diagnostic.cleanup = "cell-done";
       }

@@ -17,13 +17,14 @@ import { assertSandboxPath } from "./sandbox-paths.js";
 
 export type ExecWorkdirResolution =
   | { kind: "local"; hostCwd: string }
-  | { kind: "sandbox"; hostCwd: string; containerCwd: string }
+  | { kind: "sandbox"; hostCwd: string; containerCwd: string; scriptPreflightCwd: string | null }
   | { kind: "node"; remoteCwd?: string }
   | { kind: "unavailable"; requestedCwd: string };
 
 type SandboxWorkdir = {
   hostCwd: string;
   containerCwd: string;
+  scriptPreflightCwd: string | null;
 };
 
 type BackendHostWorkdirCandidate = ContainerHostWorkdirMapping & {
@@ -80,6 +81,10 @@ function mapContainerWorkdirToHost(params: {
             containerRoot: normalizeContainerPath(params.sandbox.containerWorkdir),
           },
         ]),
+    ...(params.sandbox.bindMounts ?? []).map((mount) => ({
+      hostRoot: path.resolve(mount.hostPath),
+      containerRoot: normalizeContainerPath(mount.containerPath),
+    })),
   ]
     .filter((mapping) => mapping.containerRoot !== ".")
     .toSorted((left, right) => right.containerRoot.length - left.containerRoot.length);
@@ -205,6 +210,7 @@ async function mapExistingHostPath(params: {
     workdir: {
       hostCwd: resolved.resolved,
       containerCwd: joinContainerWorkdir(params.containerRoot, relative),
+      scriptPreflightCwd: resolved.resolved,
     },
   };
 }
@@ -272,6 +278,7 @@ async function resolveBackendValidatedSandboxWorkdir(params: {
       workdir = {
         hostCwd: workspaceHostCwd,
         containerCwd: joinContainerWorkdir(hostCandidate.containerRoot, mappedWorkdir.relative),
+        scriptPreflightCwd: null,
       };
     } else if (hostCandidate.failIfInvalid) {
       return null;
@@ -282,9 +289,20 @@ async function resolveBackendValidatedSandboxWorkdir(params: {
     if (!containerCwd) {
       return null;
     }
-    workdir = { hostCwd: workspaceHostCwd, containerCwd };
+    workdir = { hostCwd: workspaceHostCwd, containerCwd, scriptPreflightCwd: null };
   }
   return await validateBackendWorkdir({ workdir, sandbox: params.sandbox });
+}
+
+function isConfiguredBindMountRoot(
+  sandbox: BashSandboxConfig,
+  mapping: ContainerHostWorkdirMapping,
+): boolean {
+  return (sandbox.bindMounts ?? []).some(
+    (mount) =>
+      path.resolve(mount.hostPath) === mapping.hostRoot &&
+      normalizeContainerPath(mount.containerPath) === mapping.containerRoot,
+  );
 }
 
 async function resolveHostValidatedSandboxWorkdir(params: {
@@ -296,6 +314,20 @@ async function resolveHostValidatedSandboxWorkdir(params: {
     sandbox: params.sandbox,
     includeReadOnlySkillMounts: true,
   });
+  if (mappedHostWorkdir && !resolveExistingHostWorkdir(mappedHostWorkdir.hostRoot)) {
+    // A configured bind whose host source is not visible from this process (for
+    // example a gateway running in its own container) cannot be proved here.
+    // The path is lexically inside the configured mount, so hand it to the
+    // container as-is; the container runtime rejects it if it does not exist.
+    const workspaceHostCwd = resolveExistingHostWorkdir(params.sandbox.workspaceDir);
+    return workspaceHostCwd && isConfiguredBindMountRoot(params.sandbox, mappedHostWorkdir)
+      ? {
+          hostCwd: workspaceHostCwd,
+          containerCwd: normalizeContainerPath(params.workdir),
+          scriptPreflightCwd: null,
+        }
+      : null;
+  }
   const candidateWorkdir = mappedHostWorkdir?.hostPath ?? params.workdir;
   const candidateRoot = mappedHostWorkdir?.hostRoot ?? params.sandbox.workspaceDir;
   const containerRoot = mappedHostWorkdir?.containerRoot ?? params.sandbox.containerWorkdir;
@@ -313,7 +345,7 @@ async function resolveHostValidatedSandboxWorkdir(params: {
       ? resolved.relative.split(path.sep).join(path.posix.sep)
       : "";
     const containerCwd = joinContainerWorkdir(containerRoot, relative);
-    return { hostCwd: resolved.resolved, containerCwd };
+    return { hostCwd: resolved.resolved, containerCwd, scriptPreflightCwd: resolved.resolved };
   } catch {
     return null;
   }

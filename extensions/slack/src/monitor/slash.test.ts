@@ -21,6 +21,8 @@ const { dispatchMock } = getSlackSlashMocks();
 
 function createPolicyHarness(
   overrides: Parameters<typeof createArgMenusHarness>[1] & {
+    groupPolicy?: "open" | "allowlist" | "disabled";
+    channelsConfig?: import("./context.js").SlackMonitorContext["channelsConfig"];
     channelId?: string;
     channelName?: string;
     allowFrom?: string[];
@@ -41,6 +43,9 @@ function createPolicyHarness(
   const ctx = Object.assign(harness.ctx, {
     runtime: { error: runtimeError },
     allowFrom: overrides.allowFrom ?? ["*"],
+    groupPolicy: overrides.groupPolicy ?? "open",
+    channelsConfig: overrides.channelsConfig,
+    channelsConfigKeys: Object.keys(overrides.channelsConfig ?? {}),
     useAccessGroups: overrides.useAccessGroups ?? true,
     isChannelAllowed: vi.fn(() => overrides.channelAllowed ?? true),
     shouldDropMismatchedSlackEvent: (body: unknown) =>
@@ -142,6 +147,31 @@ describe("slack slash commands channel policy", () => {
       channelType: "channel",
     });
     expectBlockedResponse(respond, "This channel is not allowed.");
+  });
+
+  it("denies a slash command from an admitted context-only collaborator", async () => {
+    const harness = createPolicyHarness({
+      groupPolicy: "allowlist",
+      allowFrom: ["U_OWNER"],
+      channelId: "C12345678",
+      channelName: "shared",
+      channelsConfig: {
+        C12345678: {
+          enabled: true,
+          users: ["U_OWNER", "U_CONTEXT"],
+          requestUsers: ["U_OWNER"],
+        },
+      },
+    });
+    const { respond } = await registerAndRunPolicySlash(harness, {
+      command: { user_id: "U_CONTEXT", user_name: "Nicholas" },
+    });
+
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(respond).toHaveBeenCalledWith({
+      text: "You may contribute context here, but only an authorized requester can start or administer agent work.",
+      response_type: "ephemeral",
+    });
   });
 });
 

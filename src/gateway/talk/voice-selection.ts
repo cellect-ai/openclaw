@@ -9,8 +9,11 @@ import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
+import { beginLifecycleWriteCustody } from "../../infra/lifecycle-write-custody.js";
+import { type GatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveGlobalMap } from "../../shared/global-singleton.js";
+import { retainDetachedLiveCallRoot } from "./client-agent-consult-admission.js";
 import { registerTalkConnectionCleanup } from "./session-registry.js";
 import type { PreparedTalkSessionTarget } from "./session-target.types.js";
 
@@ -22,6 +25,13 @@ type VoiceSession = {
   /** Exact provider route; private model identifiers never leave this owner. */
   launch: { provider: string; model?: string };
   providerReady: boolean;
+  /** Native call ownership also keeps a non-drain suspension from interrupting audio. */
+  admission?: GatewayRootWorkAdmissionContinuationScope;
+  /**
+   * Drain readiness ignores root admission and watches write custody. A live call
+   * holds this until unregister, including when the creating request has no root.
+   */
+  releaseCallCustody?: (failure?: unknown) => void;
 };
 
 type VoiceChange = {
@@ -54,6 +64,11 @@ const changes = resolveGlobalMap<string, VoiceChange>(
 
 function sessionKey(session: Pick<VoiceSession, "connId" | "voiceSessionId" | "sessionTarget">) {
   return `${session.connId}\0${session.sessionTarget.agentId}\0${session.voiceSessionId}`;
+}
+
+function releaseVoiceSession(session: VoiceSession | undefined) {
+  session?.releaseCallCustody?.();
+  session?.admission?.release();
 }
 
 export function readTalkVoiceSelection(session: VoiceSession): TalkVoiceSelection {
@@ -153,13 +168,16 @@ function trackConnection(connId: string) {
     }
     for (const [key, session] of sessions) {
       if (session.connId === connId) {
+        releaseVoiceSession(session);
         sessions.delete(key);
       }
     }
   });
 }
 
-export function registerTalkVoiceSession(params: VoiceSession & { voiceChangeId?: string }) {
+export function registerTalkVoiceSession(
+  params: Omit<VoiceSession, "admission" | "releaseCallCustody"> & { voiceChangeId?: string },
+) {
   const { voiceChangeId, ...session } = params;
   const change = voiceChangeId ? changes.get(voiceChangeId) : undefined;
   if (voiceChangeId) {
@@ -180,10 +198,20 @@ export function registerTalkVoiceSession(params: VoiceSession & { voiceChangeId?
     change.replacement = session;
   }
   const key = sessionKey(session);
-  sessions.set(key, session);
+  releaseVoiceSession(sessions.get(key));
+  const ownedSession: VoiceSession = {
+    ...session,
+    admission: retainDetachedLiveCallRoot("talk-voice-session") ?? undefined,
+    releaseCallCustody: beginLifecycleWriteCustody("talk-call"),
+  };
+  // Replacement tracking and the registry must retain the same exact identity.
+  if (change) {
+    change.replacement = ownedSession;
+  }
+  sessions.set(key, ownedSession);
   trackConnection(session.connId);
   return () => {
-    if (sessions.get(key) === session) {
+    if (sessions.get(key) === ownedSession) {
       unregisterTalkVoiceSession(
         session.voiceSessionId,
         session.connId,
@@ -203,6 +231,7 @@ export function unregisterTalkVoiceSession(
   }
   const key = `${connId}\0${agentId}\0${voiceSessionId}`;
   const session = sessions.get(key);
+  releaseVoiceSession(session);
   sessions.delete(key);
   for (const change of changes.values()) {
     if (change.replacement === session && session) {
@@ -211,6 +240,30 @@ export function unregisterTalkVoiceSession(
       finishIfReady(change);
     }
   }
+}
+
+/** Continue only an exact live call; this is not authority to create another call. */
+export function runTalkVoiceSessionContinuation<T>(params: {
+  connId: string;
+  voiceSessionId?: string;
+  sessionKey?: string;
+  run: () => Promise<T>;
+}): Promise<T> | null {
+  let session: VoiceSession;
+  try {
+    session = resolveTalkVoiceSession({ kind: "client", ...params });
+  } catch {
+    return null;
+  }
+  if (!session.admission) {
+    return null;
+  }
+  return session.admission.run(async () => {
+    if (sessions.get(sessionKey(session)) !== session) {
+      throw new Error("Voice call is no longer active");
+    }
+    return await params.run();
+  });
 }
 
 export function cancelTalkVoiceSessionChange(

@@ -12,6 +12,9 @@ const descriptors = createCoreGatewayMethodDescriptors(coreGatewayHandlers);
 const descriptor = (name: string) => descriptors.find((entry) => entry.name === name);
 
 it.each([
+  ["talk.voice.preview", "operator.write", { since: "<=2026.9" }],
+  ["talk.session.announce", "operator.talk", { since: "<=2026.10" }],
+  ["fi.shadow.announce fi.review.announce", "operator.admin", { since: "2026.11" }],
   ["skills.categories", "operator.read", { since: "2026.11" }],
   ["projects.rename", "operator.admin", { since: "2026.11" }],
   ["toolUsage.status", "operator.admin", { since: "2026.11" }],

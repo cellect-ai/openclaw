@@ -7,12 +7,14 @@ import type {
 } from "openclaw/plugin-sdk/channel-outbound";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { getMatrixRuntime } from "../runtime.js";
+import { noteMatrixProjectionFinalResult } from "./projection-lifecycle.js";
+import { getMatrixProjectionStatus } from "./projection-source.js";
 import { resolveMatrixReplyToEventId, resolveMatrixThreadRootId } from "./relations.js";
 import type { MatrixClient } from "./sdk.js";
 import type { MatrixMessageWireDispatch } from "./sdk/message-wire-dispatch.js";
 import { withResolvedMatrixSendClient } from "./send/client.js";
 import { createMatrixSendReceipt, type MatrixReceiptEvent } from "./send/receipt.js";
-import { resolveMatrixRoomId } from "./send/targets.js";
+import { normalizeThreadId, resolveMatrixRoomId } from "./send/targets.js";
 import type { MatrixOutboundContent } from "./send/types.js";
 
 const DELIVERY_PLAN_VERSION = 1;
@@ -32,6 +34,7 @@ export type MatrixPreparedEvent = {
   transactionId: string;
   receiptKind: MessageReceiptPartKind;
   content: MatrixOutboundContent;
+  projectionFinalResult?: { runId: string; generation: string; bindingId: string };
 };
 
 type MatrixDeliveryIdentity = {
@@ -46,6 +49,7 @@ type MatrixDeliveryTarget = {
   roomId: string;
   transactionScopeId: string;
   wireEventType: "m.room.message" | "m.room.encrypted";
+  threadId?: string | null;
 };
 
 type MatrixDeliveryPlan = {
@@ -177,10 +181,23 @@ function assertPlanIdentity(plan: MatrixDeliveryPlan, params: MatrixDeliveryTarg
     plan.accountId !== (params.accountId ?? "") ||
     plan.roomId !== params.roomId ||
     plan.transactionScopeId !== params.transactionScopeId ||
-    plan.wireEventType !== params.wireEventType
+    plan.wireEventType !== params.wireEventType ||
+    (params.threadId !== undefined &&
+      plan.events.some(
+        (event) => (resolveMatrixThreadRootId(event.content) ?? null) !== params.threadId,
+      ))
   ) {
     throw new MatrixDeliveryPlanInvariantError(
       "Matrix durable delivery plan no longer matches the active delivery target",
+    );
+  }
+  if (
+    plan.events.some(
+      (event, index) => event.transactionId !== transactionId(params.identity, index),
+    )
+  ) {
+    throw new MatrixDeliveryPlanInvariantError(
+      "Matrix durable delivery plan has an invalid transaction identifier",
     );
   }
 }
@@ -259,13 +276,6 @@ export async function persistMatrixDeliveryPlan(
     );
   }
   const partCount = requirePartCount(params.identity.partCount);
-  for (const [index, event] of params.events.entries()) {
-    if (event.transactionId !== transactionId(params.identity, index)) {
-      throw new MatrixDeliveryPlanInvariantError(
-        "Matrix durable delivery plan has an invalid transaction identifier",
-      );
-    }
-  }
   const plan: MatrixDeliveryPlan = {
     version: DELIVERY_PLAN_VERSION,
     queueId: params.identity.queueId,
@@ -280,6 +290,7 @@ export async function persistMatrixDeliveryPlan(
     partCount,
     events: params.events,
   };
+  assertPlanIdentity(plan, params);
   const bytes = new TextEncoder().encode(JSON.stringify(plan));
   const store = createDeliveryPlanStore();
   await store.deleteExpired();
@@ -348,6 +359,122 @@ async function requireTransactionScope(client: MatrixClient): Promise<string> {
   return scope;
 }
 
+/** Private operator repair replays only an exact frozen, registered publication. */
+export async function replayMatrixProjectionPublication(
+  cfg: import("../types.js").CoreConfig,
+  request: Record<string, unknown>,
+) {
+  const roomId = typeof request.roomId === "string" ? request.roomId : "",
+    accountId = typeof request.accountId === "string" ? request.accountId : "";
+  const owner = getMatrixProjectionStatus(roomId, accountId);
+  if (
+    owner.status !== "existing" ||
+    owner.environment !== request.environment ||
+    owner.conversationId !== request.conversationId ||
+    owner.bindingId !== request.bindingId
+  )
+    throw new MatrixDeliveryPlanInvariantError("unregistered publication replay target");
+  const publication = request.publication as Record<string, unknown> | undefined;
+  const origin = publication?.origin as Record<string, unknown> | undefined;
+  if (
+    !publication ||
+    !origin ||
+    typeof request.publicationKey !== "string" ||
+    !/^[a-f0-9]{64}$/.test(request.publicationKey) ||
+    !Number.isSafeInteger(request.expectedParts) ||
+    (request.expectedParts as number) < 1 ||
+    (request.expectedParts as number) > 256
+  )
+    throw new MatrixDeliveryPlanInvariantError("invalid replay descriptor");
+  const plans: MatrixDeliveryPlan[] = [];
+  for (const info of await createDeliveryPlanStore().entries()) {
+    const entry = await createDeliveryPlanStore().lookup(info.key);
+    if (!entry) continue;
+    const plan = decodePlan(entry.bytes);
+    if (plan.roomId !== roomId || plan.accountId !== accountId) continue;
+    const match =
+      plan.events.length === request.expectedParts &&
+      plan.events.every((event, index) => {
+        const wire = event.content["ai.cellect.projection"] as Record<string, unknown> | undefined;
+        if (
+          !wire ||
+          wire.environment !== request.environment ||
+          wire.bindingId !== request.bindingId ||
+          wire.conversationId !== request.conversationId
+        )
+          return false;
+        const source = wire.origin as Record<string, unknown> | undefined;
+        return (
+          !!source &&
+          ["provider", "accountId", "messageId", "actorId", "publishedAtMs"].every(
+            (key) => source[key] === origin[key],
+          ) &&
+          ["logicalPartId", "publicationRevision", "runId", "generation"].every(
+            (key) => wire[key] === publication[key],
+          ) &&
+          wire.partCount === request.expectedParts &&
+          wire.partIndex === index &&
+          wire.complete === (index === plan.events.length - 1)
+        );
+      });
+    if (match) plans.push(plan);
+  }
+  if (plans.length !== 1)
+    throw new MatrixDeliveryPlanInvariantError("missing or ambiguous frozen publication plan");
+  const plan = plans[0];
+  if (!plan) throw new MatrixDeliveryPlanInvariantError("missing frozen publication plan");
+  return withResolvedMatrixSendClient({ cfg, accountId }, async (client) => {
+    const sender = await client.getUserId();
+    const key = createHash("sha256")
+      .update(
+        JSON.stringify([
+          sender,
+          origin.provider,
+          origin.accountId,
+          origin.messageId,
+          publication.logicalPartId,
+          publication.publicationRevision,
+        ]),
+      )
+      .digest("hex");
+    if (key !== request.publicationKey)
+      throw new MatrixDeliveryPlanInvariantError("publication replay key mismatch");
+    const transactionScopeId = await requireTransactionScope(client),
+      wireEventType = await client.getMessageWireEventType(roomId);
+    assertPlanIdentity(plan, {
+      identity: plan,
+      accountId,
+      roomId,
+      transactionScopeId,
+      wireEventType,
+      threadId: owner.threadRootEventId,
+    });
+    const accepted: string[] = [];
+    for (const event of plan.events)
+      accepted.push(
+        await client.sendMessage(roomId, event.content, event.transactionId, async (dispatch) => {
+          await persistMatrixDeliveryPlan({
+            identity: plan,
+            accountId,
+            roomId,
+            transactionScopeId,
+            wireEventType,
+            threadId: owner.threadRootEventId,
+            events: plan.events,
+            dispatch,
+          });
+        }),
+      );
+    const final = plan.events.at(-1)?.projectionFinalResult;
+    if (final && accepted.at(-1))
+      await noteMatrixProjectionFinalResult({
+        ...final,
+        resultEventId: accepted.at(-1)!,
+      });
+    return { accepted: true, eventIds: accepted };
+  });
+}
+
 export async function reconcileMatrixUnknownSend(
   ctx: ChannelMessageUnknownSendContext,
 ): Promise<ChannelMessageUnknownSendReconciliationResult> {
@@ -367,6 +494,9 @@ export async function reconcileMatrixUnknownSend(
         const wireEventType = await client.getMessageWireEventType(roomId);
         const orderedPlans = [...plans].toSorted((left, right) => left.partIndex - right.partIndex);
         const results = new Map<string, MatrixReceiptEvent>();
+        const threadId = normalizeThreadId(ctx.threadId);
+        // Prove every frozen part before replaying any event. A later invalid
+        // part cannot leave an otherwise sound prefix newly published.
         for (const plan of orderedPlans) {
           assertPlanIdentity(plan, {
             identity: plan,
@@ -374,7 +504,10 @@ export async function reconcileMatrixUnknownSend(
             roomId,
             transactionScopeId,
             wireEventType,
+            threadId,
           });
+        }
+        for (const plan of orderedPlans) {
           for (const event of plan.events) {
             const messageId = await client.sendMessage(
               roomId,
@@ -387,11 +520,15 @@ export async function reconcileMatrixUnknownSend(
                   roomId,
                   transactionScopeId,
                   wireEventType,
+                  threadId,
                   events: plan.events,
                   dispatch,
                 });
               },
             );
+            if (!/^\$\S{1,254}$/u.test(messageId)) {
+              throw new Error("Matrix did not return an identified event receipt");
+            }
             if (!results.has(messageId)) {
               const replyToId = resolveMatrixReplyToEventId(event.content);
               results.set(messageId, {
@@ -405,8 +542,14 @@ export async function reconcileMatrixUnknownSend(
         const receipt = createMatrixSendReceipt({
           roomId,
           events: [...results.values()],
-          threadId: resolveMatrixThreadRootId(orderedPlans[0]!.events[0]!.content),
+          threadId: threadId ?? undefined,
         });
+        const final = orderedPlans.at(-1)?.events.at(-1)?.projectionFinalResult;
+        if (final && receipt.platformMessageIds.at(-1))
+          await noteMatrixProjectionFinalResult({
+            ...final,
+            resultEventId: receipt.platformMessageIds.at(-1)!,
+          });
         return {
           status: "sent",
           messageId: receipt.platformMessageIds.at(-1),

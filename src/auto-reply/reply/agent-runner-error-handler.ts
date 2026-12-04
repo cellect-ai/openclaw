@@ -14,6 +14,7 @@ import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-f
 import { isAgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
 import { resolveReplyCompletion, resolveReplyExpectation } from "../../agents/reply-completion.js";
+import { isSandboxProvisioningError } from "../../agents/sandbox/provisioning-error.js";
 import { isChannelRunAuthorizationError } from "../../channels/message-access/run-authorization-error.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { GatewayOperatorRecoveryAuthorizationError } from "../../infra/restart-recovery-errors.js";
@@ -245,6 +246,17 @@ export async function handleAgentExecutionError(params: {
   });
   // The exhausted preflight is deliberate, even if its diagnostic cause looks
   // like HTTP/overload. Settle delivery and normal diagnostic policy without replay.
+  if (isSandboxProvisioningError(err)) {
+    defaultRuntime.error(`Agent workspace preparation failed before reply: ${message}`);
+    const reply = buildExternalRunFailureReply(
+      { message, error: err },
+      {
+        isHeartbeat:
+          turn.followupRun.run.scheduledAutomation?.job.legacyHeartbeatReplyPolicy === true,
+      },
+    );
+    return await settleFailure({ text: reply.text });
+  }
   if (isAgentHarnessPreflightError(err)) {
     return await settleFailure(
       buildExternalRunFailureReply(

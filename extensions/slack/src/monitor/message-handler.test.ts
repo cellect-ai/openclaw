@@ -90,7 +90,7 @@ const prepareMock = vi.fn(
     opts: { onVisibleDrop?: () => void };
   }): Promise<{
     ctxPayload: Record<string, unknown>;
-    route?: { sessionKey: string };
+    route?: { sessionKey: string; agentId?: string };
   } | null> => ({ ctxPayload: {} }),
 );
 const dispatchMock = vi.fn(async (_prepared: PreparedSlackMessage) => {});
@@ -182,6 +182,41 @@ describe("createSlackMessageHandler", () => {
 
   afterEach(clearRuntimeConfigSnapshot);
   afterEach(() => vi.restoreAllMocks());
+
+  it("recertifies an operator turn against the exact dispatched thread after its queue wait", async () => {
+    const handler = testHandler();
+    const agentId = "main";
+    const base = "agent:main:slack:channel:C111";
+    const threadTs = "1792189039.487369";
+    const sessionKey = `${base}:thread:${threadTs}`;
+    prepareMock.mockResolvedValueOnce({
+      ctxPayload: { SessionKey: sessionKey },
+      route: { agentId, sessionKey: base },
+    });
+    const ready = createDeferred<void>();
+    const authorize = vi.fn(async (_key: string) => {});
+    const turnAdoptionLifecycle = {
+      ...lifecycle(),
+      onSessionRouted: vi.fn(() => ready.promise),
+    };
+    await handler(makeMessage("operator:grant", "Request", { thread_ts: threadTs }), {
+      senderAuthentication: "verified",
+      turnAdoptionLifecycle,
+      operatorTurn: { agentId, threadTs, sourceTs: threadTs, authorize },
+    });
+    const pending = runOnFlush();
+    try {
+      await vi.waitFor(() =>
+        expect(turnAdoptionLifecycle.onSessionRouted).toHaveBeenCalledWith(sessionKey),
+      );
+      expect(authorize).not.toHaveBeenCalled();
+    } finally {
+      ready.resolve();
+      await pending;
+    }
+    expect(authorize).toHaveBeenCalledExactlyOnceWith(sessionKey);
+    expect(dispatchMock).toHaveBeenCalledOnce();
+  });
 
   it("keeps each in-flight message on its captured config snapshot", async () => {
     const startupConfig = thinkingConfig("max");

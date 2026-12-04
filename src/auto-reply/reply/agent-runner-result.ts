@@ -6,6 +6,7 @@ import {
   prepareSessionMaintenanceRequest,
   scheduleSessionMaintenance,
 } from "../../agents/session-maintenance/run.js";
+import { getAgentRunLifecycleGeneration } from "../../infra/agent-run-registry.js";
 import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
 import { enqueueSystemEvent } from "../../infra/system-events.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
@@ -17,6 +18,7 @@ import { withAgentTurnCompletion } from "./agent-runner-completion.js";
 import {
   markBeforeAgentRunBlockedPayloads,
   resolveReplyRunDeliveryContext,
+  resolveReplyDeliverySourceMessageId,
   resolveSourceReplyPolicy,
   normalizeAssistantFinalDeliveryText,
 } from "./agent-runner-core.js";
@@ -28,6 +30,10 @@ import { appendUsageLine } from "./agent-runner-usage-line.js";
 import { readCreatedGoalContinuationId } from "./goal-continuation-return.js";
 import { enqueueGoalContinuation } from "./goal-continuation.js";
 import {
+  bindNativeFinalDeliveryPlan,
+  admitNativeFinalDeliveryPlan,
+} from "./native-final-delivery.js";
+import {
   buildRecoverablePendingFinalDeliveryText,
   normalizePendingFinalDeliveryPayloads,
   normalizePendingFinalRecoveryPayloads,
@@ -35,6 +41,7 @@ import {
 import { readPostCompactionContext } from "./post-compaction-context.js";
 import { warnPrivateMessageToolFinal } from "./private-message-tool-final.js";
 import { enqueueFollowupRun, refreshQueuedFollowupSession } from "./queue.js";
+import { resolveReplySessionEventDelivery } from "./reply-operation-run-state.js";
 import { isInternalSourceReplyChannel } from "./source-reply-delivery-mode.js";
 import { resolveStrandedReplyRecovery } from "./stranded-reply-recovery.js";
 
@@ -78,14 +85,49 @@ export async function finalizeReplyAgentRun(
           resolvedBlockStreamingBreak: context.resolvedBlockStreamingBreak,
           preflightCompactionApplied: context.preflightCompactionApplied,
         });
-        await completion?.complete();
-        if (!diagnostics) {
-          return { result: prepared.value, accounting };
-        }
+        const payloads = [
+          ...(Array.isArray(prepared.value)
+            ? prepared.value
+            : prepared.value
+              ? [prepared.value]
+              : []),
+          ...(diagnostics ? [diagnostics] : []),
+        ];
+        if (
+          completion &&
+          context.sessionKey &&
+          context.storePath &&
+          !context.replyOperation.abortSignal.aborted &&
+          // A deliberately silent event has no transport to recover. Opening
+          // custody here leaves the session non-idle after the send is skipped.
+          resolveReplySessionEventDelivery(undefined, context.followupRun.run) !== false
+        ) {
+          const commandOwner = getCommandOwnerAuthority(context.followupRun.run);
+          const deliveryContext = resolveReplyRunDeliveryContext({
+            ...context,
+            sessionEntry: accounting.activeSessionEntry,
+            sessionKey: context.sessionKey,
+          });
+          await admitNativeFinalDeliveryPlan({
+            completion,
+            operation: context.replyOperation,
+            agentId: context.followupRun.run.agentId,
+            storePath: context.storePath,
+            sessionKey: context.sessionKey,
+            runId: context.runId,
+            payloads,
+            commandOwnerReference: commandOwner
+              ? (commandOwner.recoveryReference ?? null)
+              : undefined,
+            context: deliveryContext,
+            sourceMessageId: resolveReplyDeliverySourceMessageId(
+              context.sessionCtx,
+              deliveryContext,
+            ),
+          });
+        } else await completion?.complete();
         return {
-          result: prepared.value
-            ? [...(Array.isArray(prepared.value) ? prepared.value : [prepared.value]), diagnostics]
-            : diagnostics,
+          result: payloads.length <= 1 ? payloads[0] : payloads,
           accounting,
         };
       }
@@ -204,33 +246,27 @@ export async function finalizeReplyAgentRun(
       // Capture only policy-visible final payloads in session store to support
       // durable delivery retries. Hidden reasoning, message-tool-only replies,
       // and sendPolicy-denied replies must not become replayable text.
-      const isStrandedReplyRetryRun = followupRun.strandedReplyRetry === true;
       if (
         sessionKey &&
         storePath &&
         runResult.meta?.terminalReply?.disposition !== "silent" &&
         prepared.replyCompletion.outcome !== "silent" &&
-        (finalPayloads.length > 0 ||
-          isStrandedReplyRetryRun ||
-          runResult.meta?.terminalReply !== undefined)
+        prepared.replyCompletion.outcome !== "pending"
       ) {
         const recoverySourceReplyPolicy = sourceReplyPolicy ?? resolveReplyPolicy(sessionKey);
         const assistantFinalText = normalizeAssistantFinalDeliveryText(
           runResult.meta?.finalAssistantVisibleText ?? rawAssistantText ?? "",
         );
-        const recovery =
-          prepared.replyCompletion.outcome === "pending"
-            ? { kind: "none" as const }
-            : resolveStrandedReplyRecovery({
-                base: followupRun,
-                payloads: finalPayloads,
-                finalText: assistantFinalText,
-                terminalReply: runResult.meta?.terminalReply,
-                sourceReplyDeliveryMode: recoverySourceReplyPolicy.sourceReplyDeliveryMode,
-                sendPolicyDenied: recoverySourceReplyPolicy.sendPolicyDenied,
-                successfulSourceReplyDelivery: completedSourceReplyDelivery,
-                isRoomEvent: sessionCtx.InboundEventKind === "room_event",
-              });
+        const recovery = resolveStrandedReplyRecovery({
+          base: followupRun,
+          payloads: finalPayloads,
+          finalText: assistantFinalText,
+          terminalReply: runResult.meta?.terminalReply,
+          sourceReplyDeliveryMode: recoverySourceReplyPolicy.sourceReplyDeliveryMode,
+          sendPolicyDenied: recoverySourceReplyPolicy.sendPolicyDenied,
+          successfulSourceReplyDelivery: completedSourceReplyDelivery,
+          isRoomEvent: sessionCtx.InboundEventKind === "room_event",
+        });
         if (recovery.kind === "retry") {
           warnPrivateMessageToolFinal({
             sessionKey,
@@ -294,13 +330,27 @@ export async function finalizeReplyAgentRun(
                 normalizePendingFinalDeliveryPayloads([payload]).length > 0
               );
             });
-        if (sendableFinalPayloads.length > 0) {
+        if (resolveReplySessionEventDelivery(undefined, followupRun.run) !== false) {
           const commandOwner = getCommandOwnerAuthority(followupRun.run);
           const commandOwnerReference = commandOwner
             ? (commandOwner.recoveryReference ?? null)
             : undefined;
           const pendingFinalDeliveryIntentId = crypto.randomUUID();
           const expectedSessionId = activeSessionEntry?.sessionId ?? followupRun.run.sessionId;
+          const sourceGeneration =
+            context.replyOperation.lifecycleGeneration ?? getAgentRunLifecycleGeneration();
+          const pendingFinalDeliveryContext = resolveReplyRunDeliveryContext({
+            cfg,
+            sessionCtx,
+            sessionEntry: activeSessionEntry,
+            sessionKey,
+            runtimePolicySessionKey,
+            opts,
+          });
+          const sourceMessageId = resolveReplyDeliverySourceMessageId(
+            sessionCtx,
+            pendingFinalDeliveryContext,
+          );
           const pendingFinalDeliveries = sendableFinalPayloads.map((payload) => {
             const deliveryId = crypto.randomUUID();
             setReplyPayloadMetadata(payload, {
@@ -309,20 +359,15 @@ export async function finalizeReplyAgentRun(
                 agentId: followupRun.run.agentId,
                 deliveryId,
                 intentId: pendingFinalDeliveryIntentId,
+                sourceRunId: context.runId,
+                sourceMessageId,
+                sourceGeneration,
                 sessionId: expectedSessionId,
                 sessionKey,
                 storePath,
               },
             });
             return { id: deliveryId, state: "prepared" as const };
-          });
-          const pendingFinalDeliveryContext = resolveReplyRunDeliveryContext({
-            cfg,
-            sessionCtx,
-            sessionEntry: activeSessionEntry,
-            sessionKey,
-            runtimePolicySessionKey,
-            opts,
           });
           // A reset can rebind the key while the model runs; its replacement must
           // never inherit the old run's final or advertise an uncommitted intent.
@@ -334,7 +379,11 @@ export async function finalizeReplyAgentRun(
               ? { kind: "replayable" as const, text: pendingText }
               : { kind: "transport-only" as const }),
             intentId: pendingFinalDeliveryIntentId,
+            sourceRunId: context.runId,
+            sourceGeneration,
+            dispatchState: "open",
             deliveries: pendingFinalDeliveries,
+            sourceMessageId,
             context: pendingFinalDeliveryContext,
             createdAt: Date.now(),
           });
@@ -346,6 +395,17 @@ export async function finalizeReplyAgentRun(
             throw new Error("pending final delivery session changed or was deleted");
           }
           activeSessionEntry = persistedPendingFinalDelivery;
+          bindNativeFinalDeliveryPlan(context.replyOperation, {
+            agentId: followupRun.run.agentId,
+            storePath,
+            sessionKey,
+            sessionId: expectedSessionId,
+            intentId: pendingFinalDeliveryIntentId,
+            sourceRunId: context.runId,
+            sourceGeneration,
+            sourceMessageId,
+            commandOwnerReference,
+          });
         }
       }
       activeSessionEntry = (await completion?.complete()) ?? activeSessionEntry;

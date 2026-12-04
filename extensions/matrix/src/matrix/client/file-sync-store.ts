@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   MemoryStore,
   SyncAccumulator,
@@ -9,19 +10,26 @@ import { createAsyncLock } from "openclaw/plugin-sdk/async-lock-runtime";
 import { materializeErrorStack } from "openclaw/plugin-sdk/error-runtime";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { getMatrixRuntime } from "../../runtime.js";
-import { LogService } from "../sdk/logger.js";
+import { emitMatrixLog, LogService } from "../sdk/logger.js";
 import { claimCurrentTokenStorageState } from "./storage.js";
 import {
   MATRIX_SYNC_CACHE_VERSION,
   deleteMatrixSyncCacheStateFromStore,
   openMatrixSyncCacheStoreOptions,
+  claimMatrixSyncCacheCleanShutdownInStore,
   readPersistedStoreFromStore,
   writeMatrixSyncCacheStateToStore,
   type MatrixSyncCacheRecord,
   type PersistedMatrixSyncStore,
+  type MatrixSyncStoreIdentity,
+  type MatrixShutdownCheckpoint,
 } from "./sync-cache-state.js";
 
-const PERSIST_DEBOUNCE_MS = 250;
+// A /sync response can retain tens of megabytes of joined-room state. Persist a
+// restart checkpoint periodically instead of rewriting that full snapshot on
+// every long-poll response. Explicit flushes (including shutdown) remain
+// immediate.
+const PERSIST_DEBOUNCE_MS = 60_000;
 
 export type MatrixSyncIngressHandler = (
   sync: ISyncResponse,
@@ -39,6 +47,30 @@ function syncDataToSyncResponse(syncData: ISyncData): ISyncResponse {
 }
 
 export class SqliteBackedMatrixSyncStore extends MemoryStore {
+  private readonly diagnosticId = randomUUID();
+  private diagnosticCount = 0;
+  private observe(phase: string, facts: Record<string, string | number | boolean> = {}): void {
+    if (this.diagnosticCount >= 48) {
+      return;
+    }
+    this.diagnosticCount += 1;
+    try {
+      emitMatrixLog("debug", "MatrixSyncIngress", [
+        JSON.stringify({
+          store: this.diagnosticId,
+          sequence: this.diagnosticCount,
+          phase,
+          bound: Boolean(this.syncIngressHandler),
+          frozen: this.frozen,
+          admissionPending: this.syncIngressAdmission !== null,
+          ...facts,
+          exhausted: this.diagnosticCount === 48,
+        }),
+      ]);
+    } catch {
+      // Diagnostics cannot change sync-cursor custody.
+    }
+  }
   private readonly persistLock = createAsyncLock();
   private readonly accumulator = new SyncAccumulator();
   private savedSync: ISyncData | null = null;
@@ -53,7 +85,17 @@ export class SqliteBackedMatrixSyncStore extends MemoryStore {
   private syncIngressHandler: MatrixSyncIngressHandler | undefined;
   private syncIngressAdmission: Promise<void> | null = null;
 
-  static async create(storageRootDir: string): Promise<SqliteBackedMatrixSyncStore> {
+  private readonly storeId: string;
+  private readonly restoredCheckpoint: MatrixShutdownCheckpoint | null;
+  private checkpoint: MatrixShutdownCheckpoint | undefined;
+  private persistenceBarrier?: () => Promise<void>;
+  private cleanShutdownClaim: Promise<void> | null = null;
+  private cleanShutdownClaimed = false;
+
+  static async create(
+    storageRootDir: string,
+    identity?: MatrixSyncStoreIdentity,
+  ): Promise<SqliteBackedMatrixSyncStore> {
     let store: PluginStateKeyedStore<MatrixSyncCacheRecord, 2> | undefined;
     let persisted: PersistedMatrixSyncStore | null = null;
     let unavailableError: unknown;
@@ -67,7 +109,13 @@ export class SqliteBackedMatrixSyncStore extends MemoryStore {
       unavailableError = error;
       LogService.warn("MatrixSyncCacheStore", "Failed to load Matrix sync cache:", error);
     }
-    return new SqliteBackedMatrixSyncStore(storageRootDir, store, persisted, unavailableError);
+    return new SqliteBackedMatrixSyncStore(
+      storageRootDir,
+      store,
+      persisted,
+      unavailableError,
+      identity,
+    );
   }
 
   private constructor(
@@ -75,6 +123,7 @@ export class SqliteBackedMatrixSyncStore extends MemoryStore {
     private readonly store: PluginStateKeyedStore<MatrixSyncCacheRecord, 2> | undefined,
     persisted: PersistedMatrixSyncStore | null,
     private readonly storeUnavailableError: unknown,
+    private readonly identity?: MatrixSyncStoreIdentity,
   ) {
     super();
     const restoredSavedSync = persisted?.savedSync ?? null;
@@ -86,6 +135,23 @@ export class SqliteBackedMatrixSyncStore extends MemoryStore {
     this.hadSavedSyncOnLoad = restoredSavedSync !== null;
     this.hadCleanShutdownOnLoad = this.hadSavedSyncOnLoad && restoredCleanShutdown;
     this.cleanShutdown = this.hadCleanShutdownOnLoad;
+    this.storeId = persisted?.storeId || randomUUID();
+    const prior = persisted?.checkpoint;
+    const sameIdentity =
+      identity &&
+      persisted?.identity &&
+      identity.accountId === persisted.identity.accountId &&
+      identity.homeserver === persisted.identity.homeserver &&
+      identity.userId === persisted.identity.userId &&
+      identity.deviceId === persisted.identity.deviceId;
+    this.restoredCheckpoint =
+      this.hadCleanShutdownOnLoad &&
+      sameIdentity &&
+      prior &&
+      prior.accountId === identity.accountId &&
+      prior.storeId === this.storeId
+        ? Object.freeze({ ...prior })
+        : null;
 
     if (this.savedSync) {
       this.accumulator.accumulate(syncDataToSyncResponse(this.savedSync), true);
@@ -109,8 +175,10 @@ export class SqliteBackedMatrixSyncStore extends MemoryStore {
       throw new Error("Matrix sync ingress is already bound or the sync store is frozen");
     }
     this.syncIngressHandler = handler;
+    this.observe("bound", { savedSync: this.savedSync !== null });
     const dispose = () => {
       if (this.syncIngressHandler === handler) {
+        this.observe("unbound");
         this.syncIngressHandler = undefined;
       }
     };
@@ -134,6 +202,19 @@ export class SqliteBackedMatrixSyncStore extends MemoryStore {
     }
   }
 
+  getCheckpointStatus() {
+    return {
+      version: 1 as const,
+      accountId: this.identity?.accountId,
+      storeId: this.storeId,
+      restored: this.restoredCheckpoint ? { ...this.restoredCheckpoint } : null,
+    };
+  }
+
+  setPersistenceBarrier(barrier: () => Promise<void>): void {
+    this.persistenceBarrier = barrier;
+  }
+
   override getSavedSync(): Promise<ISyncData | null> {
     return Promise.resolve(this.savedSync ? structuredClone(this.savedSync) : null);
   }
@@ -143,21 +224,69 @@ export class SqliteBackedMatrixSyncStore extends MemoryStore {
   }
 
   override async setSyncData(syncData: ISyncResponse): Promise<void> {
+    const eventCount =
+      this.diagnosticCount < 48
+        ? [
+            ...Object.values(syncData.rooms?.join ?? {}),
+            ...Object.values(syncData.rooms?.leave ?? {}),
+          ].reduce((count, room) => count + (room.timeline?.events?.length ?? 0), 0)
+        : 0;
+    if (eventCount > 0) {
+      this.observe("sync-received", { eventCount });
+    }
     if (this.frozen) {
       return;
     }
+    await this.claimLoadedCleanShutdown();
     const handler = this.syncIngressHandler;
     if (handler) {
       await this.runSyncIngress(async () => {
+        if (eventCount > 0) {
+          this.observe("handler-entered");
+        }
         await handler(syncData, { hasSavedSync: this.hadSavedSyncOnLoad, cached: false });
+        if (eventCount > 0) {
+          this.observe("handler-returned");
+        }
         if (!this.frozen) {
           super.setSyncToken(syncData.next_batch);
           this.acceptSyncData(syncData);
+          if (eventCount > 0) {
+            this.observe("cursor-accepted");
+          }
         }
       });
       return;
     }
     this.acceptSyncData(syncData);
+    if (eventCount > 0) {
+      this.observe("cursor-accepted-unbound");
+    }
+  }
+
+  /**
+   * A restored clean checkpoint is single-use. Retire it durably before this
+   * generation admits a newer cursor, so a crash before the next persist cannot
+   * present the old proof again. Diagnostic and read-only opens never advance
+   * the cursor and therefore keep the evidence.
+   */
+  private async claimLoadedCleanShutdown(): Promise<void> {
+    if (!this.hadCleanShutdownOnLoad || this.cleanShutdownClaimed) {
+      return;
+    }
+    this.cleanShutdownClaim ??= claimMatrixSyncCacheCleanShutdownInStore({
+      storageRootDir: this.storageRootDir,
+      store: this.requireStore(),
+    }).then(
+      () => {
+        this.cleanShutdownClaimed = true;
+      },
+      (error: unknown) => {
+        this.cleanShutdownClaim = null;
+        throw error;
+      },
+    );
+    await this.cleanShutdownClaim;
   }
 
   private acceptSyncData(syncData: ISyncResponse): void {
@@ -218,8 +347,23 @@ export class SqliteBackedMatrixSyncStore extends MemoryStore {
     });
   }
 
-  markCleanShutdown(): void {
+  markCleanShutdown(operation?: {
+    requestId: string;
+    suspensionId: string;
+    processInstanceId: string;
+  }): void {
     this.cleanShutdown = true;
+    this.checkpoint =
+      operation && this.identity && this.savedSync
+        ? {
+            requestId: operation.requestId,
+            suspensionId: operation.suspensionId,
+            predecessorProcessInstanceId: operation.processInstanceId,
+            accountId: this.identity.accountId,
+            storeId: this.storeId,
+            generation: randomUUID(),
+          }
+        : undefined;
     this.dirty = true;
   }
 
@@ -276,20 +420,37 @@ export class SqliteBackedMatrixSyncStore extends MemoryStore {
 
   private async persist(): Promise<void> {
     const store = this.requireStore();
+    // Freeze the prefix before joining its async appends. Later SDK batches must
+    // retain dirty ownership for their own barrier, never slip into this snapshot.
     this.dirty = false;
     const payload: PersistedMatrixSyncStore = {
       version: MATRIX_SYNC_CACHE_VERSION,
       savedSync: this.savedSync,
       cleanShutdown: this.cleanShutdown,
-      ...(this.savedClientOptions ? { clientOptions: this.savedClientOptions } : {}),
+      storeId: this.storeId,
+      identity: this.identity,
+      checkpoint: this.checkpoint,
+      ...(this.savedClientOptions
+        ? { clientOptions: structuredClone(this.savedClientOptions) }
+        : {}),
     };
     try {
+      await this.persistenceBarrier?.();
       await writeMatrixSyncCacheStateToStore({
         storageRootDir: this.storageRootDir,
         payload,
         store,
+        ...(payload.cleanShutdown
+          ? {
+              beforeCleanPublish: async () => {
+                await claimCurrentTokenStorageState({ rootDir: this.storageRootDir });
+              },
+            }
+          : {}),
       });
-      await claimCurrentTokenStorageState({ rootDir: this.storageRootDir });
+      if (!payload.cleanShutdown) {
+        await claimCurrentTokenStorageState({ rootDir: this.storageRootDir });
+      }
     } catch (err) {
       this.dirty = true;
       throw err;

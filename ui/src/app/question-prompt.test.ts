@@ -137,6 +137,20 @@ describe("question event parsing", () => {
     expect(state.prompts.size).toBe(0);
   });
 
+  // 11.7 trusts the Gateway-validated record here; the five-question ceiling is
+  // enforced and tested at the protocol owner (questions-validators.test.ts).
+  it("accepts a validated five-question record", () => {
+    const question = requestedPayload().questions[0];
+    const batch = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        ...question,
+        questionId: `item_${index + 1}`,
+      }));
+    const state = createState();
+    expect(requestQuestion(state, { questions: batch(5) })).toBe(true);
+    expect(state.prompts.get("question-1")?.questions).toHaveLength(5);
+  });
+
   it.each([
     "javascript:alert(1)",
     "data:text/html,sign-in",

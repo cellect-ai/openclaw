@@ -1,5 +1,9 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import {
+  matchesVerifiedRunStopActor,
+  type VerifiedRunStopActor,
+} from "../../infra/run-stop-actor.js";
 import { getGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
 import {
@@ -47,6 +51,8 @@ export async function stopExactClientRun(params: {
   cfg: OpenClawConfig;
   runId: string;
   active: RpcSourceRef;
+  stopActor?: VerifiedRunStopActor;
+  preservePendingInputs?: true;
   userInitiated?: boolean;
   lifecycleRevision?: string;
   assertCurrent?: () => void;
@@ -70,6 +76,9 @@ export async function stopExactClientRun(params: {
   // Capture the exact input before any await can select a successor.
   const capture = captureSessionControllerStop({ inputs: [active.input] });
   const { sessionKey, sessionId, agentId } = getRpcSourceIdentity(active);
+  const stopActor = matchesVerifiedRunStopActor(params.stopActor, { sessionKey, agentId })
+    ? params.stopActor
+    : undefined;
   const result: ExactClientRunStopResult = { aborted: false };
   const assertSource = captureSourceAssertion(active.input, params.assertCurrent);
   const markAborted = () => {
@@ -90,7 +99,11 @@ export async function stopExactClientRun(params: {
       source: "client-run",
       capture,
       assertCurrent,
-      reason: createChatAbortSignalReason("rpc", params.userInitiated),
+      reason: createChatAbortSignalReason(
+        "rpc",
+        params.userInitiated === false ? false : (stopActor ?? params.userInitiated),
+      ),
+      preservePendingInputs: params.preservePendingInputs,
       hookContext: { ...params.hookContext, sessionKey, sessionId },
       afterParent: params.afterParent,
       continueChildStop: () => result.aborted,
@@ -107,6 +120,7 @@ export async function stopExactClientRun(params: {
           cancel,
           assertCurrent,
           stopReason: "rpc",
+          stopActor,
           // An exact chat.abort is a deliberate cancellation of the pending input,
           // independently of the caller's userInitiated presentation flag.
           pendingInputEndCause:
@@ -131,6 +145,7 @@ export async function stopExactClientRun(params: {
         }).aborted,
       stopChildren: async (applyParentStop) => {
         result.descendants = await abortControlledSubagents({
+          preservePendingInputs: params.preservePendingInputs,
           cfg: params.cfg,
           sessionKey,
           agentId,
