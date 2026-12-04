@@ -145,6 +145,7 @@ beforeEach(async () => {
   });
   config = {
     agents: {
+      defaults: { model: "anthropic/claude-opus-4-6" },
       ownership: "explicit",
       entries: { primary: {}, voice: { workspace: state.workspaceDir } },
     },
