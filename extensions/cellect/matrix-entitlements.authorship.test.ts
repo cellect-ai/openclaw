@@ -307,7 +307,17 @@ describe("Desk brief authorship", () => {
     }
   });
 
-  it("queues Matrix messages only behind a brief run or in a Desk task room", async () => {
+  it("queues messages behind an operator turn so each event is admitted on its own", async () => {
+    const h = fixture();
+    const matrixMessage = { channel: "matrix", sessionKey };
+    fetchMock.mockImplementationOnce(async () => allow({ operatorTurn: true }));
+    await h.reply(replyContext());
+    expect(h.owner.steerQueue(matrixMessage)).toBe(true);
+    await h.settle("run-1");
+    expect(h.owner.steerQueue(matrixMessage)).toBe(false);
+  });
+
+  it("queues Matrix messages behind a brief run or in a Desk task room", async () => {
     const h = fixture();
     const matrixMessage = { channel: "matrix", sessionKey };
     // An ordinary room, and an older Fi: normal steering.

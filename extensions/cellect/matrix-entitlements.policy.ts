@@ -110,6 +110,8 @@ export type Turn = {
   /** The parent's own run settled: kept, without tools, only as its children's custody. */
   settled?: boolean;
   custodyTimer?: ReturnType<typeof setTimeout>;
+  operatorTurn?: true;
+  operatorLeaseTimer?: ReturnType<typeof setTimeout>;
   /** Fi's authorship of the turn's message; once a Desk brief, it stays one for the run. */
   authorship?: TurnAuthorship;
   /** A voice turn: the short-lived id Fi signed at admission, which its token mints name as `turn`. */

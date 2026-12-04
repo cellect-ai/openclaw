@@ -83,6 +83,7 @@ export function signOnBehalfOf(params: {
   secret: string;
   agentId: string;
   requester: OnBehalfOfRequester;
+  turn?: { roomId: string; eventId: string };
   nowSeconds?: number;
 }): string {
   const now = params.nowSeconds ?? Math.floor(Date.now() / 1000);
@@ -95,6 +96,7 @@ export function signOnBehalfOf(params: {
       exp: now + ASSERTION_TTL_SECONDS,
       agent_id: params.agentId,
       ...params.requester,
+      ...(params.turn ? { turn: params.turn } : {}),
     }),
   );
   const signature = createHmac("sha256", params.secret)

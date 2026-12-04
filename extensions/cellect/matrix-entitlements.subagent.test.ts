@@ -450,6 +450,53 @@ describe("Matrix sub-agent children", () => {
     ).toEqual(refused);
   });
 
+  it("renews independent operator turns and stops only the settled run's renewal", async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(async () => allow({ operatorTurn: true }));
+    const h = fixture();
+    await admitParent(h);
+    expect(
+      await h.reply(
+        parentContext({
+          runId: "run-2",
+          channelContext: { sender: { id: senderId }, chat: { id: roomId, eventId: "$second" } },
+        }),
+      ),
+    ).toBeUndefined();
+
+    const renewals = () =>
+      fetchMock.mock.calls
+        .map((_, index) => body(index))
+        .filter((request) => request.recheck)
+        .map((request) => request.eventId);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(renewals()).toEqual(["$event", "$second"]);
+    await h.settle("run-1");
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(renewals()).toEqual(["$event", "$second", "$second"]);
+    await h.dispose();
+  });
+
+  it("renews a child's operator lease after its parent settles and retires it on revocation", async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(async () => allow({ operatorTurn: true }));
+    const h = fixture();
+    await admitParent(h);
+    const from = lineage({ expiresAt: Date.now() + 20 * 60_000 });
+    expect(await h.reply(childContext(from))).toBeUndefined();
+    await h.settle("run-1");
+
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(body(2)).toMatchObject({ roomId, agentId, eventId: "$event", recheck: true });
+
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 403 }));
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(await h.tool(childTool(from))).toMatchObject({ block: true });
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
   it("admits a child that starts only after its parent has replied and settled", async () => {
     const h = fixture();
     await admitParent(h);

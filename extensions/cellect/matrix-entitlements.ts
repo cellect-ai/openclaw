@@ -157,14 +157,15 @@ export function registerMatrixEntitlements(api: OpenClawPluginApi) {
     },
   });
 
-  const { capture, authorize, admitChild } = createMatrixEntitlementAuthorization(api, {
-    turns,
-    childCurrent,
-    authorshipOf,
-    noteChecked,
-    noteAuthorship,
-    retireTurn,
-  });
+  const { capture, authorize, admitChild, watchOperatorLease } =
+    createMatrixEntitlementAuthorization(api, {
+      turns,
+      childCurrent,
+      authorshipOf,
+      noteChecked,
+      noteAuthorship,
+      retireTurn,
+    });
   const turnRuntime = api.runtime.channel.runtimeContexts.register({
     channelId: "matrix",
     capability: "fi-admitted-turn",
@@ -479,6 +480,7 @@ export function registerMatrixEntitlements(api: OpenClawPluginApi) {
         return failure === SILENT ? { handled: true } : { handled: true, reply: { text: failure } };
       }
       turn.admitted = true;
+      watchOperatorLease(runId, turn);
       return undefined;
     },
     { priority: 10_000 },
@@ -558,9 +560,9 @@ export function registerMatrixEntitlements(api: OpenClawPluginApi) {
    * must be queued as its own turn instead of steered into that run. Fi decides
    * authorship per event, so a message injected into another event's run would
    * take that run's authorship: a brief would act under a person's turn, and the
-   * person's own follow-up would be held under a brief's. Queued, each message is
-   * admitted and judged by Fi on its own. Only where a brief can be in play: the
-   * live turn is a brief, or its room is a Desk task room.
+   * person's own follow-up would be held under a brief's. An operator turn also
+   * carries another person's authority. Queue follow-ups behind these runs so Fi
+   * admits each message on its own.
    */
   const steerQueue = (message: {
     channel?: string;
@@ -578,8 +580,6 @@ export function registerMatrixEntitlements(api: OpenClawPluginApi) {
       return false;
     }
     // Only a typed turn is judged per event; a live voice turn is never one to queue behind.
-    // Only where a brief is in play: the live turn is one, or briefs arrive in its room.
-    // An ordinary conversation keeps normal steering.
     for (const turn of turns.values()) {
       if (
         !turn.parentRunId &&
@@ -587,7 +587,10 @@ export function registerMatrixEntitlements(api: OpenClawPluginApi) {
         turn.mode === "text" &&
         turn.sessionKey.toLowerCase() === sessionKey &&
         // Fail closed while Fi is still answering for the turn: its authorship is not known yet.
-        (!turn.admitted || isBrief(authorshipOf(turn)) || deskTaskRooms.has(roomKey(turn)))
+        (!turn.admitted ||
+          turn.operatorTurn ||
+          isBrief(authorshipOf(turn)) ||
+          deskTaskRooms.has(roomKey(turn)))
       ) {
         return true;
       }
