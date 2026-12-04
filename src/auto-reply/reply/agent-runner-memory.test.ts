@@ -51,6 +51,7 @@ import * as transcriptAccounting from "../../config/sessions/session-transcript-
 import { onAgentEventForRun } from "../../infra/agent-events.js";
 import {
   clearMemoryPluginState,
+  registerMemoryCapability,
   type MemoryFlushPlanResolver,
 } from "../../plugins/memory-state.test-fixtures.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
@@ -61,23 +62,19 @@ import { waitForReplyRunSuccessorAdmission } from "../../sessions/session-contro
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { refreshSessionEntryFromStore } from "./agent-runner-core.js";
 import {
-  createSessionEntry,
-  createFreshSessionEntry,
-  createFlushSessionEntry,
-  registerMemoryFlushPlanResolverForTest,
-  registerClaudeCliBackend,
-  loadMainSessionEntry,
-  usageEvent,
-  compactionConfig,
-} from "./agent-runner-memory.fixtures.test-support.js";
-import {
   runMemoryFlushIfNeeded as runMemoryFlushIfNeededRaw,
   runSessionCompactionIfNeeded as runSessionCompactionIfNeededRaw,
 } from "./agent-runner-memory.js";
 import {
+  compactionConfig,
+  usageEvent,
+  createFlushSessionEntry,
+  createFreshSessionEntry,
   createMemoryFlushPlan,
   createModifiedMemoryFlushPlan,
   createMemoryRunEntryMockImplementation,
+  createSessionEntry,
+  registerClaudeCliBackend,
   modelRoutingProvenance,
   runSelectedMemoryModel,
   seedMemoryAccountingTranscript,
@@ -172,6 +169,10 @@ async function runSessionCompactionIfNeeded(params: PreflightCompactionTestParam
   return await runSessionCompactionIfNeededRaw({ ...runParams, cfg });
 }
 
+function registerMemoryFlushPlanResolverForTest(resolver: MemoryFlushPlanResolver): void {
+  registerMemoryCapability("memory-core", { flushPlanResolver: resolver });
+}
+
 type TestReplyOperation = ReplyOperation & {
   setPhase: ReturnType<typeof vi.fn<ReplyOperation["setPhase"]>>;
   updateSessionId: ReturnType<typeof vi.fn<ReplyOperation["updateSessionId"]>>;
@@ -192,6 +193,14 @@ function createCompactionLifecycle(replyOperation: ReplyOperation) {
     onCompactionStart: () => replyOperation.setPhase("preflight_compacting"),
     onSessionIdChanged: (sessionId: string) => replyOperation.updateSessionId(sessionId),
   };
+}
+
+function loadMainSessionEntry(storePath: string): SessionEntry {
+  const entry = loadSessionEntry({ storePath, sessionKey: "main" });
+  if (!entry) {
+    throw new Error("expected persisted main session entry");
+  }
+  return entry;
 }
 
 function requireCompactEmbeddedAgentSessionCall(index = 0) {
@@ -676,24 +685,6 @@ describe("runMemoryFlushIfNeeded", () => {
     },
   );
 
-  it.each([
-    ["its own key", "hook:fi-shadow:run-1", undefined],
-    ["its policy key", "agent:main:main", "hook:fi-shadow:run-2"],
-  ])(
-    "skips memory flush for a shadow hook run through %s",
-    async (_label, sessionKey, policyKey) => {
-      const sessionEntry = createFlushSessionEntry({ sessionId: "shadow-session" });
-
-      const result = await runDefaultMemoryFlush(sessionEntry, {
-        sessionKey,
-        ...(policyKey ? { runtimePolicySessionKey: policyKey } : {}),
-      });
-
-      expect(result).toEqual({ sessionEntry, outcome: "skipped" });
-      expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
-    },
-  );
-
   it("uses the policy owner's memory-flush writability for agent:other:main", async () => {
     const { agentId, sessionKey, runtimePolicySessionKey } = {
       agentId: "other",
@@ -723,6 +714,24 @@ describe("runMemoryFlushIfNeeded", () => {
     expect(result).toEqual({ sessionEntry, outcome: "skipped" });
     expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["its own key", "hook:fi-shadow:run-1", undefined],
+    ["its policy key", "agent:main:main", "hook:fi-shadow:run-2"],
+  ])(
+    "skips memory flush for a shadow hook run through %s",
+    async (_label, sessionKey, policyKey) => {
+      const sessionEntry = createFlushSessionEntry({ sessionId: "shadow-session" });
+
+      const result = await runDefaultMemoryFlush(sessionEntry, {
+        sessionKey,
+        ...(policyKey ? { runtimePolicySessionKey: policyKey } : {}),
+      });
+
+      expect(result).toEqual({ sessionEntry, outcome: "skipped" });
+      expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
+    },
+  );
 
   it("skips memory flush when a persisted sandbox requirement caps workspace access", async () => {
     const sessionKey = "agent:main:guest";
