@@ -23,6 +23,8 @@ vi.mock("./ingress.js", () => ({
     wrapReceiver: (receiver: unknown) => receiver,
     acceptRelayEvent: vi.fn(),
     attachRelayDispatch: vi.fn(),
+    acceptOperatorTurn: vi.fn(),
+    attachOperatorDispatch: vi.fn(),
     start: ingressStartMock,
     stop: ingressStopMock,
     waitForIdle: vi.fn(),

@@ -1423,6 +1423,7 @@ export async function prepareSlackMessage(params: {
     },
     replyToMode,
     ...(forcedReplyThreadTs ? { forcedReplyThreadTs } : {}),
+    ...(opts.operatorTurn ? { suppressTypingReaction: true } : {}),
     ...(assistantThreadContext
       ? { slackMessageMetadata: buildSlackAssistantThreadMetadata(assistantThreadContext) }
       : {}),

@@ -10,6 +10,7 @@ import { rpcSourceTesting } from "../../../sessions/session-lifecycle-admission.
 import { prepareUserProfileCatalog } from "../../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import { gatewayConnect } from "../../server/client-fixtures.test-support.js";
 import { mintTalkBindingCapability } from "../../talk-binding-capability.js";
 import { prepareTalkSessionTarget } from "../session-target.js";
 import { createBrowserConsultOwnerFixture } from "./client-owner.test-support.js";
@@ -623,7 +624,7 @@ describe("role-required Talk session creation", () => {
         params,
         client: {
           connId: "conn-required",
-          connect: { scopes: ["operator.talk"] },
+          connect: gatewayConnect(["operator.talk"]),
           authenticatedUserProfile: { profileId: profile.id },
         },
         context: { getRuntimeConfig: () => config, logGateway: { warn: vi.fn() } },

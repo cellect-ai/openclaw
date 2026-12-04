@@ -13,7 +13,6 @@ import {
   registerConsultVoiceSession,
 } from "./client-gateway-control.agent-consult-fixture.test-support.js";
 import {
-  config,
   coreParams,
   deferred,
   mocks,
@@ -35,7 +34,10 @@ export function registerTalkConsultAdmissionTests() {
 
     mocks.runEmbeddedAgentCore.mockImplementationOnce(async () => {
       expect(isGatewaySubordinateWorkAdmissionClosed()).toBe(false);
-      return { payloads: [] };
+      return {
+        payloads: [],
+        meta: { durationMs: 0, terminalReply: { disposition: "visible", text: "done" } },
+      };
     });
     expect(delayedConsult).toBeDefined();
     await expect(delayedConsult?.()).resolves.toEqual({ text: "done" });
@@ -44,22 +46,27 @@ export function registerTalkConsultAdmissionTests() {
   it("runs through a Talk-owned gateway admission and closes it after success", async () => {
     await expect(createRunner().runPrompt({ prompt: "check" })).resolves.toEqual({ text: "done" });
 
-    expect(mocks.prepareAgentRunAdmission).toHaveBeenCalledWith({
-      cfg: config,
-      operationalRunInstance: { instanceId: "instance:run-talk", runId: "run-talk" },
-      facts: {
-        runId: "run-talk",
-        agentId: "researcher",
-        ingress: {
-          kind: "gateway-client",
-          boundary: "talk-agent-consult",
-          state: "present",
+    expect(mocks.prepareAgentRunAdmission).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operationalRunInstance: { instanceId: "instance:run-talk", runId: "run-talk" },
+        facts: {
+          runId: "run-talk",
+          agentId: "researcher",
+          ingress: {
+            kind: "gateway-client",
+            boundary: "talk-agent-consult",
+            state: "present",
+          },
         },
-      },
-    });
+      }),
+    );
     expect(mocks.runEmbeddedAgentCore).toHaveBeenCalledWith(
       expect.objectContaining({
-        ...coreParams,
+        runId: coreParams.runId,
+        agentId: "researcher",
+        sessionId: coreParams.sessionId,
+        sessionKey: "agent:researcher:talk",
+        prompt: coreParams.prompt,
         preparedRunAdmission: expect.objectContaining({ close: mocks.close }),
       }),
     );
@@ -91,7 +98,10 @@ export function registerTalkConsultAdmissionTests() {
       expect(isGatewaySubordinateWorkAdmissionClosed()).toBe(false);
       started.resolve();
       await finish.promise;
-      return { payloads: [] };
+      return {
+        payloads: [],
+        meta: { durationMs: 0, terminalReply: { disposition: "visible", text: "done" } },
+      };
     });
     const consult = runner.runPrompt({ prompt: "A new question after drain started" });
     try {

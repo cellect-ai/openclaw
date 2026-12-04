@@ -47,6 +47,7 @@ export type PreparedSlackMessage = {
   slackMessageMetadata?: MessageMetadata;
   isDirectMessage: boolean;
   isRoomish: boolean;
+  suppressTypingReaction?: boolean;
   ackReactionMessageTs?: string;
   ackReactionValue: string;
   ackReactionPromise: Promise<boolean> | null;

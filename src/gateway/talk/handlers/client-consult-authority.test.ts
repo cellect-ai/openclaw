@@ -169,6 +169,7 @@ function toolCall(
   authorization: SessionMutationAuthorization | undefined,
   client: GatewayRequestHandlerOptions["client"] = null,
   sessionMutationCommitGuard?: () => void,
+  signal?: AbortSignal,
 ) {
   const respond = vi.fn();
   const pending = Promise.resolve(
@@ -180,6 +181,7 @@ function toolCall(
       respond,
       sessionMutationAuthorization: authorization,
       sessionMutationCommitGuard,
+      signal,
     } as never),
   );
   return { respond, pending };
@@ -241,7 +243,8 @@ describe("voice consult registration authority", () => {
     async (revoked, { signal }) => {
       const context = consultContext();
       const params = consultParams("validation-revocation");
-      const client = { connId: "validation-revocation", invalidated: false };
+      const client = { connId: "validation-revocation" };
+      const requestAbort = new AbortController();
       const authorized = await authorizeConsult(params, context, client as never);
       const waiting = createDeferred();
       const resume = createDeferred();
@@ -259,6 +262,8 @@ describe("voice consult registration authority", () => {
         context,
         authorized.authorization,
         client as never,
+        undefined,
+        requestAbort.signal,
       );
       try {
         await withinTest(
@@ -267,7 +272,7 @@ describe("voice consult registration authority", () => {
         );
         expect(readLegacyVoiceBinding(client.connId, scope.sessionKey)).toBeUndefined();
         if (revoked === "requester") {
-          client.invalidated = true;
+          requestAbort.abort();
         } else {
           replaceSessionEntrySync(scope, { sessionId: "replacement-session", updatedAt: 2 });
         }

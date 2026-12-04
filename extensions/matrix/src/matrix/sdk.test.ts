@@ -280,7 +280,10 @@ function mockEncryptedRoom() {
     hasEncryptionStateEvent: () => true,
     getMyMembership: () => "join",
   });
-  matrixJsClient.getCrypto.mockReturnValue({ isEncryptionEnabledInRoom: vi.fn(async () => true) });
+  matrixJsClient.getCrypto.mockReturnValue({
+    isEncryptionEnabledInRoom: vi.fn(async () => true),
+    checkKeyBackupAndEnable: vi.fn(async () => null),
+  });
 }
 
 const cryptoPersistenceContext = {

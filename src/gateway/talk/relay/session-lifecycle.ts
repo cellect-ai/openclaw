@@ -138,8 +138,7 @@ export function finishRelaySessionClose(
   // closing prefix even when socket cleanup retained no admitted root.
   const releaseFinalPersistence = beginLifecycleWriteCustody("talk-final-persistence");
   let providerCloseFailed = false;
-  const disposition =
-    options?.disposition ?? (session.speakerMxid ? "detach" : "abort");
+  const disposition = options?.disposition ?? "detach";
   session.closeDisposition = disposition;
   unregisterTalkVoiceSession(session.id, session.connId, session.sessionTarget.agentId);
   session.transcriptReadiness.close();

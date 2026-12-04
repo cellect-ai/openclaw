@@ -29,7 +29,6 @@ import {
   type QueuedDeliveryOwner,
 } from "./deliver-queue-state.js";
 import {
-  areOutboundPayloadsIntentionallySuppressed,
   OutboundDeliveryError,
   PlatformMessageNotDispatchedError,
   isOutboundDeliveryAdmissionClosedError,
@@ -173,7 +172,9 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
   };
   // Publication follows native suppression; receipt retention follows the queue policy.
   const ackOwnedQueue = async (suppressed: boolean, suppressCompletionReceipt: boolean) => {
-    throwIfProducerLeaseLost();
+    if (deliveredResults.length === 0) {
+      throwIfProducerLeaseLost();
+    }
     if (!queueOwner) throw new Error("Queued acknowledgement requires its current owner");
     const evidence = suppressed ? undefined : publicationCapture.aggregatePublicationEvidence();
     await queueOwner.ack({
@@ -416,8 +417,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
     const failedOutcomes = payloadOutcomes.filter((outcome) => outcome.status === "failed");
     allPayloadsSuppressed =
       results.length === 0 &&
-      (hasCompletePayloadSuppression(publicationSuppressionsByPayload, payloadCount) ||
-        areOutboundPayloadsIntentionallySuppressed(payloadOutcomes));
+      hasCompletePayloadSuppression(publicationSuppressionsByPayload, payloadCount);
     if (deliveredResults.length === 0) {
       throwIfProducerLeaseLost();
     }

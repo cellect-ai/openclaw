@@ -1,6 +1,10 @@
 import { setImmediate } from "node:timers/promises";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  AdmittedRunOperatorAuthority,
+  OperationalRunInstanceRef,
+} from "../../agents/admitted-run-context.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agents/agent-tools.before-tool-call.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import {
@@ -43,6 +47,28 @@ const mocks = vi.hoisted(() => ({
   beforeAppend: vi.fn(async () => {}),
 }));
 vi.mock("../../agents/embedded-agent.js", () => ({ runEmbeddedAgent: mocks.runEmbeddedAgent }));
+// Gateway consults enter the typed-turn command owner; keep real run admission while substituting inference.
+vi.mock("../../agents/agent-command.js", async () => {
+  const { prepareAgentRunAdmission } = await import("../../agents/admitted-run-context.js");
+  const { createTalkCommandOwnerStandIn } =
+    await import("./client-agent-runtime.command-owner.test-support.js");
+  return {
+    agentCommandFromGatewayIngress: createTalkCommandOwnerStandIn({
+      run: (params) => mocks.runEmbeddedAgent(params),
+      prepareAdmission: (params) =>
+        prepareAgentRunAdmission({
+          cfg: {},
+          operationalRunInstance: params.operationalRunInstance as OperationalRunInstanceRef,
+          operatorAuthority: params.operatorAuthority as AdmittedRunOperatorAuthority | undefined,
+          assertSourceCurrent: params.assertSourceCurrent as (() => void) | undefined,
+          onAdmitted: params.onAdmitted as
+            | Parameters<typeof prepareAgentRunAdmission>[0]["onAdmitted"]
+            | undefined,
+          facts: params.facts as Parameters<typeof prepareAgentRunAdmission>[0]["facts"],
+        }),
+    }),
+  };
+});
 vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../config/sessions/session-accessor.js")>();
   return {
@@ -74,9 +100,11 @@ vi.mock(
   },
 );
 
+import { sharingPolicyClient } from "../session-sharing.test-utils.js";
 import { createTalkClientAgentConsultRunner } from "./client-agent-consult.js";
 import { createTalkClientGatewayControlOwner } from "./client-gateway-control.js";
 import { controlBridge, controlContext } from "./client-gateway-control.test-support.js";
+import { resolveTalkAgentConsultAuthority } from "./client-tool-authority.js";
 import { prepareTalkSessionTarget } from "./session-target.js";
 
 // Only model inference and the final session-creation effect are synthetic.
@@ -226,15 +254,12 @@ describe("native Talk spoken confirmation handoff", () => {
           }
         }
         afterTools();
+        const replyText = actions.every((action) => action.toolName === "read")
+          ? "Read result."
+          : MODEL_SUCCESS;
         return {
-          payloads: [
-            {
-              text: actions.every((action) => action.toolName === "read")
-                ? "Read result."
-                : MODEL_SUCCESS,
-            },
-          ],
-          meta: {},
+          payloads: [{ text: replyText }],
+          meta: { durationMs: 0, terminalReply: { disposition: "visible", text: replyText } },
         };
       } finally {
         detachActiveEmbeddedRun(
@@ -255,12 +280,16 @@ describe("native Talk spoken confirmation handoff", () => {
       }
     });
     const context = controlContext();
+    const client = sharingPolicyClient({
+      deviceId: "confirmation-device",
+      scopes: ["operator.admin"],
+    });
     const runner = createTalkClientAgentConsultRunner({
       config: {},
       context,
       sessionTarget,
       ownerConnId: "confirmation-client",
-      authority: { senderIsOwner: true },
+      authority: resolveTalkAgentConsultAuthority(client.connect.scopes, client),
       getVoiceSessionId: () => voiceSessionId,
       initialItems: [],
     });

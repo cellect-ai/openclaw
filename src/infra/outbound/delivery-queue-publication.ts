@@ -1,11 +1,20 @@
 import { emitStoredReplyPublicationAccepted } from "../../auto-reply/reply-publication.js";
 import {
+  withCurrentOpenClawStateReadScope,
+  withExistingOpenClawStateDatabaseReadOnly,
+} from "../../state/openclaw-state-db-readonly.js";
+import {
   captureDeliveryQueueStateContext,
+  resolveDeliveryQueueStateEnv,
   type DeliveryQueueStateContext,
 } from "../delivery-queue-sqlite.js";
+import { countPendingDeliveryQueueEntriesInDatabase } from "../delivery-queue-sqlite.kernel.js";
 import { executeDeliveryQueueOperation } from "../delivery-queue-worker-store.js";
 import { OUTBOUND_EXECUTABLE_QUEUE_NAMES } from "./delivery-queue-namespaces.js";
-import type { DeliveryPublicationProjection } from "./delivery-queue-publication.types.js";
+import {
+  OUTBOUND_PUBLICATION_QUEUE_NAME,
+  type DeliveryPublicationProjection,
+} from "./delivery-queue-publication.types.js";
 
 /** The send is canonically acknowledged; only durable projection work remains. */
 export class DeliveryPublicationPendingError extends Error {
@@ -40,6 +49,30 @@ export async function flushDeliveryPublications(
   context?: DeliveryQueueStateContext,
 ): Promise<void> {
   const captured = context ?? captureDeliveryQueueStateContext(params.stateDir);
+  if (params.deliveryId === undefined) {
+    captured.workerContext.admission.assertCurrent();
+    const env = resolveDeliveryQueueStateEnv(params.stateDir, captured);
+    const readOptions = { path: captured.workerContext.admission.databasePath, env };
+    const countPending = () =>
+      withCurrentOpenClawStateReadScope(
+        readOptions,
+        () =>
+          withExistingOpenClawStateDatabaseReadOnly(
+            (database) =>
+              countPendingDeliveryQueueEntriesInDatabase(database, [
+                OUTBOUND_PUBLICATION_QUEUE_NAME,
+              ]),
+            readOptions,
+          ) ?? 0,
+      );
+    const pendingPublications = captured.workerContext.runInCapturedSchemaScope
+      ? captured.workerContext.runInCapturedSchemaScope(countPending)
+      : countPending();
+    if (pendingPublications === 0) {
+      captured.workerContext.admission.assertCurrent();
+      return;
+    }
+  }
   const entries = await executeDeliveryQueueOperation(captured, captured.stateDir, {
     type: "deliveryQueue.loadPublications",
     input: { deliveryId: params.deliveryId },

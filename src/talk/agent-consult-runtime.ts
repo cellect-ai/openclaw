@@ -228,8 +228,11 @@ export function buildRealtimeVoiceAgentToolAuthorityOverlay(params: {
   };
 }
 
-/** A dead caller is a refusal, not a speakable model failure. */
-function isCallerAuthorityRefusal(error: unknown): boolean {
+/** A dead caller or unavailable pinned harness is a refusal, not a speakable retry. */
+function isNonRetryableConsultRefusal(error: unknown): boolean {
+  if (error instanceof ModelSelectionLockedError) {
+    return true;
+  }
   const message = error instanceof Error ? error.message : "";
   return (
     message.startsWith("Talk caller source ") ||
@@ -240,7 +243,8 @@ function isCallerAuthorityRefusal(error: unknown): boolean {
     message.startsWith("operator source authority ") ||
     message.startsWith("operator source identity changed") ||
     message.startsWith("operator profile is unavailable") ||
-    message.startsWith("Your operator role changed")
+    message.startsWith("Your operator role changed") ||
+    message.startsWith('Agent harness runtime "')
   );
 }
 
@@ -702,7 +706,7 @@ async function consultRealtimeVoiceAgentInternal(
         if (interruption) {
           return interruption;
         }
-        if (isCallerAuthorityRefusal(error)) {
+        if (isNonRetryableConsultRefusal(error)) {
           throw error;
         }
         params.logger.warn("[talk] agent consult failed before producing a speakable result");
