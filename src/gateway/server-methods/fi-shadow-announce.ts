@@ -161,6 +161,8 @@ function shadowAnnounceEvent(params: FiShadowAnnounceParams): AgentInternalEvent
   };
 }
 
+const DELIVERY_FAILURE_DETAIL_LIMIT = 180;
+
 function announceResult(delivery: {
   path: string;
   delivered?: boolean;
@@ -178,6 +180,21 @@ function announceResult(delivery: {
     };
   }
   return { path: "none" };
+}
+
+function deliveryFailureMessage(
+  delivery: { error?: string; reason?: string },
+  resultText: string,
+): string {
+  const raw = delivery.error?.trim() || delivery.reason?.trim() || "";
+  if (!raw) {
+    return "fi.shadow.announce delivery failed";
+  }
+  const redacted = resultText ? raw.split(resultText).join("") : raw;
+  const detail = redacted.replace(/\s+/g, " ").trim().slice(0, DELIVERY_FAILURE_DETAIL_LIMIT);
+  return detail
+    ? `fi.shadow.announce delivery failed: ${detail}`
+    : "fi.shadow.announce delivery failed";
 }
 
 /** Native sole-human Matrix delivery shared by independently authorized Fi purposes. */
@@ -288,6 +305,7 @@ export async function deliverFiPrivateMain(
   const internalEvents = [shadowAnnounceEvent(params)];
   let delivery: Awaited<ReturnType<typeof deliverFiShadowAnnouncement>>;
   let receipt: Awaited<ReturnType<typeof claimFiShadowAnnounceReceipt>>;
+  let accepted = false;
   try {
     await beforeDelivery?.();
     signal?.throwIfAborted();
@@ -319,6 +337,12 @@ export async function deliverFiPrivateMain(
       sourceTool: "subagent_announce",
       requesterIsSubagent: false,
       signal,
+      onAccepted: () => {
+        accepted = true;
+      },
+      onExecutionStarted: () => {
+        accepted = true;
+      },
     });
   } catch {
     respond(
@@ -334,7 +358,21 @@ export async function deliverFiPrivateMain(
   }
   const result = announceResult(delivery);
   if (!result) {
-    // Upstream v2026.12.2 removed delivery dispositions; absence of success is not proof of non-delivery.
+    // Only a pre-admission direct failure (never accepted or steered) proves non-delivery.
+    const retryablePreAdmissionFailure =
+      !accepted &&
+      delivery.path !== "steered" &&
+      Boolean(delivery.error?.trim() || delivery.reason?.trim());
+    if (retryablePreAdmissionFailure) {
+      try {
+        await receipt.releaseRetryable();
+      } catch {
+        respond(false, undefined, unavailable("fi.shadow.announce receipt is unavailable"));
+        return;
+      }
+      respond(false, undefined, unavailable(deliveryFailureMessage(delivery, params.resultText)));
+      return;
+    }
     respond(
       false,
       undefined,
