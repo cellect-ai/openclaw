@@ -944,6 +944,21 @@ importers:
         specifier: workspace:*
         version: link:../../packages/plugin-sdk
 
+  extensions/cellect-connections: {}
+
+  extensions/cellect:
+    dependencies:
+      jszip:
+        specifier: 3.10.2
+        version: 3.10.2
+      typebox:
+        specifier: 1.4.3
+        version: 1.4.3
+    devDependencies:
+      '@openclaw/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
+
   extensions/cerebras:
     devDependencies:
       '@openclaw/plugin-sdk':
