@@ -468,6 +468,7 @@ describe("realtime relay voice transcript persistence", () => {
         to: "room:!owned:example.org",
         accountId: "shape",
         threadId: "$root",
+        session: { agentId: agent.agentId, key: transcriptTarget.sessionKey },
         deliveryIntentId: "voice:relay-voice-bounded:1",
         payloads: [expect.objectContaining({ text: "Run the report" })],
       }),
