@@ -331,11 +331,22 @@ export async function retireMatrixSourceFinalPlans(
 ): Promise<void> {
   const storage = store(runtime);
   const seen = new Set<string>();
-  for (const item of await storage.entries()) {
-    if (!item.key.startsWith("pending-")) continue;
-    const stored = await storage.lookup(item.key);
-    if (!stored) continue;
-    const reference = decode(stored.bytes);
+  const entries = (await storage.entries()).filter((item) => item.key.startsWith("pending-"));
+  const cache = pendingReferenceCache(runtime);
+  const current = new Set(entries.map((item) => item.key));
+  for (const key of cache.keys()) if (!current.has(key)) cache.delete(key);
+  for (const item of entries) {
+    // A pending entry is written once and never changes, so one decode per
+    // process is enough; reading every pending entry on every retirement made
+    // each retirement cost one worker round trip per entry.
+    let cached = cache.get(item.key);
+    if (cached?.createdAt !== item.createdAt) {
+      const stored = await storage.lookup(item.key);
+      if (!stored) continue;
+      cached = { createdAt: item.createdAt, reference: decode(stored.bytes) };
+      cache.set(item.key, cached);
+    }
+    let reference = cached.reference;
     const plan = reference.nativeFinal;
     if (
       !plan ||
@@ -349,10 +360,27 @@ export async function retireMatrixSourceFinalPlans(
       seen.has(plan.intentId)
     )
       continue;
+    // The entry may have been completed since it was cached: confirm it is
+    // still stored before retiring its plan.
+    const live = await storage.lookup(item.key);
+    if (!live) continue;
+    reference = decode(live.bytes);
     assertRetired();
     seen.add(plan.intentId);
     await retireNativeFinalDelivery(plan, nativeConsumer(reference), assertRetired);
   }
+}
+const pendingReferences = new WeakMap<
+  object,
+  Map<string, { createdAt: number; reference: Reference }>
+>();
+function pendingReferenceCache(runtime: Pick<PluginRuntime, "state">) {
+  let cache = pendingReferences.get(runtime.state);
+  if (!cache) {
+    cache = new Map();
+    pendingReferences.set(runtime.state, cache);
+  }
+  return cache;
 }
 /** Called only after the complete corresponding native Matrix publication is accepted. */
 export async function noteMatrixSourceSnapshotResult(

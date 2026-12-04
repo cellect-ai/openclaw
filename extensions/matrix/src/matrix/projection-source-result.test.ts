@@ -551,6 +551,33 @@ describe("durable exact source-result rendezvous", () => {
       clock.mockRestore();
     }
   });
+  it("reads each pending entry once per process, not on every retirement", async () => {
+    await prepareMatrixSourceResult({});
+    const source = {
+      runId: "other-run",
+      generation: "owning-opaque-uuid",
+      sessionId: "native-session",
+      binding: { bindingId: "binding", sessionKey: "session", agentId: "main", roomId: "!room" },
+    };
+    const state = getMatrixRuntime().state;
+    const open = state.openBlobStore.bind(state);
+    let lookups = 0;
+    vi.spyOn(state, "openBlobStore").mockImplementation(((options: never) => {
+      const opened = open(options);
+      const lookup = opened.lookup.bind(opened);
+      opened.lookup = async (key: string) => {
+        lookups += 1;
+        return lookup(key);
+      };
+      return opened;
+    }) as typeof state.openBlobStore);
+    await retireMatrixSourceFinalPlans(getMatrixRuntime(), source, vi.fn());
+    expect(lookups).toBe(1);
+    await retireMatrixSourceFinalPlans(getMatrixRuntime(), source, vi.fn());
+    await retireMatrixSourceFinalPlans(getMatrixRuntime(), source, vi.fn());
+    expect(lookups).toBe(1);
+    expect(m.retireNative).not.toHaveBeenCalled();
+  });
   it("retires only the exact durable lifecycle source and binding", async () => {
     await prepareMatrixSourceResult({});
     const source = {
