@@ -625,13 +625,11 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     streamParams: params.streamParams,
     modelRun: params.modelRun,
     disableTrajectory: params.disableTrajectory,
-    skillWorkshopReviewOf: params.skillWorkshopReviewOf,
     skillLibraryAuthoring: resolveStableEmbeddedSkillAuthoring(
       params.sessionKey,
       params.skillLibraryAuthoring,
       runInput.sessionAdmission?.sessionKey === resolvedSessionKey ? entry : undefined,
     ),
-    skillWorkshopWorkspaceAuthoring: params.skillWorkshopWorkspaceAuthoring,
     promptMode: params.promptMode,
     ownerNumbers: params.ownerNumbers,
     enforceFinalTag: params.enforceFinalTag,

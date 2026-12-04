@@ -28,7 +28,6 @@ import { createUnrecordedScheduledAccountRefusal } from "../../agents/scheduled-
 import { withLocalSessionPlacementTurnSettlement } from "../../agents/session-placement-admission.js";
 import { resolveDeferredLifecycleTerminal } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
 import type { VerboseLevel } from "../../auto-reply/thinking.js";
-import { getRuntimeConfig } from "../../config/config.js";
 import { hasCliSessionReuseMetadata } from "../../config/sessions/cli-session-binding.js";
 import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import {
@@ -36,14 +35,6 @@ import {
   type UserTurnTranscriptRecorder,
 } from "../../sessions/user-turn-transcript.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
-import {
-  assertWorkshopCollectionReviewCurrent,
-  isWorkshopCollectionReview,
-  prepareWorkshopCollectionCandidate,
-  workshopCollectionRunOptions,
-  WORKSHOP_COLLECTION_REVIEW_PROMPT,
-} from "../../skills/workshop-host/collection-review.js";
-import { captureSkillReviewBackground } from "../../skills/workshop-host/review-background.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import { requiresLegacyHeartbeatExplicitReply } from "../legacy-heartbeat-reply-policy.js";
 import { resolveScheduledRunMemoryReceipt } from "../execution-context-registry.js";
@@ -134,28 +125,7 @@ export function createCronPromptExecutor(
   // candidate (initial, fallback, override) reuses the same placement facts.
   let sandboxPlacement: CronSandboxPlacement | undefined;
 
-  const originalParams = params;
   return async (promptText: string, runStartedAt: number): Promise<CronCompletedPromptRun> => {
-    const collectionReview = isWorkshopCollectionReview(originalParams.job);
-    const collectionConfig = collectionReview ? getRuntimeConfig() : undefined;
-    using reviewBackground = collectionReview
-      ? captureSkillReviewBackground(
-          originalParams.cronSession.sessionEntry.sessionId,
-          originalParams.abortSignal,
-        )
-      : undefined;
-    const params = reviewBackground
-      ? { ...originalParams, abortSignal: reviewBackground.signal }
-      : originalParams;
-    const assertCollectionCurrent = () => {
-      if (!collectionReview) return;
-      reviewBackground?.assertCurrent();
-      if (getRuntimeConfig() !== collectionConfig)
-        throw new Error("Workshop review configuration changed");
-      assertWorkshopCollectionReviewCurrent(params.job, getRuntimeConfig(), params.agentId);
-    };
-    assertCollectionCurrent();
-    if (collectionReview) promptText = WORKSHOP_COLLECTION_REVIEW_PROMPT;
     let currentContextSnapshot: CronCompletedPromptRun["currentContextSnapshot"];
     using inferenceLease = new DisposableStack();
     const binding = job.inferenceBinding;
@@ -208,14 +178,8 @@ export function createCronPromptExecutor(
       operatorAuthority: params.operatorAuthority,
       admissionSource: params.admissionSource,
       // A child running in its parent's workspace loses every effect once that parent resets.
-      ...(collectionReview || params.occurrence.childParent?.binding
-        ? {
-            assertSourceCurrent: () => {
-              params.occurrence.childParent?.binding &&
-                params.occurrence.childParent.assertCurrent();
-              assertCollectionCurrent();
-            },
-          }
+      ...(params.occurrence.childParent?.binding
+        ? { assertSourceCurrent: params.occurrence.childParent.assertCurrent }
         : {}),
       deliveryAttemptFence: params.deliveryAttemptFence,
       cfg: params.cfgWithAgentDefaults,
@@ -381,21 +345,6 @@ export function createCronPromptExecutor(
           cliExecution,
           executionProvider,
         });
-        if (collectionReview) {
-          await prepareWorkshopCollectionCandidate({
-            config: params.cfgWithAgentDefaults,
-            agentId: params.agentId,
-            provider: providerOverride,
-            model: modelOverride,
-            runtime: candidateRuntime,
-            cliExecution,
-            sessionKey: params.runSessionKey,
-            workspaceDir: params.workspaceDir,
-            sandboxed:
-              sandboxPlacement.sessionSandboxed || sandboxPlacement.sessionSandboxRequired === true,
-            assertCurrent: assertCollectionCurrent,
-          });
-        }
         // The validated candidate that admits detached work owns its continuation
         // even if the provider throws before returning result metadata.
         const modelChanged = setCronSessionRuntimeModel({
@@ -725,9 +674,6 @@ export function createCronPromptExecutor(
           assistantErrorTranscript: runOptions.assistantErrorTranscript,
           abortSignal: params.abortSignal,
           onLaneWait: params.onLaneWait,
-          ...(collectionReview
-            ? workshopCollectionRunOptions(params.runSessionKey, params.timeoutMs)
-            : {}),
         };
         const result = await runCronEmbeddedAgent(embeddedRunParams, params, (snapshot) => {
           currentContextSnapshot = snapshot;

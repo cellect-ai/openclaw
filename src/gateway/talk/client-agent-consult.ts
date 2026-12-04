@@ -638,7 +638,7 @@ export function createTalkClientAgentConsultRunner(params: {
       },
       // The controller owns fresh caller projection (including collaborative input)
       // and the source-bound authority fence at the backend write.
-      prepareToolAuthorityOverlay: () => {
+      prepareToolAuthorityOverlay: async () => {
         // A spoken yes that follows the blocked action steers the same live run:
         // bind it to this run before the steering text is queued.
         if (owner.source === "native-delegation" && owner.voiceSessionId) {

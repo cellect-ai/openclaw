@@ -881,7 +881,6 @@ async function resolveReplyFromConfig(
       enableLocalPathSelfServe,
       contexts: [finalized, sessionCtx],
       assertCurrent: () => {
-        command.assertOwnerCurrent?.();
         if (
           ctx.MediaRemoteHost ||
           (sessionEntryHandle?.getCurrent() ?? sessionEntry) !== stagingSessionEntry

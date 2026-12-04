@@ -1226,17 +1226,3 @@ it.each([
   },
 );
 /* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
-
-it("retains the host-private Workshop capability at the actual dynamic tool factory", async () => {
-  params.skillWorkshopWorkspaceAuthoring = Object.freeze({
-    agentId: "main",
-    bind: () => {},
-    assertCurrent: () => {},
-  });
-  const factory = mockTools();
-  await buildTools();
-  expect(factory).toHaveBeenCalledOnce();
-  expect(factory.mock.calls[0]?.[0]?.skillWorkshop?.workspaceAuthoring).toBe(
-    params.skillWorkshopWorkspaceAuthoring,
-  );
-});

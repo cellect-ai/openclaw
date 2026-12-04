@@ -98,7 +98,7 @@ describe("native thread continuation condition", () => {
           ...(kind === "new-input" ? { updatedAt: 110 } : {}),
           ...(kind === "missing-original" ? { lastRunId: "uncorrelated-failure" } : {}),
           ...(kind === "recovery"
-            ? { resumeAfterRestart: { queuedInputIds: ["recovery-input"] } }
+            ? { resumeAfterRestart: { sourceRunId: "recovery-run" } }
             : {}),
         });
         expect((await inspect()).continuation).toBeUndefined();
@@ -263,7 +263,7 @@ describe("native pending-input commit consumes the condition", () => {
           await readSessionSubmittedInput(seed.scope, `${runId}:user`, { includeSource: true }),
         ).toMatchObject({ source: "transcript" });
       } finally {
-        recorder.finishPendingInput?.("interrupted");
+        recorder.finishPendingInput?.("interrupted", "failed");
         await recorder.waitForPendingInputSettlement?.();
         source.cleanup();
         guard.dispose();
@@ -283,6 +283,8 @@ describe("native pending-input commit consumes the condition", () => {
         },
         run: <T>(operation: () => T) => operation(),
         finish() {},
+        release() {},
+        relinquish() {},
       };
       try {
         expect(() => guard.onPendingInputCommitted(fake)).toThrow("changed");

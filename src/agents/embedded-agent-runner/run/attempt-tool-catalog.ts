@@ -17,16 +17,12 @@ import {
   logAgentRuntimeToolDiagnostics,
   normalizeAgentRuntimeTools,
 } from "../../runtime-plan/tools.js";
-import {
-  createToolPolicyMatcher,
-  isToolAllowedByPolicyName,
-} from "../../tool-policy-match.js";
+import { createToolPolicyMatcher } from "../../tool-policy-match.js";
 import {
   createToolExecutionMatcher,
   formatToolExecutionGatedMessage,
 } from "../../tool-policy-shared.js";
 import { normalizeToolPolicyName } from "../../tool-policy.js";
-import { resolveSkillWorkshopToolConstructionBlock } from "../../../skills/workshop-host/tool-availability.js";
 import {
   withRuntimeToolSchemaQuarantine,
   type RuntimeToolSchemaQuarantineRecorder,
@@ -298,20 +294,6 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
           (source) => `${source.label}: ${source.entries.map(normalizeToolPolicyName).join(", ")}`,
         )
         .join("; ");
-      const workshopBlock = sources.every((source) =>
-        isToolAllowedByPolicyName("skill_workshop", { allow: source.entries }),
-      )
-        ? resolveSkillWorkshopToolConstructionBlock({
-            sandboxed: input.setup.sandbox?.enabled,
-            libraryAuthoring: attempt.skillLibraryAuthoring,
-            workspaceAuthoring: attempt.skillWorkshopWorkspaceAuthoring,
-          })
-        : undefined;
-      if (toolsEnabled && !toolsIntentionallyDisabled && workshopBlock) {
-        return new Error(
-          `No callable tools remain after resolving explicit tool allowlist (${requested}); ${workshopBlock.detail} ${workshopBlock.fix}`,
-        );
-      }
       const reason =
         attempt.disableTools === true
           ? "tools are disabled for this run"

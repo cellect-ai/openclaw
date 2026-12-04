@@ -7,7 +7,6 @@ import type { MemoryAudience } from "../plugins/memory-provider-types.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
 import type { SkillSnapshot } from "../skills/types.js";
-import type { SkillWorkshopRunOptions } from "../skills/workshop-host/skill-workshop-tool-factory.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import type {
   AgentRunClientContext,
@@ -86,8 +85,6 @@ export type OpenClawSharedToolsOptions = {
    * boundary should opt out explicitly.
    */
   wrapBeforeToolCallHook?: boolean;
-  /** Run-owned Workshop authority: review guard and personal library access. */
-  skillWorkshop?: SkillWorkshopRunOptions;
   /** Run-owner-granted personal-library authority; adds `skill_library`. */
   skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
   webFetchHostnameAllowlistRef?: { value?: string[] };

@@ -3,7 +3,7 @@ import {
   type SessionsPatchParams,
 } from "../../packages/gateway-protocol/src/index.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import { type ModelCatalogSnapshot } from "../agents/model-catalog.js";
+import { type ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import { type ModelRef } from "../agents/model-selection.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions.js";
 import { type SessionCreatedVia } from "../config/sessions/session-entry-provenance.js";

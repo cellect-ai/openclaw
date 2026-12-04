@@ -58,14 +58,12 @@ it.each(["unchanged", "metadata", "lifecycle", "session", "cancelled"] as const)
           const expected = change === "unchanged" || change === "metadata";
           expect(params.isSourceSessionAdmissionAllowed?.()).toBe(expected);
           expect(params.isSourceSessionEffectsAllowed?.()).toBe(expected);
+          const assertCurrent = params.controllerInput?.sourceAdapter?.authority?.assertCurrent;
+          expect(assertCurrent).toBeTypeOf("function");
           if (expected) {
-            expect(() =>
-              params.controllerInput?.sourceAdapter?.authority?.assertCurrent(),
-            ).not.toThrow();
+            expect(() => assertCurrent!()).not.toThrow();
           } else {
-            expect(() =>
-              params.controllerInput?.sourceAdapter?.authority?.assertCurrent(),
-            ).toThrow();
+            expect(() => assertCurrent!()).toThrow();
           }
           return { delivered: expected, path: expected ? "steered" : "none" };
         });

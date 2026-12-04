@@ -837,7 +837,7 @@ describe("monitorMatrixProvider", () => {
             },
           },
         } as never,
-        { hasSavedSync: true },
+        { hasSavedSync: true, cached: false },
       );
       await released.promise;
 

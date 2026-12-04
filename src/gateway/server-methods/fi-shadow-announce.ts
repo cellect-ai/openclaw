@@ -161,8 +161,6 @@ function shadowAnnounceEvent(params: FiShadowAnnounceParams): AgentInternalEvent
   };
 }
 
-const DELIVERY_FAILURE_DETAIL_LIMIT = 180;
-
 function announceResult(delivery: {
   path: string;
   delivered?: boolean;
@@ -180,21 +178,6 @@ function announceResult(delivery: {
     };
   }
   return { path: "none" };
-}
-
-function deliveryFailureMessage(
-  delivery: { error?: string; reason?: string },
-  resultText: string,
-): string {
-  const raw = delivery.error?.trim() || delivery.reason?.trim() || "";
-  if (!raw) {
-    return "fi.shadow.announce delivery failed";
-  }
-  const redacted = resultText ? raw.split(resultText).join("") : raw;
-  const detail = redacted.replace(/\s+/g, " ").trim().slice(0, DELIVERY_FAILURE_DETAIL_LIMIT);
-  return detail
-    ? `fi.shadow.announce delivery failed: ${detail}`
-    : "fi.shadow.announce delivery failed";
 }
 
 /** Native sole-human Matrix delivery shared by independently authorized Fi purposes. */
@@ -349,27 +332,9 @@ export async function deliverFiPrivateMain(
     );
     return;
   }
-  if (delivery.disposition === "ambiguous") {
-    respond(
-      false,
-      undefined,
-      unavailable("fi.shadow.announce delivery outcome is unknown; this key cannot be retried"),
-    );
-    return;
-  }
-  if (delivery.disposition === "retryable") {
-    try {
-      await receipt.releaseRetryable();
-    } catch {
-      respond(false, undefined, unavailable("fi.shadow.announce receipt is unavailable"));
-      return;
-    }
-    respond(false, undefined, unavailable(deliveryFailureMessage(delivery, params.resultText)));
-    return;
-  }
   const result = announceResult(delivery);
   if (!result) {
-    // No native retryable disposition means absence of success is not proof of non-delivery.
+    // Upstream v2026.12.2 removed delivery dispositions; absence of success is not proof of non-delivery.
     respond(
       false,
       undefined,

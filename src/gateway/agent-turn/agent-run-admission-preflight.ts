@@ -1,4 +1,3 @@
-import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import {
   isPreRegistrationAbortedAgentDedupeEntryForSession,
   readGatewayDedupeEntry,
@@ -24,14 +23,6 @@ export function rejectAgentRunBeforeRegistration(params: PrepareAgentRunDispatch
       cached: true,
       runId: params.runId,
     });
-    return true;
-  }
-  if (params.restoredCronContinuationIdentity && !params.restoredCronContinuation) {
-    params.io.emitAcceptance([
-      false,
-      undefined,
-      errorShape(ErrorCodes.UNAVAILABLE, "cron run continuation could not be restored"),
-    ]);
     return true;
   }
 

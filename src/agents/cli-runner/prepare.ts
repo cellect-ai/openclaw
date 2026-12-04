@@ -729,7 +729,7 @@ async function prepareCliRunContextWithinReadFence(
         defaultMediatedToolNames: hostOwnedTools,
         scope: {
           cfg: runConfig,
-          ...mcp.resolveCliMcpSkillAuthoring(params, skillLibraryAuthoring),
+          ...(skillLibraryAuthoring ? { skillLibraryAuthoring } : {}),
           ...(loopbackBundleMcp ? { bundledTools: loopbackBundleMcp.tools } : {}),
           ...(mcpToolAuth ? { authProfileStore: mcpToolAuth.store } : {}),
           ...(mcpToolAuth?.agentDir ? { authProfileStoreAgentDir: mcpToolAuth.agentDir } : {}),
@@ -876,7 +876,7 @@ async function prepareCliRunContextWithinReadFence(
             runtimeOwnerToken: mcpLoopbackRuntime.ownerToken,
             bindQuestionAnswerAuthority: (assertActive) =>
               bindQuestionAnswerAuthorityForSession(mcpGrant.context.sessionKey, assertActive),
-            ...mcp.resolveCliMcpSkillAuthoring(params, skillLibraryAuthoring),
+            ...(skillLibraryAuthoring ? { skillLibraryAuthoring } : {}),
             ...(loopbackBundleMcp ? { bundledTools: loopbackBundleMcp.tools } : {}),
             ...(mcpToolAuth ? { toolAuth: mcpToolAuth } : {}),
             turnAudience: mcpProjection.grantAudience,

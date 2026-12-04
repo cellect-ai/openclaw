@@ -244,7 +244,7 @@ describe("Matrix sync admission", () => {
     });
     sync.rooms.join[roomId]!.timeline!.events.push({ ...message, event_id: "$next" });
     try {
-      await monitor.admitSync(sync, { hasSavedSync: true });
+      await monitor.admitSync(sync, { hasSavedSync: true, cached: false });
       expect(await queue.listPending()).toHaveLength(2);
       monitor.start();
       await monitor.waitForIdle();
@@ -272,6 +272,7 @@ describe("Matrix sync admission", () => {
     try {
       await monitor.admitSync(matrixSyncResponse("cursor", roomId, event, "previous"), {
         hasSavedSync: true,
+        cached: false,
       });
       expect(await queue.listPending()).toHaveLength(1);
       monitor.start();

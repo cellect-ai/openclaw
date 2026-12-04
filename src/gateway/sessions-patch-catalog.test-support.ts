@@ -1,4 +1,4 @@
-import type { ModelCatalogEntry } from "../agents/model-catalog.js";
+import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { type ApplySessionsPatchArgs } from "./sessions-patch.test-support.js";
 

@@ -33,7 +33,6 @@ import {
 } from "./config.js";
 import {
   createCodexHostToolSurface,
-  resolveWorkshopAuthoring,
   resolveCodexToolConstructionPlan,
 } from "./dynamic-tool-construction-plan.js";
 import {
@@ -244,7 +243,6 @@ export async function buildDynamicTools(
             }),
       config: params.config,
       skillsSnapshot: params.skillsSnapshot,
-      skillWorkshop: resolveWorkshopAuthoring(params),
       ...(params.skillLibraryAuthoring
         ? { skillLibraryAuthoring: params.skillLibraryAuthoring }
         : {}),
@@ -269,7 +267,7 @@ export async function buildDynamicTools(
       disableMessageTool: input.ignoreDisableMessageTool ? false : params.disableMessageTool,
       forceMessageTool: shouldForceMessageTool(messagePolicyParams),
       onYield: (message, acknowledgment, _messageWaitRegistered, yieldOptions) => {
-        input.onYieldDetected(message, acknowledgment, yieldOptions?.execCompletionArmed);
+        input.onYieldDetected(message, acknowledgment, yieldOptions?.execWakeArmed);
         input.onCodexAppServerEvent?.({
           stream: "codex_app_server.tool",
           data: { name: "sessions_yield", message },

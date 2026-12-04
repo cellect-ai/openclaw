@@ -185,7 +185,7 @@ async function sendSubagentAnnounceDirectlyBound(
         target.agentId !== requester.agentId ||
         target.incarnation !== requesterSessionId
       ) {
-        return sourceOwnerChangedResult();
+        return { delivered: false, path: "none", reason: "source_owner_changed" };
       }
     }
     // Settlement and private findings bind to the captured requester incarnation,

@@ -240,6 +240,5 @@ export function buildReplyRunStateParams(run: FollowupRun["run"]) {
     sessionUserProfileId: run.sessionUserProfileId,
     gatewayUiCommandTarget: run.gatewayUiCommandTarget,
     taskSuggestionDeliveryMode: run.taskSuggestionDeliveryMode,
-    skillWorkshopWorkspaceAuthoring: run.skillWorkshopWorkspaceAuthoring,
   };
 }

@@ -25,7 +25,7 @@ async function arriveThroughSync(roomId: string, event: MatrixRawEvent) {
   }
   await admitSync(
     { next_batch: "s1", rooms: { join: { [roomId]: { timeline: { events: [event] } } } } } as never,
-    { hasSavedSync: true },
+    { hasSavedSync: true, cached: false },
   );
 }
 

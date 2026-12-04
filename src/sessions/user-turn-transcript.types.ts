@@ -20,6 +20,7 @@ import type {
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PersistedUserTurnMessage, UserTurnInput } from "./user-turn-input.types.js";
+export type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
 
 /** Native transcript identity of one accepted input, not an authority or replacement message. */
 export type NativeSteerInputIdentity = Readonly<{

@@ -134,10 +134,8 @@ function nativeWorkState(
     row.agentId,
   );
   if (
-    physicalPaths.some((path) =>
-      listLiveSessionPendingInputs(path, row.key, row.entry.sessionId, true).some(
-        (input) => !ownInput?.protocolRunId || input.runId !== ownInput.protocolRunId,
-      ),
+    physicalPaths.some(
+      (path) => listLiveSessionPendingInputs(path, row.key, row.entry.sessionId, true).length > 0,
     )
   )
     queued = true;
@@ -543,7 +541,7 @@ export async function prepareThreadContinuationGuard(params: {
           .physicalPaths(ownerRow.storeTarget.storePath, ownerRow.agentId)
           .some((path) =>
             listLiveSessionPendingInputs(path, ownerRow.key, ownerRow.entry.sessionId, true).some(
-              (input) => input.inputId === receipt.inputId && input.runId === params.runId,
+              (input) => input.inputId === receipt.inputId,
             ),
           )
       )

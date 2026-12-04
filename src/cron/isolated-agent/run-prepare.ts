@@ -25,10 +25,6 @@ import type { InputProvenance } from "../../sessions/input-provenance.js";
 import { settleCurrentReadPreparations } from "../../shared/current-read-authority.js";
 import { resolveCronSkillsSnapshot } from "../../skills/runtime/cron-snapshot.js";
 import {
-  isWorkshopCollectionReview,
-  preflightWorkshopCollectionReview,
-} from "../../skills/workshop-host/collection-review.js";
-import {
   waitForAgentDatabaseWriteAdmission,
   waitForAgentInputAdmission,
 } from "../../state/agent-database-preparation-context.js";
@@ -118,29 +114,6 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
     { agentId: requiredAgentId },
     tryResolveAmbientOwnerAgentId(requestedRuntimeCfg),
   );
-  if (isWorkshopCollectionReview(input.job)) {
-    const hasSkills = await preflightWorkshopCollectionReview({
-      job: input.job,
-      config: requestedRuntimeCfg,
-      agentId: initialAgentId,
-      signal: input.abortSignal ?? input.signal,
-      assertCurrent: () => {
-        input.assertCurrent?.();
-        if (selectLiveRuntimeConfig(input.cfg) !== requestedRuntimeCfg) {
-          throw new Error("Workshop review configuration changed during preparation");
-        }
-      },
-    });
-    if (!hasSkills) {
-      return {
-        ok: false as const,
-        result: {
-          status: "skipped" as const,
-          summary: "Skill Workshop collection is empty; no model was called.",
-        },
-      };
-    }
-  }
   await waitForAgentDatabaseWriteAdmission(initialAgentId, {
     signal: input.abortSignal ?? input.signal,
   });

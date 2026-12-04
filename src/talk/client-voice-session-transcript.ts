@@ -301,7 +301,8 @@ export function appendVoiceTranscript(
                         assertCurrent: writer.assertCurrent,
                       }),
                     }),
-                    physicalSource?.key === writer.identity.key &&
+                    physicalSource !== undefined &&
+                      physicalSource.key === writer.identity.key &&
                       physicalSource.birthtime === writer.identity.birthtime,
                   );
                 },

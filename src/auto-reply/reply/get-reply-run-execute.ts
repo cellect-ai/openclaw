@@ -63,7 +63,6 @@ import { replyCallbackCustody } from "./reply-callback-custody.js";
 import { resolveReplySteeringIntent } from "./reply-steering-intent.js";
 import { resolveReplyToMode } from "./reply-threading.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "./reply-tool-authority-inbound.js";
-import { prepareReplyWorkshopAuthoring } from "./reply-workshop-authoring.js";
 import { resolveRoutedDeliveryThreadId } from "./routed-delivery-thread.js";
 import {
   bindSourceReplyDeliveryRuntime,
@@ -655,13 +654,6 @@ export async function executePreparedReplyRun(
       terminalReplyExpectation,
       suppressTranscriptOnlyAssistantPersistence: isRoomEvent,
       ...(opts?.skillLibraryAuthoring ? { skillLibraryAuthoring: opts.skillLibraryAuthoring } : {}),
-      skillWorkshopWorkspaceAuthoring: prepareReplyWorkshopAuthoring(ctx, {
-        agentId,
-        sessionKey,
-        provider,
-        model,
-        freshHuman: freshChannelCronAuthorityTurn,
-      }),
       ...(!useFastReplyRuntime &&
       isReasoningTagProvider(provider, { config: cfg, workspaceDir, modelId: model })
         ? { enforceFinalTag: true }
