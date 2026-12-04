@@ -240,6 +240,8 @@ export type GetReplyOptions = {
   onQueuedFollowupReplyBatch?: QueuedFollowupReplyDelivery;
   /** Apply source-specific reply targeting to a queued final routed back to this channel. */
   prepareQueuedOriginReply?: (payload: ReplyPayload) => ReplyPayload;
+  /** Queue this input as its own turn when the conversation is busy. */
+  separateTurn?: true;
   /** Reports terminal queue-cap rejection or eviction when no agent run will report an outcome. */
   onFollowupQueueDisposition?: (disposition: FollowupQueueDisposition) => void;
   /**

@@ -81,7 +81,7 @@ describe("Matrix active-turn steering admission", () => {
     const inboundLifecycles = new Map<string, TurnAdoptionLifecycle | undefined>();
     let followupResolverLifecycle: TurnAdoptionLifecycle | undefined;
     let followupResolverContext: FinalizedMsgContext | undefined;
-    let followupQueueMode: GetReplyOptions["queueModeOverride"];
+    let separateTurn: GetReplyOptions["separateTurn"];
 
     const cfg = {
       session: { store: storePath },
@@ -100,7 +100,7 @@ describe("Matrix active-turn steering admission", () => {
         if (eventId === followupEventId) {
           followupResolverContext = ctx;
           followupResolverLifecycle = options?.turnAdoptionLifecycle;
-          followupQueueMode = options?.queueModeOverride;
+          separateTurn = options?.separateTurn;
           if (!followupResolverLifecycle?.onDeferred) {
             throw new Error("expected Matrix follow-up deferral ownership");
           }
@@ -167,7 +167,7 @@ describe("Matrix active-turn steering admission", () => {
       expect(queuePolicyResolver).toHaveBeenCalledTimes(2);
 
       expect(followupResolverContext?.CommandBody).toBe(followupBody);
-      expect(followupQueueMode).toBe(operatorGrant ? "followup" : undefined);
+      expect(separateTurn).toBe(operatorGrant ? true : undefined);
       expect(inboundLifecycles.get(followupEventId)).toBe(followupLifecycle);
       // Core wraps the lifecycle to record adoption state while preserving ingress ownership.
       expect(followupResolverLifecycle).toMatchObject({ admission: "exclusive" });

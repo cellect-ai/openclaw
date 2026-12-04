@@ -113,6 +113,7 @@ it("rejects plugin-supplied event custody while retaining public reply options",
   const callback = vi.fn();
   const options = {
     disableTools: true,
+    separateTurn: true as const,
     replyExpectation: "optional" as const,
     onReplyStart: callback,
     internalEventExecution: { assertCurrent: callback, onStarted: callback },
@@ -138,6 +139,7 @@ it("rejects plugin-supplied event custody while retaining public reply options",
       expect(replyOptions).not.toHaveProperty("onReplyOperationOwned");
       expect(replyOptions).toMatchObject({
         disableTools: true,
+        separateTurn: true,
         onReplyStart: callback,
         [PLUGIN_COMMAND_DISPATCH]: { kind: "non-plugin" },
       });
