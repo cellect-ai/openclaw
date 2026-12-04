@@ -46,14 +46,13 @@ Resolution (most specific wins): account → channel → global. `""` disables a
 
 **Template variables:**
 
-| Variable           | Description                                     | Example                     |
-| ------------------ | ----------------------------------------------- | --------------------------- |
-| `{model}`          | Short model name                                | `claude-opus-4-6`           |
-| `{modelFull}`      | Full model identifier                           | `anthropic/claude-opus-4-6` |
-| `{provider}`       | Provider name                                   | `anthropic`                 |
-| `{thinkingLevel}`  | Current thinking level                          | `high`, `low`, `off`        |
-| `{identity.name}`  | Agent identity name                             | (same as `"auto"`)          |
-| `{sender.mention}` | Inbound sender's native mention, when supported | `<@U123>`                   |
+| Variable          | Description            | Example                     |
+| ----------------- | ---------------------- | --------------------------- |
+| `{model}`         | Short model name       | `claude-opus-4-6`           |
+| `{modelFull}`     | Full model identifier  | `anthropic/claude-opus-4-6` |
+| `{provider}`      | Provider name          | `anthropic`                 |
+| `{thinkingLevel}` | Current thinking level | `high`, `low`, `off`        |
+| `{identity.name}` | Agent identity name    | (same as `"auto"`)          |
 
 Variables are case-insensitive. `{think}` is an alias for `{thinkingLevel}`.
 

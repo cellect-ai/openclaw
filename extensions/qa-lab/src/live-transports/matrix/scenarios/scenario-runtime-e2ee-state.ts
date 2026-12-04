@@ -6,10 +6,8 @@ import type {
 } from "openclaw/plugin-sdk/plugin-state-runtime";
 import {
   createPluginStateSyncKeyedStoreForTests,
-  createPluginStateKeyedStoreForTests,
   resetPluginStateStoreForTests,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
-import { closeOpenClawStateDatabaseByPathAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { loadMatrixQaE2eeRuntime } from "../substrate/e2ee-client.js";
 import { requestMatrixJson } from "../substrate/request.js";
 import type { MatrixQaCliRuntime } from "./scenario-runtime-e2ee-destructive-recovery.js";
@@ -26,8 +24,7 @@ function withMatrixQaStateStore<T>(
   }
 }
 
-export async function findMatrixQaCliAccountRoot(params: {
-  accountId?: string;
+async function findMatrixQaCliAccountRoot(params: {
   deviceId: string;
   runtime: Pick<MatrixQaCliRuntime, "stateDir">;
   userId: string;
@@ -39,29 +36,16 @@ export async function findMatrixQaCliAccountRoot(params: {
       continue;
     }
     const accountRoot = path.dirname(path.dirname(sqlitePath));
-    let metadata: { deviceId?: unknown; userId?: unknown; accountId?: unknown } | null;
+    let metadata: { deviceId?: unknown; userId?: unknown } | null;
     try {
-      const store = createPluginStateKeyedStoreForTests<unknown>(
-        "matrix",
+      metadata = withMatrixQaStateStore(
         storageMetadataRuntime.openMatrixStorageMetaStoreOptions(accountRoot),
+        (store) => storageMetadataRuntime.normalizeMatrixStorageMetadata(store.lookup("current")),
       );
-      try {
-        metadata = storageMetadataRuntime.normalizeMatrixStorageMetadata(
-          await store.lookup("current"),
-        );
-      } finally {
-        await closeOpenClawStateDatabaseByPathAsync(
-          path.join(accountRoot, "state", "openclaw.sqlite"),
-        );
-      }
     } catch {
       continue;
     }
-    if (
-      metadata?.userId === params.userId &&
-      metadata.deviceId === params.deviceId &&
-      (params.accountId === undefined || metadata.accountId === params.accountId)
-    ) {
+    if (metadata?.userId === params.userId && metadata.deviceId === params.deviceId) {
       return accountRoot;
     }
   }
