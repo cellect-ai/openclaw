@@ -673,6 +673,31 @@ export function registerMatrixEntitlements(api: OpenClawPluginApi) {
     steerQueue,
     spawnParent,
     admittedVoiceTurn,
+    /**
+     * Verified Fi email returned by Fi's admission check for this exact run and sender.
+     * Never cached across runs or senders; only valid while this run's admission is live.
+     */
+    admittedTurnEmail: (context: {
+      runId?: string;
+      agentId?: string;
+      sessionKey?: string;
+      channel?: string;
+      senderId?: string;
+      accountId?: string;
+    }): string | undefined => {
+      const turn = context.runId ? turns.get(context.runId) : undefined;
+      return turn?.admitted &&
+        !turn.parentRunId &&
+        !turn.settled &&
+        context.channel === "matrix" &&
+        turn.agentId === context.agentId &&
+        turn.sessionKey === context.sessionKey &&
+        turn.senderId === context.senderId &&
+        turn.accountId === context.accountId &&
+        turn.requesterEmail
+        ? turn.requesterEmail
+        : undefined;
+    },
     admittedOperatorCommand: (context: PluginHookToolContext) => {
       const turn = context.runId ? turns.get(context.runId) : undefined;
       const config = configFromRuntime(api);

@@ -109,6 +109,13 @@ export type DelegationDiagnosticReason =
 
 export type Arrivals = {
   senders: Set<string>;
+  /**
+   * Senders observed via `message_received` for claimable channel events (by event id),
+   * before `steerGate` decides whether to queue them. If `steerGate` claims the event,
+   * it is removed here so queued turns from different users do not taint each other;
+   * unclaimed events remain included in the effective sender set.
+   */
+  receivedByEvent?: Map<string, string>;
   proven: boolean;
   /** Event ids of the proven Matrix messages among them. */
   events: Set<string>;

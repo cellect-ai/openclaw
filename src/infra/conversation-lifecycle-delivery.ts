@@ -53,6 +53,7 @@ export function createConversationLifecycleDelivery(params: {
   stuckFailures: Map<string, number>;
   parked: Map<string, number>;
   interruptedSent: Set<string>;
+  retiredProducers: Map<string, string>;
   firstWriteTiming: Map<string, LifecycleWriteTiming>;
   append: (
     row: LifecycleObligation,
@@ -75,6 +76,7 @@ export function createConversationLifecycleDelivery(params: {
     stuckFailures,
     parked,
     interruptedSent,
+    retiredProducers,
     firstWriteTiming,
     append,
     enqueue,
@@ -645,8 +647,12 @@ export function createConversationLifecycleDelivery(params: {
       if (deliveryState.stopped || deliveryState.closing) {
         return;
       }
-      if (options.onRetiredProducer && initial.generation !== getAgentRunLifecycleGeneration()) {
-        const admittedGeneration = getAgentRunLifecycleGeneration();
+      const admittedGeneration = getAgentRunLifecycleGeneration();
+      if (
+        options.onRetiredProducer &&
+        initial.generation !== admittedGeneration &&
+        retiredProducers.get(initial.id) !== admittedGeneration
+      ) {
         const assertRetired = () => {
           if (
             deliveryState.stopped ||
@@ -659,8 +665,8 @@ export function createConversationLifecycleDelivery(params: {
         };
         // Include terminal rows with no pending status: dispatch closure can be
         // lost after the model's terminal event was already acknowledged.
-        await options
-          .onRetiredProducer(
+        try {
+          await options.onRetiredProducer(
             {
               runId: initial.runId,
               generation: initial.generation,
@@ -668,8 +674,17 @@ export function createConversationLifecycleDelivery(params: {
               binding: initial.binding,
             },
             assertRetired,
-          )
-          .catch(options.onError);
+          );
+          if (
+            !deliveryState.stopped &&
+            !deliveryState.closing &&
+            getAgentRunLifecycleGeneration() === admittedGeneration
+          ) {
+            retiredProducers.set(initial.id, admittedGeneration);
+          }
+        } catch (error) {
+          options.onError(error);
+        }
       }
       // Settled lifecycle rows may intentionally wait for a final-result
       // correlation. They have no publication obligation until noteResult.

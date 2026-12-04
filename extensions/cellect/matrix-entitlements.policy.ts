@@ -119,6 +119,15 @@ export type Turn = {
   authorship?: TurnAuthorship;
   /** A voice turn: the short-lived id Fi signed at admission, which its token mints name as `turn`. */
   voiceTurnId?: string;
+  /** Verified Fi user email returned by Fi's admission check for this turn's sender. */
+  requesterEmail?: string;
+  /** Shared concurrent plain authorization check in flight for this exact turn. */
+  inFlightAuthorize?: {
+    promise: Promise<AuthorizationFailure | undefined>;
+    controller: AbortController;
+    activeCallers: number;
+    wasPrivateSoleHuman?: boolean;
+  };
 } & MatrixTurnOrigin;
 
 /**

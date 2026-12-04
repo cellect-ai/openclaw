@@ -337,4 +337,49 @@ describe("two senders, one shared session, through the Codex harness prompt buil
       expect((await promptResults(turn, run())).turnContext).toContain(UNCONFIRMED);
     });
   });
+
+  describe("reusing verified requesterEmail from Matrix admission", () => {
+    it("skips lookupRequesterEmail on Matrix turns when Fi admission returned requesterEmail, without reusing across senders", async () => {
+      vi.stubEnv("FI_THREADS_ENV_BY_ACCOUNT", JSON.stringify({ adminprod: "prod" }));
+      fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+        if (url === MINT_URL) {
+          throw new Error("mint should not be called when admission returned requesterEmail");
+        }
+        const body = JSON.parse(String(init?.body)) as { eventId?: string };
+        const requesterEmail = body.eventId === "$e2" ? "other@example.com" : "admin@example.com";
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            agentId: "cellect-fi-admin",
+            orgId: "org-a",
+            requesterEmail,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      });
+      const turn = plugin();
+      const first = thread("@admin:matrix.example", "$e1");
+      await turn.arrive(first.arrive);
+      await turn.start(first.start);
+      const one = await codexPromptBuild(turn, {
+        ...run("run-1", "@admin:matrix.example", THREAD, "matrix"),
+        accountId: "adminprod",
+      });
+      expect(one.prompt).toContain("Fi requester: admin@example.com.");
+      expect(resolveMock).not.toHaveBeenCalled();
+      expect(mints()).toHaveLength(0);
+
+      const second = thread("@other:matrix.example", "$e2");
+      await turn.arrive(second.arrive);
+      await turn.start({ ...second.start, runId: "run-2" });
+      const two = await codexPromptBuild(turn, {
+        ...run("run-2", "@other:matrix.example", THREAD, "matrix"),
+        accountId: "adminprod",
+      });
+      expect(two.prompt).toContain("Fi requester: other@example.com.");
+      expect(two.prompt).not.toContain("admin@example.com");
+      expect(resolveMock).not.toHaveBeenCalled();
+      expect(mints()).toHaveLength(0);
+    });
+  });
 });

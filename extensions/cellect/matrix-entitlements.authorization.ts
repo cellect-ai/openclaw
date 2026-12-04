@@ -233,7 +233,7 @@ export function createMatrixEntitlementAuthorization(
     });
   };
 
-  const authorize = async (
+  const runAuthorize = async (
     turn: Turn,
     requester?: { workspaceId: string; resolve: (senderId: string) => void },
     abortSignal?: AbortSignal,
@@ -276,6 +276,19 @@ export function createMatrixEntitlementAuthorization(
       }
       turn.orgId = result.orgId;
       if ("operatorTurn" in result && result.operatorTurn === true) turn.operatorTurn = true;
+      const requesterEmail =
+        "requesterEmail" in result &&
+        typeof result.requesterEmail === "string" &&
+        result.requesterEmail.includes("@") &&
+        result.requesterEmail.trim().length <= 320 &&
+        !/[\r\n]/.test(result.requesterEmail)
+          ? result.requesterEmail.trim().toLowerCase()
+          : undefined;
+      if (requesterEmail) {
+        turn.requesterEmail = requesterEmail;
+      } else {
+        delete turn.requesterEmail;
+      }
       noteAuthorship(turn, result);
       turn.privateSoleHuman = isPrivateSoleHuman(result) && parentPrivate(turn);
       if (requester) {
@@ -299,6 +312,85 @@ export function createMatrixEntitlementAuthorization(
     } catch {
       return UNAVAILABLE;
     }
+  };
+
+  /**
+   * Coalesce strictly concurrent in-flight plain authorization checks on the
+   * exact same Turn (e.g. parallel tool calls within a single model step).
+   * Cleared immediately on settlement so every sequential tool call still
+   * performs a live Fi grant and revocation check.
+   */
+  const awaitSharedAuthorize = (
+    inFlight: NonNullable<Turn["inFlightAuthorize"]>,
+    abortSignal?: AbortSignal,
+  ): Promise<AuthorizationFailure | undefined> => {
+    if (!abortSignal) {
+      return inFlight.promise.finally(() => {
+        inFlight.activeCallers -= 1;
+      });
+    }
+    return new Promise<AuthorizationFailure | undefined>((resolve) => {
+      let settled = false;
+      const onAbort = () => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        inFlight.activeCallers -= 1;
+        if (inFlight.activeCallers <= 0) {
+          inFlight.controller.abort(abortSignal.reason);
+        }
+        resolve(UNAVAILABLE);
+      };
+      abortSignal.addEventListener("abort", onAbort, { once: true });
+      void inFlight.promise.then((result) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        abortSignal.removeEventListener("abort", onAbort);
+        inFlight.activeCallers -= 1;
+        resolve(result);
+      });
+    });
+  };
+
+  const authorize = (
+    turn: Turn,
+    requester?: { workspaceId: string; resolve: (senderId: string) => void },
+    abortSignal?: AbortSignal,
+  ): Promise<AuthorizationFailure | undefined> => {
+    if (requester || !turn.admitted) {
+      return runAuthorize(turn, requester, abortSignal);
+    }
+    if (abortSignal?.aborted) {
+      if (!turn.inFlightAuthorize) {
+        turn.privateSoleHuman = false;
+        noteChecked(turn.sessionKey);
+      }
+      return Promise.resolve(UNAVAILABLE);
+    }
+    let inFlight = turn.inFlightAuthorize;
+    if (inFlight) {
+      inFlight.activeCallers += 1;
+      return awaitSharedAuthorize(inFlight, abortSignal);
+    }
+    const controller = new AbortController();
+    const wasPrivateSoleHuman = turn.privateSoleHuman;
+    const created: NonNullable<Turn["inFlightAuthorize"]> = {
+      promise: undefined as unknown as Promise<AuthorizationFailure | undefined>,
+      controller,
+      activeCallers: 1,
+      wasPrivateSoleHuman,
+    };
+    turn.inFlightAuthorize = created;
+    created.promise = runAuthorize(turn, undefined, controller.signal).finally(() => {
+      if (turn.inFlightAuthorize === created) {
+        turn.inFlightAuthorize = undefined;
+      }
+    });
+    inFlight = created;
+    return awaitSharedAuthorize(inFlight, abortSignal);
   };
 
   const watchOperatorLease = (runId: string, turn: Turn) => {

@@ -1,5 +1,11 @@
 import type { OpenClawConfig, OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import { adminCommandPosture } from "./admin-command-sandbox.js";
+import {
+  clearTentativeArrival,
+  consumeEventArrival,
+  effectiveArrivalSenders,
+  observeArrival,
+} from "./admin-delegation.arrivals.js";
 import { createAdminDelegationDiagnostic } from "./admin-delegation.diagnostics.js";
 import { createAdminDelegationIngress } from "./admin-delegation.ingress.js";
 import { createAdminDelegationMint } from "./admin-delegation.mint.js";
@@ -92,6 +98,7 @@ export function registerAdminDelegation(
   api: OpenClawPluginApi,
   admittedVoiceTurn: MatrixEntitlements["admittedVoiceTurn"] = () => undefined,
   admittedOperatorCommand: MatrixEntitlements["admittedOperatorCommand"] = () => undefined,
+  admittedTurnEmail: MatrixEntitlements["admittedTurnEmail"] = () => undefined,
 ) {
   const { diagnose } = createAdminDelegationDiagnostic(api);
   const arrivals = new Map<string, Arrivals>();
@@ -292,6 +299,23 @@ export function registerAdminDelegation(
     if (!proof || !run || !sender) {
       return unconfirmed;
     }
+    // Reuse the verified Fi email already returned by Fi's admission check for
+    // this exact Matrix run & sender, avoiding an extra resolve HTTP round-trip.
+    const admittedEmail = admittedTurnEmail({
+      runId,
+      agentId: context.agentId,
+      sessionKey: context.sessionKey,
+      channel: context.channel,
+      senderId: context.senderId,
+      accountId: context.accountId,
+    });
+    if (
+      admittedEmail &&
+      (!run.slackOperatorRequesterEmail ||
+        admittedEmail.toLowerCase() === run.slackOperatorRequesterEmail.toLowerCase())
+    ) {
+      return { prependContext: requesterContextLine(admittedEmail) };
+    }
     try {
       const email = await lookupRequesterEmail(proof.connection, proof.body, {
         agentId: FI_ADMIN_DELEGATION_AGENT_ID,
@@ -491,12 +515,13 @@ export function registerAdminDelegation(
               ? arrived?.sourceRooms.get(origin.chat.eventId) === origin.chat.id
               : !slackChannel || origin?.chat?.id?.toLowerCase() === slackChannel[1]) &&
             arrived?.events.has(origin.chat.eventId) === true));
+      const effectiveSenders = effectiveArrivalSenders(arrived);
       if (
         sender &&
         arrived?.proven &&
         arrived.at > Date.now() - ARRIVAL_TTL_MS &&
-        arrived.senders.size === 1 &&
-        arrived.senders.has(sender) &&
+        effectiveSenders?.size === 1 &&
+        effectiveSenders.has(sender) &&
         startedByArrival &&
         // Another agent's account is a proven sender but not a person.
         origin?.sender?.isBot !== true
@@ -522,12 +547,7 @@ export function registerAdminDelegation(
         // Dispatch can queue several native events before the first run starts.
         // Consume only this run's exact event; later runs need their own proof.
         if (requiresEvent && typeof origin?.chat?.eventId === "string") {
-          arrived.events.delete(origin.chat.eventId);
-          arrived.sourceRooms.delete(origin.chat.eventId);
-          arrived.sourceSenders.delete(origin.chat.eventId);
-          if (arrived.events.size > 0) {
-            remember(arrivals, sessionKey, arrived);
-          }
+          consumeEventArrival(arrivals, sessionKey, arrived, origin.chat.eventId);
         }
       }
       diagnose({ runId, sessionKey }, run.sender ? "turn-admitted" : "turn-unproven", () => ({
@@ -535,8 +555,8 @@ export function registerAdminDelegation(
         arrivalPresent: Boolean(arrived),
         dispatchProven: arrived?.proven === true,
         arrivalFresh: Boolean(arrived && arrived.at > Date.now() - ARRIVAL_TTL_MS),
-        singleSender: arrived?.senders.size === 1,
-        senderMatchesArrival: Boolean(sender && arrived?.senders.has(sender)),
+        singleSender: effectiveSenders?.size === 1,
+        senderMatchesArrival: Boolean(sender && effectiveSenders?.has(sender)),
         originEventMatches: startedByArrival,
         senderIsBot: origin?.sender?.isBot === true,
       }));
@@ -546,48 +566,12 @@ export function registerAdminDelegation(
   );
 
   /** `sender` is the session's proven or named person; anyone else is unknown. */
-  const observe = (sessionKey: string, sender: string, proof?: Proof): void => {
-    const now = Date.now();
-    let arrived = arrivals.get(sessionKey);
-    if (!arrived || arrived.at <= now - ARRIVAL_TTL_MS) {
-      // What no run took up in time is forgotten, here and for every other session.
-      for (const [key, stale] of arrivals) {
-        if (stale.at <= now - ARRIVAL_TTL_MS) {
-          arrivals.delete(key);
-        }
-      }
-      arrived = {
-        senders: new Set(),
-        proven: false,
-        events: new Set(),
-        sourceRooms: new Map(),
-        sourceSenders: new Map(),
-        at: now,
-      };
-    }
-    arrived.senders.add(sender);
-    arrived.proven ||= proof !== undefined;
-    arrived.at = now;
-    if (proof?.eventId) {
-      arrived.events.add(proof.eventId);
-      if (proof.sourceRoomId) {
-        arrived.sourceRooms.set(proof.eventId, proof.sourceRoomId);
-      }
-      if (proof.sourceMatrixUserId) {
-        arrived.sourceSenders.set(proof.eventId, {
-          matrixUserId: proof.sourceMatrixUserId,
-          ...(proof.sourceAccountId ? { accountId: proof.sourceAccountId } : {}),
-        });
-      }
-    }
-    remember(arrivals, sessionKey, arrived);
-    for (const run of runs.values()) {
-      if (run.sessionKey === sessionKey && run.sender !== sender) {
-        delete run.sender;
-        run.stripSeq = (run.stripSeq ?? 0) + 1;
-      }
-    }
-  };
+  const observe = (
+    sessionKey: string,
+    sender: string,
+    proof?: Proof,
+    tentativeEventId?: string,
+  ): void => observeArrival(arrivals, runs, sessionKey, sender, proof, tentativeEventId);
   const adminSession = (message: Inbound) => {
     const config = configFromRuntime(api);
     const sessionKey = message.sessionKey?.toLowerCase();
@@ -674,7 +658,17 @@ export function registerAdminDelegation(
       ? inboundRequester(session.sessionKey, message)
       : onBehalfOfRequester(message);
     const talk = talkConsultSender(session.adminAgentId, session.sessionKey, message);
-    observe(session.sessionKey, talk ?? (requester ? JSON.stringify(requester) : UNPROVEN));
+    const observedSender = talk ?? (requester ? JSON.stringify(requester) : UNPROVEN);
+    const claimableEventId =
+      eventId && configFromRuntime(api).crossChannelCustody === true && channelInput
+        ? eventId
+        : undefined;
+    if (claimableEventId && queuedBySteerGate.has(`${session.sessionKey}\0${claimableEventId}`)) {
+      // The gate already claimed this event: it was queued for its own turn, not
+      // injected into an active run or batched into the next run's arrivals.
+    } else {
+      observe(session.sessionKey, observedSender, undefined, claimableEventId);
+    }
     // The sequence is read after this message's own strip: only a later input changes it.
     const stripped = snapshot
       .filter(([run]) => run.sender === undefined)
@@ -801,6 +795,7 @@ export function registerAdminDelegation(
         }
       }
       strippedByArrival.delete(`${session.sessionKey}\0${eventId}`);
+      clearTentativeArrival(arrivals, session.sessionKey, eventId);
       return true;
     } catch {
       return true;

@@ -109,7 +109,8 @@ export function createMatrixEntitlementToolGate(deps: {
       );
       return { block: true, blockReason: UNAVAILABLE };
     }
-    const wasPrivateSoleHuman = turn.privateSoleHuman;
+    const wasPrivateSoleHuman =
+      turn.privateSoleHuman || turn.inFlightAuthorize?.wasPrivateSoleHuman;
     return authorize(turn, undefined, context.abortSignal).then((failure) => {
       // A terminal publication or replacement can arrive while Fi checks live
       // grants. A successful response cannot resurrect a retired admission.

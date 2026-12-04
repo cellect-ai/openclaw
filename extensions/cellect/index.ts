@@ -383,6 +383,7 @@ export default definePluginEntry({
       api,
       matrixEntitlements.admittedVoiceTurn,
       matrixEntitlements.admittedOperatorCommand,
+      matrixEntitlements.admittedTurnEmail,
     );
     registerFileArtifactRuntime(api, {
       // The configured Fi-admin only: another admin runtime has no import path here.

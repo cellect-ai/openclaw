@@ -40,10 +40,7 @@ export function createLifecycleRoomScheduler(options: {
     if (options.isClosing() || activeRooms.size >= MAX_ACTIVE_ROOMS) {
       return;
     }
-    for (const [roomId, batch] of pendingRooms) {
-      if (activeRooms.has(roomId)) {
-        continue;
-      }
+    const startBatch = (roomId: string, batch: RoomBatch): void => {
       pendingRooms.delete(roomId);
       activeRooms.set(roomId, batch);
       const complete = (failure?: { error: unknown }) => {
@@ -60,8 +57,23 @@ export function createLifecycleRoomScheduler(options: {
         () => complete(),
         (error) => complete({ error }),
       );
-      if (activeRooms.size >= MAX_ACTIVE_ROOMS) {
-        break;
+    };
+    // Prioritize rooms with pending lifecycle facts ahead of housekeeping-only
+    // rooms (e.g. retired-producer cleanup or heartbeat scans) so live turns
+    // are never starved behind old-generation recovery.
+    for (const prioritizePending of [true, false]) {
+      for (const [roomId, batch] of pendingRooms) {
+        if (activeRooms.has(roomId)) {
+          continue;
+        }
+        const hasPending = batch.rows.some((row) => row.pending.length > 0);
+        if (hasPending !== prioritizePending) {
+          continue;
+        }
+        startBatch(roomId, batch);
+        if (activeRooms.size >= MAX_ACTIVE_ROOMS) {
+          return;
+        }
       }
     }
   };

@@ -91,6 +91,9 @@ export function registerConversationLifecycleTransport(
   // new generation never accepts events for these rows anyway.
   const interruptedSent = new Set<string>();
   const lateTerminals = new Set<string>();
+  // Prior-generation rows whose retired-producer cleanup already succeeded in
+  // the current lifecycle generation, keyed by row id -> generation.
+  const retiredProducers = new Map<string, string>();
   // The last error thrown by `publish` itself, to tell a failed send from any
   // other failure of a delivery.
   // Runs admitted before any binding existed (typically the first turn of a
@@ -424,6 +427,7 @@ export function registerConversationLifecycleTransport(
     roomRetries,
     parked,
     interruptedSent,
+    retiredProducers,
     stuckFailures,
     firstWriteTiming,
     append,
@@ -500,6 +504,7 @@ export function registerConversationLifecycleTransport(
           liveness,
           interruptedSent,
           lateTerminals,
+          retiredProducers,
           stuckFailures,
           firstWriteTiming,
         ])
@@ -513,7 +518,28 @@ export function registerConversationLifecycleTransport(
         }
       }
 
-      return roomScheduler.schedule(byRoom);
+      const currentGeneration = getAgentRunLifecycleGeneration();
+      const rowNeedsWork = (row: LifecycleObligation): boolean => {
+        if (
+          options.onRetiredProducer &&
+          row.generation !== currentGeneration &&
+          retiredProducers.get(row.id) !== currentGeneration
+        ) {
+          return true;
+        }
+        if (row.pending.length > 0 || !TERMINAL.has(row.state)) {
+          return true;
+        }
+        return Object.values(row.cards ?? {}).some((card) => card.sent < card.revision);
+      };
+      const runnableByRoom = new Map<string, LifecycleObligation[]>();
+      for (const [roomId, roomRows] of byRoom) {
+        if (roomRows.some(rowNeedsWork)) {
+          runnableByRoom.set(roomId, roomRows);
+        }
+      }
+
+      return roomScheduler.schedule(runnableByRoom);
     }).finally(() => {
       scanning = undefined;
       if (scanAgain) {
