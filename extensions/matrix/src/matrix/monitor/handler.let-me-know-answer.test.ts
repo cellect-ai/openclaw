@@ -177,7 +177,7 @@ describe("Matrix let-me-know answer marking", () => {
         context.roomId,
         "$draft1",
         "The draw was funded Tuesday.",
-        expect.objectContaining({ extraContent: ANSWER }),
+        expect.objectContaining({ includeMentions: false, extraContent: ANSWER }),
       );
       expect(sendMessageMatrixMock).not.toHaveBeenCalled();
     } finally {

@@ -1057,4 +1057,62 @@ describe("conversation lifecycle, contract v2", () => {
     }
     expect(golden).toEqual(JSON.parse(fs.readFileSync(GOLDEN, "utf8")));
   });
+
+  it("immediately delivers a second decision card added at the same row revision while a room publish is in flight", async () => {
+    const firstCardStarted = Promise.withResolvers<void>();
+    const releaseFirstCard = Promise.withResolvers<void>();
+    const transport = registerConversationLifecycleTransport({
+      transportId: "test-matrix",
+      stateDir,
+      resolveBindings: () => [binding],
+      publish: async (_, event) => {
+        facts.push({ ...event });
+      },
+      publishDecision: async (_, content, transactionId) => {
+        if (transactionId.includes(":card:approval-1:1")) {
+          firstCardStarted.resolve();
+          await releaseFirstCard.promise;
+        }
+        cards.push({ content, transactionId });
+      },
+      signals: () => flags.signals,
+      decisionCards: () => flags.cards,
+      onError: (_, detail) => {
+        errors.push({ ...detail });
+      },
+    });
+    stop.push(transport.stop);
+    await transport.ready;
+
+    admit("card-run");
+    emit("card-run", "start");
+    approval("card-run", plugin("approval-1"));
+    await firstCardStarted.promise;
+
+    // Adding a second pending card while waiting on approval-1 leaves row.revision unchanged,
+    // so the room scheduler must detect the newer card revision and schedule a follow-up pass.
+    approval("card-run", plugin("approval-2"));
+    await vi.waitFor(
+      () => {
+        expect(stored()[0]?.cards).toHaveProperty("approval-2");
+      },
+      { timeout: 1_500, interval: 10 },
+    );
+    // Let the background scan reach roomScheduler.schedule while approval-1 is still active.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    releaseFirstCard.resolve();
+
+    await vi.waitFor(
+      () => {
+        expect(cards.map((card) => card.transactionId)).toEqual(
+          expect.arrayContaining([
+            expect.stringContaining(":card:approval-1:1"),
+            expect.stringContaining(":card:approval-2:1"),
+          ]),
+        );
+      },
+      { timeout: 1_500, interval: 10 },
+    );
+    expect(errors).toEqual([]);
+  });
 });

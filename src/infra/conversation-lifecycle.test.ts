@@ -884,4 +884,46 @@ describe("trusted durable conversation lifecycle", () => {
       );
     },
   );
+  it("immediately drains a second lifecycle event recorded while a publish is in flight without waiting for the 5s interval", async () => {
+    const firstPublishStarted = createDeferred<void>();
+    const releaseFirstPublish = createDeferred<void>();
+    const transport = registerConversationLifecycleTransport({
+      transportId: "test-matrix",
+      stateDir,
+      resolveBindings: () => [binding],
+      publish: async (_, event, transactionId) => {
+        if (event.runId === "run-1" && event.state === "queued") {
+          firstPublishStarted.resolve();
+          await releaseFirstPublish.promise;
+        }
+        publications.push({ ...event, transactionId });
+      },
+      onError: (_, detail) => {
+        errors.push({ ...detail });
+      },
+    });
+    stop.push(transport.stop);
+    await transport.ready;
+
+    owner("run-1");
+    await firstPublishStarted.promise;
+
+    // Record a second run in the same room and a transition while run-1's publish is in flight.
+    owner("run-2");
+    emit("run-1", "start");
+    await awaitAgentRunAdmission("run-2", getAgentRunContext("run-2"));
+
+    releaseFirstPublish.resolve();
+
+    // Must drain immediately via background wakeup — well below the 5,000ms interval.
+    await vi.waitFor(
+      () => {
+        expect(publications.map((event) => `${event.runId}:${event.state}`)).toEqual(
+          expect.arrayContaining(["run-1:queued", "run-1:running", "run-2:queued"]),
+        );
+      },
+      { timeout: 1_500, interval: 10 },
+    );
+    expect(errors).toEqual([]);
+  });
 });

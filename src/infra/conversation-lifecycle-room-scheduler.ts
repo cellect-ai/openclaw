@@ -7,6 +7,25 @@ type RoomBatch = {
 
 const MAX_ACTIVE_ROOMS = 4;
 
+function rowHasNewerWork(
+  activeRow: LifecycleObligation | undefined,
+  row: LifecycleObligation,
+): boolean {
+  if (!activeRow || row.revision > activeRow.revision) {
+    return true;
+  }
+  if (row.resultEventId && row.resultEventId !== activeRow.resultEventId) {
+    return true;
+  }
+  const activeCards = activeRow.cards;
+  for (const [approvalId, card] of Object.entries(row.cards ?? {})) {
+    if (card.revision > (activeCards?.[approvalId]?.revision ?? 0)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Bounded publication across rooms with at most one owner per room. */
 export function createLifecycleRoomScheduler(options: {
   isClosing: () => boolean;
@@ -63,8 +82,8 @@ export function createLifecycleRoomScheduler(options: {
           continue;
         }
         if (active) {
-          const revisions = new Map(active.rows.map((row) => [row.id, row.revision]));
-          if (rows.every((row) => (revisions.get(row.id) ?? -1) >= row.revision)) {
+          const activeRows = new Map(active.rows.map((row) => [row.id, row]));
+          if (rows.every((row) => !rowHasNewerWork(activeRows.get(row.id), row))) {
             continue;
           }
         }

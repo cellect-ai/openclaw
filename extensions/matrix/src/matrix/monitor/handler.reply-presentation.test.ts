@@ -274,6 +274,7 @@ describe("matrix monitor handler reply presentation", () => {
         expect.objectContaining(
           kind === "controls"
             ? {
+                includeMentions: false,
                 extraContent: {
                   "com.openclaw.presentation": expect.objectContaining({
                     type: "message.presentation",
@@ -282,7 +283,7 @@ describe("matrix monitor handler reply presentation", () => {
                   }),
                 },
               }
-            : {},
+            : { includeMentions: false },
         ),
       );
       expect(finalizeLive).not.toHaveBeenCalled();

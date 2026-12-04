@@ -235,7 +235,10 @@ export function registerMatrixPreviewDeliveryTests(harness: PreviewDeliveryHarne
       "!room:example.org",
       "$draft1",
       "Alpha",
-      expect.objectContaining({ extraContent: { [MATRIX_OPENCLAW_FINALIZED_PREVIEW_KEY]: true } }),
+      expect.objectContaining({
+        includeMentions: false,
+        extraContent: { [MATRIX_OPENCLAW_FINALIZED_PREVIEW_KEY]: true },
+      }),
     );
 
     sendSingleTextMessageMatrixMock.mockResolvedValueOnce({
@@ -253,7 +256,10 @@ export function registerMatrixPreviewDeliveryTests(harness: PreviewDeliveryHarne
       "!room:example.org",
       "$draft2",
       "Beta",
-      expect.objectContaining({ extraContent: { [MATRIX_OPENCLAW_FINALIZED_PREVIEW_KEY]: true } }),
+      expect.objectContaining({
+        includeMentions: false,
+        extraContent: { [MATRIX_OPENCLAW_FINALIZED_PREVIEW_KEY]: true },
+      }),
     );
     expect(sendMessageMatrixMock).not.toHaveBeenCalled();
     expect(redactEventMock).not.toHaveBeenCalled();

@@ -505,6 +505,7 @@ export function createMatrixReplyDispatcher(config: {
                       cfg,
                       threadId: threadTarget,
                       accountId,
+                      includeMentions: false,
                       ...(Object.keys(extraContent).length > 0 ? { extraContent } : {}),
                       streamPhase: "answer",
                     });
