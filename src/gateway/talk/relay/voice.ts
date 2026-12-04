@@ -152,6 +152,10 @@ async function projectRelayTranscriptToOwningMatrix(params: {
     to: deliveryContext.to,
     accountId: deliveryContext.accountId,
     threadId: deliveryContext.threadId ?? threadId,
+    session: {
+      agentId: params.session.sessionTarget.agentId,
+      key: params.session.sessionTarget.canonicalKey,
+    },
     payloads: [
       {
         text: params.text,
