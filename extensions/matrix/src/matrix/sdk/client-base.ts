@@ -576,7 +576,10 @@ export abstract class MatrixClientBase {
         // initRustCrypto starts backup discovery in the background. Join its
         // in-flight Rust work before stopClient closes the OlmMachine. Requests
         // are already aborted, so a completed check cannot start new network work.
-        await this.client.getCrypto()?.checkKeyBackupAndEnable().catch(noop);
+        const crypto = this.client.getCrypto();
+        if (typeof crypto?.checkKeyBackupAndEnable === "function") {
+          await crypto.checkKeyBackupAndEnable().catch(noop);
+        }
         clearInterval(this.idbPersistTimer ?? undefined);
         this.idbPersistTimer = null;
         this.idbPersistAbortController?.abort();

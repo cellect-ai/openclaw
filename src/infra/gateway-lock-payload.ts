@@ -11,10 +11,6 @@ import { managedHandoffBootSchema } from "./update-managed-service-handoff-schem
 // Sidecar mtime is the cross-namespace heartbeat; payload bytes and ownership stay immutable.
 export const GATEWAY_OWNER_HEARTBEAT_MS = 15_000;
 export const GATEWAY_OWNER_HEARTBEAT_STALE_MS = 90_000;
-// A live owner renews every 15 s and retires itself after 60 s without renewal. A holder in
-// another Linux PID namespace of the same boot that stayed silent for five times the stale
-// window is abandoned: a frozen one finds its lock replaced and loses ownership when it resumes.
-export const GATEWAY_OWNER_HEARTBEAT_ABANDONED_MS = 5 * GATEWAY_OWNER_HEARTBEAT_STALE_MS;
 
 const [uuidBoot, windowsBoot, freebsdBoot] = managedHandoffBootSchema.options;
 const host = z.string().min(1);
@@ -154,38 +150,10 @@ export function classifyGatewayLockProcessNamespace(
     }
     return "unknown";
   }
-  const namespace = classifyGatewayOwnerProcessNamespace(holder?.processNamespace, {
+  return classifyGatewayOwnerProcessNamespace(holder?.processNamespace, {
     machineIdentity: holder?.machineIdentity,
     readGatewayHeartbeat: lockPath ? () => readLockHeartbeat(lockPath) : undefined,
   });
-  return namespace === "unknown" && lockPath && isAbandonedSameBootLinuxOwner(holder, lockPath)
-    ? "dead"
-    : namespace;
-}
-
-/**
- * A container started with the Gateway's volumes has its own hostname and PID namespace, so its
- * PID cannot be probed from another container. Its owner is provably gone only when the same
- * kernel boot is still running and its renewal worker has been silent far beyond its own
- * self-retirement deadline; an unreadable heartbeat or boot identity preserves the owner.
- */
-function isAbandonedSameBootLinuxOwner(
-  holder: { processNamespace?: unknown } | null | undefined,
-  lockPath: string,
-): boolean {
-  const owner = GatewayProcessNamespaceSchema.safeParse(holder?.processNamespace).data;
-  const current = readGatewayLockProcessNamespace();
-  if (owner?.platform !== "linux" || current?.platform !== "linux") {
-    return false;
-  }
-  if (owner.identity !== current.identity) {
-    return false;
-  }
-  try {
-    return Date.now() - fs.statSync(lockPath).mtimeMs > GATEWAY_OWNER_HEARTBEAT_ABANDONED_MS;
-  } catch {
-    return false;
-  }
 }
 
 /** File locks and SQLite leases require comparable evidence of process death. */
