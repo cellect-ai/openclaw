@@ -129,11 +129,21 @@ export async function writeMatrixStateChunks<T>(
     meta: { key: string; value: T };
   },
   chunkKeyPrefix: string,
+  previousChunkKeys?: readonly string[],
 ): Promise<void> {
   for (const row of rows.chunks) {
     await store.register(row.key, row.value);
   }
   await store.register(rows.meta.key, rows.meta.value);
+  if (previousChunkKeys) {
+    const nextChunkKeys = new Set(rows.chunks.map((row) => row.key));
+    for (const key of previousChunkKeys) {
+      if (!nextChunkKeys.has(key)) {
+        await store.delete(key);
+      }
+    }
+    return;
+  }
   await pruneMatrixStateChunks(
     store,
     rows.chunks.map((row) => row.key),

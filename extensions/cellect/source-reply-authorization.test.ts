@@ -5,6 +5,7 @@ import { registerSourceReplyAuthorization } from "./source-reply-authorization.j
 const entry = vi.hoisted(() => vi.fn());
 vi.mock("openclaw/plugin-sdk/session-store-runtime", () => ({
   getSessionEntry: entry,
+  getSessionEntryAsync: async (...args: unknown[]) => entry(...args),
   sessionDeliveryOrigin: (value: unknown) => value,
 }));
 

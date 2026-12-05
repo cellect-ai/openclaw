@@ -169,6 +169,20 @@ export async function readMatrixIdbSnapshotJson(
   return snapshotJson;
 }
 
+export async function readMatrixIdbSnapshotMetaSummary(
+  storageRootDir: string,
+  stateRuntime: MatrixSnapshotStateReader = getMatrixRuntime().state,
+): Promise<{ generation: string; digest: string } | null> {
+  const store = stateRuntime.openKeyedStoreV2<MatrixIdbSnapshotRecord>(
+    openMatrixIdbSnapshotStoreOptions(storageRootDir),
+  );
+  const meta = await store.lookup(idbMetaKey());
+  if (!isIdbSnapshotMeta(meta)) {
+    return null;
+  }
+  return { generation: meta.generation, digest: meta.digest };
+}
+
 export async function readMatrixIdbSnapshotOwnerGeneration(
   storageRootDir: string,
   stateRuntime: MatrixSnapshotStateReader = getMatrixRuntime().state,
@@ -217,7 +231,7 @@ export async function writeMatrixIdbSnapshotJson(params: {
   snapshotJson: string;
   databaseCount: number;
   stateRuntime?: MatrixSnapshotStateRuntime;
-}): Promise<void> {
+}): Promise<{ generation: string; digest: string }> {
   const store = (
     params.stateRuntime ?? getMatrixRuntime().state
   ).openKeyedStoreV2<MatrixIdbSnapshotRecord>(
@@ -225,6 +239,7 @@ export async function writeMatrixIdbSnapshotJson(params: {
   );
   const rows = buildIdbSnapshotRows(params.snapshotJson, params.databaseCount);
   await writeMatrixStateChunks(store, rows, idbChunkKeyPrefix());
+  return { generation: rows.meta.value.generation, digest: rows.meta.value.digest };
 }
 
 /** An unchanged snapshot still retries cleanup interrupted after metadata publication. */

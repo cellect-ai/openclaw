@@ -8,6 +8,7 @@ import {
 const mocks = vi.hoisted(() => ({ entry: vi.fn(), list: vi.fn() }));
 vi.mock("openclaw/plugin-sdk/session-store-runtime", () => ({
   getSessionEntry: mocks.entry,
+  getSessionEntryAsync: async (...args: unknown[]) => mocks.entry(...args),
   listSessionKeys: (...args: unknown[]) =>
     mocks.list(...args).map(({ sessionKey }: { sessionKey: string }) => sessionKey),
   sessionDeliveryOrigin: (entry: { origin?: unknown } | undefined) => entry?.origin,

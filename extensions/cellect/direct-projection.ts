@@ -1,6 +1,6 @@
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import {
-  getSessionEntry,
+  getSessionEntryAsync,
   listSessionKeys,
   sessionDeliveryOrigin,
 } from "openclaw/plugin-sdk/session-store-runtime";
@@ -254,14 +254,33 @@ export async function reconcileSlackDirectProjections(
       }
     }
   }
-  const resolveIdentity = (sessionKey: string) => {
+  type ResolvedDirectIdentity = {
+    agentId: string;
+    peerSenderId: string;
+    binding: (typeof bindings)[number] | undefined;
+    accountId: string | undefined;
+    channelId: string | undefined;
+    usable: boolean;
+    fingerprint: string;
+  };
+  const bindingBySessionKey = new Map(
+    bindings.map((candidate) => [candidate.sessionKey, candidate]),
+  );
+  const identityCache = new Map<string, ResolvedDirectIdentity | undefined>();
+  const resolveIdentity = async (
+    sessionKey: string,
+  ): Promise<ResolvedDirectIdentity | undefined> => {
+    if (identityCache.has(sessionKey)) {
+      return identityCache.get(sessionKey);
+    }
     const [, agentId, rawPeer] = DIRECT_SESSION.exec(sessionKey) ?? [];
     if (!agentId || !rawPeer) {
+      identityCache.set(sessionKey, undefined);
       return undefined;
     }
     const peerSenderId = rawPeer.toUpperCase();
-    const binding = bindings.find((candidate) => candidate.sessionKey === sessionKey);
-    const entry = getSessionEntry({ agentId, sessionKey, readConsistency: "latest" });
+    const binding = bindingBySessionKey.get(sessionKey);
+    const entry = await getSessionEntryAsync({ agentId, sessionKey, readConsistency: "latest" });
     const origin = sessionDeliveryOrigin(entry);
     const accountId = binding?.sourceAccountId ?? origin?.accountId;
     const channelId = binding?.sourceAccountId
@@ -273,7 +292,7 @@ export async function reconcileSlackDirectProjections(
         candidate.match.accountId === accountId &&
         (!candidate.match.peer || candidate.match.peer.id.toUpperCase() === peerSenderId),
     );
-    return {
+    const resolved: ResolvedDirectIdentity = {
       agentId,
       peerSenderId,
       binding,
@@ -288,25 +307,33 @@ export async function reconcileSlackDirectProjections(
         binding?.roomId ?? null,
       ]),
     };
+    identityCache.set(sessionKey, resolved);
+    return resolved;
   };
   // Due work: never snapshotted since start, a transient failure whose backoff
   // has expired, or a deterministic failure whose inputs have since changed.
-  const retryDue = (sessionKey: string) => {
+  const retryDue = async (sessionKey: string) => {
     const failed = backlog?.failed.get(sessionKey);
     if (!failed) {
       return true;
     }
     return failed.identity !== undefined
-      ? resolveIdentity(sessionKey)?.fingerprint !== failed.identity
+      ? (await resolveIdentity(sessionKey))?.fingerprint !== failed.identity
       : Date.now() >= failed.retryAt;
   };
-  const due = () =>
-    backlog
-      ? sessionKeys.filter(
-          (sessionKey) => !backlog.reconciled.has(sessionKey) && retryDue(sessionKey),
-        )
-      : [];
-  const pending = due();
+  const due = async () => {
+    if (!backlog) {
+      return [];
+    }
+    const result: string[] = [];
+    for (const sessionKey of sessionKeys) {
+      if (!backlog.reconciled.has(sessionKey) && (await retryDue(sessionKey))) {
+        result.push(sessionKey);
+      }
+    }
+    return result;
+  };
+  const pending = await due();
   const scheduled =
     prioritySessionKey && sessions.has(prioritySessionKey)
       ? [prioritySessionKey]
@@ -363,11 +390,11 @@ export async function reconcileSlackDirectProjections(
     if (!agentId || !rawPeer) {
       continue;
     }
-    const binding = bindings.find((candidate) => candidate.sessionKey === sessionKey);
-    let identity: ReturnType<typeof resolveIdentity>;
+    const binding = bindingBySessionKey.get(sessionKey);
+    let identity: ResolvedDirectIdentity | undefined;
     let enteredPublisher = false;
     try {
-      identity = resolveIdentity(sessionKey);
+      identity = await resolveIdentity(sessionKey);
       const { peerSenderId, accountId, channelId } = identity ?? {};
       if (!identity?.usable || !peerSenderId || !accountId || !channelId) {
         throw new DirectIdentityUnavailable(identity?.fingerprint ?? "");
@@ -465,6 +492,6 @@ export async function reconcileSlackDirectProjections(
       );
     }
   }
-  report.pending = due().length;
+  report.pending = (await due()).length;
   return report;
 }

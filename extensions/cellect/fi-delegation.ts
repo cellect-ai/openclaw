@@ -7,6 +7,12 @@ import { mintedRequesterEmail } from "./requester-proof.js";
 import { postReviewGrant } from "./review-grant-retry.js";
 import { reviewRunAgent, reviewToolAttestation } from "./review-requester.js";
 import { shadowToolAttestation } from "./shadow-requester.js";
+import {
+  parseMatrixAccountEnvironments,
+  rememberWebchatContext,
+  webchatContextToken,
+} from "./webchat-context.js";
+export { rememberWebchatContext };
 
 export {
   mintedRequesterEmail,
@@ -239,18 +245,11 @@ export function matrixConnection(
   if (!accountId) {
     return undefined;
   }
-  let environments: unknown;
-  try {
-    environments = JSON.parse(process.env.FI_THREADS_ENV_BY_ACCOUNT ?? "{}");
-  } catch {
+  const environments = parseMatrixAccountEnvironments();
+  if (!environments) {
     return undefined;
   }
-  if (!environments || typeof environments !== "object" || Array.isArray(environments)) {
-    return undefined;
-  }
-  const environment = Object.hasOwn(environments, accountId)
-    ? (environments as Record<string, unknown>)[accountId]
-    : undefined;
+  const environment = Object.hasOwn(environments, accountId) ? environments[accountId] : undefined;
   return typeof environment === "string"
     ? (config.matrixEnvironments[environment] ?? (environment === "prod" ? config : undefined))
     : undefined;
@@ -359,35 +358,6 @@ export function brokerToken(
   );
 }
 
-/**
- * Webchat turns carry no gateway-verified person. The Fi widget embeds the
- * Fi-signed context credential it minted for the signed-in user; the gateway
- * remembers the latest one seen on each webchat session and Fi verifies it.
- */
-const webchatContextTokens = new Map<string, { token: string; seenAt: number }>();
-const WEBCHAT_CONTEXT_TTL_MS = 60 * 60 * 1000;
-const FI_CONTEXT_TOKEN =
-  /"type"\s*:\s*"fi_context"[\s\S]{0,4000}?"token"\s*:\s*"([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)"|"token"\s*:\s*"([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)"[\s\S]{0,4000}?"type"\s*:\s*"fi_context"/;
-
-export function rememberWebchatContext(sessionKey: string | undefined, content: string): void {
-  if (!sessionKey || !content) {
-    return;
-  }
-  const match = FI_CONTEXT_TOKEN.exec(content);
-  const token = match?.[1] ?? match?.[2];
-  if (token) {
-    webchatContextTokens.set(sessionKey, { token, seenAt: Date.now() });
-  }
-}
-
-function webchatContextToken(sessionKey: string | undefined): string | undefined {
-  const entry = sessionKey ? webchatContextTokens.get(sessionKey) : undefined;
-  if (!entry || Date.now() - entry.seenAt > WEBCHAT_CONTEXT_TTL_MS) {
-    return undefined;
-  }
-  return entry.token;
-}
-
 export type RequesterIdentity =
   | { channel: "slack"; requesterSenderId: string }
   | { channel: "matrix"; requesterMatrixUserId: string }
@@ -423,7 +393,7 @@ export function requesterIdentity(context: OpenClawPluginToolContext): Requester
     return { channel: "matrix", requesterMatrixUserId: sender };
   }
   if (context.messageChannel === "webchat") {
-    const token = webchatContextToken(context.sessionKey);
+    const token = webchatContextToken(context.sessionKey, context.runId);
     return token ? { channel: "webchat", appContextToken: token } : null;
   }
   return null;

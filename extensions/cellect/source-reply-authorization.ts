@@ -1,5 +1,8 @@
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
-import { getSessionEntry, sessionDeliveryOrigin } from "openclaw/plugin-sdk/session-store-runtime";
+import {
+  getSessionEntryAsync,
+  sessionDeliveryOrigin,
+} from "openclaw/plugin-sdk/session-store-runtime";
 
 type Source = {
   provider: string;
@@ -40,7 +43,7 @@ export function registerSourceReplyAuthorization(
     if (!agentId || !kind || !nativeId) {
       throw new Error("Unsupported source session");
     }
-    const entry = getSessionEntry({
+    const entry = await getSessionEntryAsync({
       agentId,
       sessionKey: params.targetSessionKey,
       readConsistency: "latest",

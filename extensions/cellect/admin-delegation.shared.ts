@@ -50,6 +50,39 @@ export const SOURCE_REPLY_TTL_MS = 5 * 60 * 1000;
  */
 export const MAX_HOLD_MS = 15 * 60 * 1000;
 
+export function sameKey(value: unknown, expected: string): boolean {
+  return typeof value === "string" && value.toLowerCase() === expected.toLowerCase();
+}
+
+export function releaseSandboxCustodyCall(
+  custody: Map<string, Custody>,
+  event: { runId: string; data: Record<string, unknown> },
+): void {
+  const callId = event.data.toolCallId;
+  if (typeof callId !== "string") {
+    return;
+  }
+  const key = JSON.stringify([event.runId, callId]);
+  for (const [sandbox, holder] of custody) {
+    const call = holder.calls.get(key);
+    if (
+      !call ||
+      !sameKey(event.data.sessionKey, call.sessionKey) ||
+      !sameKey(event.data.agentId, call.agentId)
+    ) {
+      continue;
+    }
+    holder.calls.delete(key);
+    holder.expiresAt = Math.max(
+      0,
+      ...[...holder.calls.values()].map((pending) => pending.expiresAt),
+    );
+    if (holder.expiresAt <= Date.now()) {
+      custody.delete(sandbox);
+    }
+  }
+}
+
 /**
  * Shown to whoever reaches a sandbox that still holds another person's token:
  * when it frees, never whose it is. "Retry later" with no time made agents

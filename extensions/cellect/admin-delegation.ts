@@ -23,6 +23,7 @@ import {
   remember,
   type Run,
   continuationCurrent,
+  releaseSandboxCustodyCall,
   type Inbound,
 } from "./admin-delegation.shared.js";
 import { createAdminMailRequesterOwner } from "./admin-mail-requester-owner.js";
@@ -45,6 +46,7 @@ import {
 } from "./projected-matrix-runs.js";
 import type { RequesterProofReader } from "./requester-proof.js";
 import { isSlackOperatorEvent, slackOperatorArrivalProof } from "./slack-operator-turn.js";
+import { snapshotWebchatContextForRun } from "./webchat-context.js";
 
 /**
  * The requester's own Fi token for one admin-agent shell command.
@@ -200,29 +202,7 @@ export function registerAdminDelegation(
     streams: ["lifecycle", "sandbox_process"],
     handle(event) {
       if (event.stream === "sandbox_process" && event.data.phase === "cleanup-complete") {
-        const callId = event.data.toolCallId;
-        if (typeof callId !== "string") {
-          return;
-        }
-        const key = JSON.stringify([event.runId, callId]);
-        for (const [sandbox, holder] of custody) {
-          const call = holder.calls.get(key);
-          if (
-            !call ||
-            event.data.sessionKey !== call.sessionKey ||
-            event.data.agentId !== call.agentId
-          ) {
-            continue;
-          }
-          holder.calls.delete(key);
-          holder.expiresAt = Math.max(
-            0,
-            ...[...holder.calls.values()].map((pending) => pending.expiresAt),
-          );
-          if (holder.expiresAt <= Date.now()) {
-            custody.delete(sandbox);
-          }
-        }
+        releaseSandboxCustodyCall(custody, event);
         return;
       }
       if (
@@ -340,6 +320,9 @@ export function registerAdminDelegation(
   api.on(
     "before_agent_reply",
     (_event, context) => {
+      if (context.channel === "webchat") {
+        snapshotWebchatContextForRun(context.sessionKey, context.runId);
+      }
       const config = configFromRuntime(api);
       const sessionKey = context.sessionKey?.toLowerCase();
       const runId = context.runId;
@@ -750,12 +733,12 @@ export function registerAdminDelegation(
    */
   const steerGate = (message: Inbound, queue = false): boolean => {
     try {
-      if (configFromRuntime(api).crossChannelCustody !== true) {
-        return queue;
-      }
       const session = adminSession(message);
       if (!session || (message.channel !== "matrix" && message.channel !== "slack")) {
         return queue;
+      }
+      if (!queue && configFromRuntime(api).crossChannelCustody !== true) {
+        return false;
       }
       // A consult stands on its own voice proof: it is never queued.
       if (talkConsultSender(session.adminAgentId, session.sessionKey, message)) {
@@ -767,8 +750,8 @@ export function registerAdminDelegation(
         return queue;
       }
       const live = [...runs.values()].filter((run) => run.sessionKey === session.sessionKey);
-      if (live.length === 0) {
-        return queue;
+      if (!queue && live.length === 0) {
+        return false;
       }
       const requester = inboundRequester(session.sessionKey, message);
       const incoming = requester ? JSON.stringify(requester) : undefined;

@@ -4,10 +4,12 @@ import { IDBFactory, indexedDB as fakeIndexedDB } from "fake-indexeddb";
 import { isStringArray } from "openclaw/plugin-sdk/collection-input-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { withFileLock } from "openclaw/plugin-sdk/file-lock";
+import { sha256Hex as digestText } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getMatrixRuntime } from "../../runtime.js";
 import {
   readMatrixIdbSnapshotJson,
+  readMatrixIdbSnapshotMetaSummary,
   pruneMatrixIdbSnapshotChunks,
   type MatrixSnapshotStateRuntime,
   writeMatrixIdbSnapshotJson,
@@ -306,6 +308,7 @@ export async function restoreIdbFromDisk(
       return true;
     });
   } catch (err) {
+    verifiedIdbSnapshots.delete(path.resolve(resolvedPath));
     if (err instanceof MatrixIdbSnapshotMigrationRequiredError) {
       throw err;
     }
@@ -317,6 +320,8 @@ export async function restoreIdbFromDisk(
   }
 }
 
+const verifiedIdbSnapshots = new Map<string, { generation: string; digest: string }>();
+
 export async function persistIdbToDisk(params?: {
   // Production callers pass MatrixStoragePaths.idbSnapshotPath; explicit paths only isolate tests.
   snapshotPath?: string;
@@ -326,6 +331,7 @@ export async function persistIdbToDisk(params?: {
   stateRuntime?: MatrixSnapshotStateRuntime;
 }): Promise<void> {
   const snapshotPath = params?.snapshotPath ?? resolveDefaultIdbSnapshotPath();
+  const resolvedSnapshotPath = path.resolve(snapshotPath);
   let callbackStarted = false;
   try {
     const stateRuntime = params?.stateRuntime ?? getMatrixRuntime().state;
@@ -334,25 +340,52 @@ export async function persistIdbToDisk(params?: {
     await withFileLock(snapshotPath, MATRIX_IDB_SNAPSHOT_LOCK_OPTIONS, async () => {
       callbackStarted = true;
       const storageRootDir = path.dirname(snapshotPath);
-      const previousJson = (await readCanonicalSnapshot(snapshotPath, stateRuntime))?.snapshotJson;
+      throwIfLegacySnapshotNeedsDoctor(snapshotPath);
+      let previousDigest: string | undefined;
+      const verified = verifiedIdbSnapshots.get(resolvedSnapshotPath);
+      if (verified) {
+        const currentMeta = await readMatrixIdbSnapshotMetaSummary(storageRootDir, stateRuntime);
+        if (
+          currentMeta &&
+          currentMeta.generation === verified.generation &&
+          currentMeta.digest === verified.digest
+        ) {
+          previousDigest = currentMeta.digest;
+        } else {
+          verifiedIdbSnapshots.delete(resolvedSnapshotPath);
+        }
+      }
+      if (previousDigest === undefined) {
+        const canonical = await readCanonicalSnapshot(snapshotPath, stateRuntime);
+        if (canonical) {
+          previousDigest = digestText(canonical.snapshotJson);
+          const currentMeta = await readMatrixIdbSnapshotMetaSummary(storageRootDir, stateRuntime);
+          if (currentMeta && currentMeta.digest === previousDigest) {
+            verifiedIdbSnapshots.set(resolvedSnapshotPath, currentMeta);
+          }
+        }
+      }
       const snapshot = await dumpIndexedDatabases(params?.databasePrefix);
       if (params?.abortSignal?.aborted || snapshot.length === 0) {
         return;
       }
       const snapshotJson = JSON.stringify(snapshot);
-      if (previousJson === snapshotJson) {
+      const nextDigest = digestText(snapshotJson);
+      if (previousDigest === nextDigest) {
         await pruneMatrixIdbSnapshotChunks(storageRootDir, stateRuntime);
         return;
       }
       // Once publication begins, finish every row and cleanup before releasing the lock.
-      await writeMatrixIdbSnapshotJson({
+      const written = await writeMatrixIdbSnapshotJson({
         storageRootDir,
         snapshotJson,
         databaseCount: snapshot.length,
         stateRuntime,
       });
+      verifiedIdbSnapshots.set(resolvedSnapshotPath, written);
     });
   } catch (err) {
+    verifiedIdbSnapshots.delete(resolvedSnapshotPath);
     if (err instanceof MatrixIdbSnapshotMigrationRequiredError) {
       throw err;
     }

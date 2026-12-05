@@ -1,6 +1,6 @@
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import {
-  getSessionEntry,
+  getSessionEntryAsync,
   listSessionKeys,
   sessionDeliveryOrigin,
 } from "openclaw/plugin-sdk/session-store-runtime";
@@ -110,7 +110,7 @@ export async function verifyDetachedProjectionOrigin(
   if (!params.detachedSource) {
     throw new Error("Detached source required");
   }
-  const entry = getSessionEntry({
+  const entry = await getSessionEntryAsync({
     agentId: sourceIdentity.agentId,
     sessionKey: params.sessionKey,
     readConsistency: "latest",
@@ -144,14 +144,18 @@ export async function verifyDetachedProjectionOrigin(
  * source account, else the parent session's delivery account, and only when a
  * configured binding still admits it for this agent and channel.
  */
-export function resolveDetachedRoomAccount(
+export async function resolveDetachedRoomAccount(
   configured: readonly ConfiguredBinding[],
   binding: ProjectionInventoryBinding,
-): { accountId?: string; allowed: boolean } {
+): Promise<{ accountId?: string; allowed: boolean }> {
   const source = binding.externalSource;
   const agentId = PARENT.exec(binding.sessionKey)?.[1];
   const entry = agentId
-    ? getSessionEntry({ agentId, sessionKey: binding.sessionKey, readConsistency: "latest" })
+    ? await getSessionEntryAsync({
+        agentId,
+        sessionKey: binding.sessionKey,
+        readConsistency: "latest",
+      })
     : undefined;
   const accountId = binding.sourceAccountId ?? sessionDeliveryOrigin(entry)?.accountId;
   const allowed = configured.some(
@@ -405,7 +409,7 @@ export function createDetachedProjectionReconciler(
         continue;
       }
       signal.throwIfAborted();
-      const { accountId, allowed } = resolveDetachedRoomAccount(configured, binding);
+      const { accountId, allowed } = await resolveDetachedRoomAccount(configured, binding);
       try {
         if (!allowed || !accountId) {
           throw new Error("Detached parent unavailable");

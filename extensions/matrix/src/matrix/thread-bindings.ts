@@ -133,26 +133,27 @@ function toPluginJsonValue<T>(value: T): T {
   return JSON.parse(serialized) as T;
 }
 
-async function persistBindingsSnapshot(params: {
+async function persistBindingsDelta(params: {
   runtime: PluginRuntime;
   accountId: string;
   bindings: MatrixThreadBindingRecord[];
+  committedBindings: ReadonlyMap<string, MatrixThreadBindingRecord>;
   assertCurrent?: () => void;
   env?: NodeJS.ProcessEnv;
   stateDir?: string;
 }): Promise<MatrixThreadBindingRecord[]> {
   const store = createThreadBindingStore(params);
-  const liveKeys = new Set(params.bindings.map((record) => buildThreadBindingStoreKey(record)));
-  for (const entry of await store.entries()) {
-    const record = normalizeBindingRecord(entry.value, params.accountId);
-    if (record && !liveKeys.has(entry.key)) {
-      await store.delete(entry.key);
+  const nextByKey = new Map(params.bindings.map((record) => [resolveBindingKey(record), record]));
+  for (const [key, previous] of params.committedBindings) {
+    if (!nextByKey.has(key)) {
+      await store.delete(buildThreadBindingStoreKey(previous));
     }
   }
-  // The persistence queue captures these records after earlier touches have settled.
-  for (const record of params.bindings) {
-    const key = buildThreadBindingStoreKey(record);
-    await store.register(key, toPluginJsonValue(record));
+  // Only persist records whose object identity changed since last committed write.
+  for (const [key, record] of nextByKey) {
+    if (params.committedBindings.get(key) !== record) {
+      await store.register(buildThreadBindingStoreKey(record), toPluginJsonValue(record));
+    }
   }
   return params.bindings;
 }
@@ -204,6 +205,14 @@ export async function createMatrixThreadBindingManager(params: {
   }
 
   const committedBindings = new Map(loaded.map((record) => [resolveBindingKey(record), record]));
+  let tokenStorageClaimed = false;
+  const claimTokenStorageOnce = async () => {
+    if (tokenStorageClaimed) {
+      return;
+    }
+    await claimCurrentTokenStorageState({ rootDir: sqliteStateDir });
+    tokenStorageClaimed = true;
+  };
   let persistQueue: Promise<void> = Promise.resolve();
   const publishCommittedBindings = (
     committed: MatrixThreadBindingRecord[],
@@ -234,10 +243,11 @@ export async function createMatrixThreadBindingManager(params: {
     assertCurrent: () => void,
   ) => {
     try {
-      const committed = await persistBindingsSnapshot({
+      const committed = await persistBindingsDelta({
         runtime,
         accountId: params.accountId,
         bindings,
+        committedBindings,
         env: params.env,
         stateDir: sqliteStateDir,
         assertCurrent,
@@ -282,7 +292,7 @@ export async function createMatrixThreadBindingManager(params: {
         const snapshot = listBindingsForAccount(params.accountId);
         const committed = await persistSnapshot(snapshot, snapshot, assertManagerCurrent);
         publishCommittedBindings(committed, snapshot);
-        await claimCurrentTokenStorageState({ rootDir: sqliteStateDir });
+        await claimTokenStorageOnce();
       });
     persistQueue = next;
     return next;
@@ -392,7 +402,7 @@ export async function createMatrixThreadBindingManager(params: {
         };
         const committed = await persistSnapshot(next, before, assertCurrent);
         publishCommittedBindings(committed, before);
-        await claimCurrentTokenStorageState({ rootDir: sqliteStateDir });
+        await claimTokenStorageOnce();
         return committed;
       });
     persistQueue = operation.then(() => {});

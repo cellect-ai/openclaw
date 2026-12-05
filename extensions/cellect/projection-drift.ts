@@ -294,7 +294,11 @@ export async function runProjectionDriftPass(params: {
   budget: number;
   configured: Parameters<typeof resolveDetachedRoomAccount>[0];
   active: () => boolean;
-  channelAccount: (agentId: string, channelId: string, sessionKey: string) => string | undefined;
+  channelAccount: (
+    agentId: string,
+    channelId: string,
+    sessionKey: string,
+  ) => Promise<string | undefined> | string | undefined;
   publish: (
     params: Pick<
       ChannelProjectionParams,
@@ -345,13 +349,13 @@ export async function runProjectionDriftPass(params: {
     const lane = detachedSource ? "detached" : "channel";
     try {
       const detached = detachedSource
-        ? resolveDetachedRoomAccount(params.configured, binding)
+        ? await resolveDetachedRoomAccount(params.configured, binding)
         : undefined;
       const accountId = detached
         ? detached.allowed
           ? detached.accountId
           : undefined
-        : params.channelAccount(thread?.[1] ?? "", thread?.[2] ?? "", binding.sessionKey);
+        : await params.channelAccount(thread?.[1] ?? "", thread?.[2] ?? "", binding.sessionKey);
       if (!accountId) {
         throw new Error("Slack source account unavailable");
       }

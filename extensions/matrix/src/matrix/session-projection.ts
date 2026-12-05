@@ -323,79 +323,26 @@ export async function createMatrixSessionProjection(params: {
           readOnly: params.readOnly,
           existing,
         });
-        if (
-          existing &&
-          (existing.metadata?.boundBy !== SOURCE_AUTHORIZED_PROJECTION ||
-            existing.metadata?.sourceReplyAuthorization !== params.sourceReplyAuthorization)
-        ) {
-          existing = await bindingService.bind({
-            targetSessionKey,
-            targetKind: "session",
-            placement: "current",
-            conversation: existing.conversation,
-            metadata: {
-              ...existing.metadata,
-              agentId,
-              label,
-              boundBy: SOURCE_AUTHORIZED_PROJECTION,
-              ...authorizedSource,
-              // A metadata-only rebind of an existing thread must not re-post
-              // the binder's "session active" intro into the transcript.
-              introText: false,
-              idleTimeoutMs: 0,
-              maxAgeMs: 0,
-            },
-          });
-        }
       }
-      if (existing && environment) {
+      if (existing) {
         if (
-          (existing.metadata?.environment && existing.metadata.environment !== environment) ||
-          (existing.metadata?.projectedConversationId &&
-            existing.metadata.projectedConversationId !== conversationId)
+          environment &&
+          ((existing.metadata?.environment && existing.metadata.environment !== environment) ||
+            (existing.metadata?.projectedConversationId &&
+              existing.metadata.projectedConversationId !== conversationId))
         ) {
           throw new ProjectionError(
             "ownership_changed",
             "Projection conversation ownership cannot change",
           );
         }
-        if (!existing.metadata?.environment) {
-          existing = await bindingService.bind({
-            targetSessionKey,
-            targetKind: "session",
-            placement: "current",
-            conversation: existing.conversation,
-            metadata: {
-              ...existing.metadata,
-              environment,
-              projectedConversationId: conversationId,
-              introText: false,
-            },
-          });
-        }
-      }
-      if (existing && params.sourceActorId) {
         if (
+          params.sourceActorId &&
           existing.metadata?.sourceActorId &&
           existing.metadata.sourceActorId !== params.sourceActorId
         ) {
           throw new ProjectionError("ownership_changed", "Projection source actor cannot change");
         }
-        if (!existing.metadata?.sourceActorId) {
-          existing = await bindingService.bind({
-            targetSessionKey,
-            targetKind: "session",
-            placement: "current",
-            conversation: existing.conversation,
-            metadata: {
-              ...existing.metadata,
-              sourceActorId: params.sourceActorId,
-              introText: false,
-            },
-          });
-        }
-      }
-      if (existing) {
         if (
           params.sourceDetached &&
           JSON.stringify(existing.metadata?.externalSource) !== JSON.stringify(externalSource)
@@ -414,31 +361,66 @@ export async function createMatrixSessionProjection(params: {
           );
         }
         if (
+          params.readOnly === true &&
+          existing.metadata?.boundBy !== "session-projection-read-only"
+        ) {
+          throw new ProjectionError("readonly_conflict", "Existing projection is writable");
+        }
+        const needsAuthUpgrade = Boolean(
+          params.sourceReplyAuthorization &&
+          authorizedSource &&
+          (existing.metadata?.boundBy !== SOURCE_AUTHORIZED_PROJECTION ||
+            existing.metadata?.sourceReplyAuthorization !== params.sourceReplyAuthorization),
+        );
+        const needsEnvironment = Boolean(environment && !existing.metadata?.environment);
+        const needsSourceActor = Boolean(params.sourceActorId && !existing.metadata?.sourceActorId);
+        const needsDirectUpgrade = Boolean(
           params.sourceDirect &&
           !params.readOnly &&
           !params.sourceReplyAuthorization &&
-          existing.metadata?.boundBy !== "session-projection-slack-direct"
-        ) {
+          existing.metadata?.boundBy !== "session-projection-slack-direct",
+        );
+        if (needsAuthUpgrade || needsEnvironment || needsSourceActor || needsDirectUpgrade) {
           existing = await bindingService.bind({
             targetSessionKey,
             targetKind: "session",
             placement: "current",
             conversation: existing.conversation,
-            metadata: {
-              agentId,
-              label,
-              boundBy: "session-projection-slack-direct",
-              introText: SOURCE_HISTORY_SYNCHRONIZED_NOTICE,
-              idleTimeoutMs: 0,
-              maxAgeMs: 0,
-            },
+            metadata: needsDirectUpgrade
+              ? {
+                  ...existing.metadata,
+                  ...(needsEnvironment
+                    ? { environment, projectedConversationId: conversationId }
+                    : {}),
+                  ...(needsSourceActor ? { sourceActorId: params.sourceActorId } : {}),
+                  agentId,
+                  label,
+                  boundBy: "session-projection-slack-direct",
+                  introText: SOURCE_HISTORY_SYNCHRONIZED_NOTICE,
+                  idleTimeoutMs: 0,
+                  maxAgeMs: 0,
+                }
+              : {
+                  ...existing.metadata,
+                  ...(needsAuthUpgrade
+                    ? {
+                        agentId,
+                        label,
+                        boundBy: SOURCE_AUTHORIZED_PROJECTION,
+                        ...authorizedSource,
+                        idleTimeoutMs: 0,
+                        maxAgeMs: 0,
+                      }
+                    : {}),
+                  ...(needsEnvironment
+                    ? { environment, projectedConversationId: conversationId }
+                    : {}),
+                  ...(needsSourceActor ? { sourceActorId: params.sourceActorId } : {}),
+                  // A metadata-only rebind of an existing thread must not re-post
+                  // the binder's "session active" intro into the transcript.
+                  introText: false,
+                },
           });
-        }
-        if (
-          params.readOnly === true &&
-          existing.metadata?.boundBy !== "session-projection-read-only"
-        ) {
-          throw new ProjectionError("readonly_conflict", "Existing projection is writable");
         }
         // Retry callers may race the original hook or arrive after a prior
         // bind. The narrow in-process reservation and durable delivery key

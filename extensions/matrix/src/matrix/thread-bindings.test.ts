@@ -998,7 +998,7 @@ describe("matrix thread bindings", () => {
               ...store,
               entries: async () => {
                 reads += 1;
-                if (reads > 1) {
+                if (failure === "failed-reconciliation") {
                   throw new Error("durable reconciliation unavailable");
                 }
                 return await store.entries();
@@ -1030,7 +1030,7 @@ describe("matrix thread bindings", () => {
         release.resolve();
         await Promise.all([failedMutation, failedQueued, failedStop]);
         trackedManagers.delete(manager);
-        expect(reads).toBe(failure === "unknown-write" ? 1 : 2);
+        expect(reads).toBe(failure === "unknown-write" ? 0 : 1);
         expect(
           getSessionBindingService().getCapabilities(currentThreadConversation()),
         ).toMatchObject({

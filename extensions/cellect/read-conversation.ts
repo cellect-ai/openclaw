@@ -9,6 +9,7 @@ import { Type } from "typebox";
 import { brokerToken, configFromRuntime, FI_ADMIN_DELEGATION_AGENT_ID } from "./fi-delegation.js";
 import type { RequesterProofReader } from "./requester-proof.js";
 import { isTool } from "./tool-aliases.js";
+import { releaseWebchatContextForRun } from "./webchat-context.js";
 
 /**
  * `threads_read` (formerly `read_conversation`): read another Fi conversation for the verified sender of
@@ -270,6 +271,7 @@ export function registerReadConversationCap(api: OpenClawPluginApi) {
   api.on("agent_end", (_event, context) => {
     if (context.runId) {
       counts.delete(context.runId);
+      releaseWebchatContextForRun(context.runId);
     }
   });
   return (toolName: string, context: PluginHookToolContext) => {

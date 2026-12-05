@@ -8,6 +8,7 @@ vi.mock("openclaw/plugin-sdk/session-store-runtime", () => ({
   listSessionKeys: (...args: unknown[]) =>
     mocks.list(...args).map(({ sessionKey }: { sessionKey: string }) => sessionKey),
   getSessionEntry: mocks.get,
+  getSessionEntryAsync: async (...args: unknown[]) => mocks.get(...args),
   sessionDeliveryOrigin: (entry: unknown) => entry,
 }));
 afterEach(() => {

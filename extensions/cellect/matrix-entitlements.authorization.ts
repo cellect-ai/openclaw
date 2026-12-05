@@ -210,22 +210,28 @@ export function createMatrixEntitlementAuthorization(
           throw new Error(UNAVAILABLE);
         }
         const wasPrivateSoleHuman = turn.privateSoleHuman;
-        turn.privateSoleHuman = false;
         noteChecked(turn.sessionKey);
-        const response = await requestAuthorization(turn, policy, abortSignal);
-        if (!response.ok) {
-          throw new Error(response.status === 403 ? DENIED : UNAVAILABLE);
-        }
-        const result: unknown = await response.json();
-        turn.continuation?.assertCurrent();
-        assertCurrent();
-        abortSignal?.throwIfAborted();
-        if (!isAuthorizedProof(api, turn, result)) {
-          throw new Error(UNAVAILABLE);
+        let result: unknown;
+        try {
+          const response = await requestAuthorization(turn, policy, abortSignal);
+          if (!response.ok) {
+            throw new Error(response.status === 403 ? DENIED : UNAVAILABLE);
+          }
+          result = await response.json();
+          turn.continuation?.assertCurrent();
+          assertCurrent();
+          abortSignal?.throwIfAborted();
+          if (!isAuthorizedProof(api, turn, result)) {
+            throw new Error(UNAVAILABLE);
+          }
+        } catch (error) {
+          turn.privateSoleHuman = false;
+          throw error;
         }
         noteAuthorship(turn, result);
-        turn.privateSoleHuman = isPrivateSoleHuman(result) && parentPrivate(turn);
-        if (wasPrivateSoleHuman && !turn.privateSoleHuman) {
+        const nextPrivate = isPrivateSoleHuman(result) && parentPrivate(turn);
+        turn.privateSoleHuman = nextPrivate;
+        if (wasPrivateSoleHuman && !nextPrivate) {
           throw new Error(AUDIENCE_CHANGED);
         }
         return result;
@@ -238,13 +244,16 @@ export function createMatrixEntitlementAuthorization(
     requester?: { workspaceId: string; resolve: (senderId: string) => void },
     abortSignal?: AbortSignal,
   ): Promise<AuthorizationFailure | undefined> => {
-    // Only a successful check re-establishes the audience; failures leave it unknown.
-    turn.privateSoleHuman = false;
+    const fail = (failure: AuthorizationFailure): AuthorizationFailure => {
+      // Only a successful check re-establishes the audience; failures leave it unknown.
+      turn.privateSoleHuman = false;
+      return failure;
+    };
     noteChecked(turn.sessionKey);
     try {
       turn.continuation?.assertCurrent();
       if (!hasAuthorizationScope(configFromRuntime(api), turn.agentId)) {
-        return UNAVAILABLE;
+        return fail(UNAVAILABLE);
       }
       const response = await requestAuthorization(
         turn,
@@ -253,10 +262,10 @@ export function createMatrixEntitlementAuthorization(
         Boolean(requester),
       );
       if (response.status === 403) {
-        return DENIED;
+        return fail(DENIED);
       }
       if (!response.ok) {
-        return UNAVAILABLE;
+        return fail(UNAVAILABLE);
       }
       const result: unknown = await response.json();
       turn.continuation?.assertCurrent();
@@ -269,10 +278,10 @@ export function createMatrixEntitlementAuthorization(
         "respond" in result &&
         result.respond === false
       ) {
-        return SILENT;
+        return fail(SILENT);
       }
       if (!isAuthorizedProof(api, turn, result)) {
-        return UNAVAILABLE;
+        return fail(UNAVAILABLE);
       }
       turn.orgId = result.orgId;
       if ("operatorTurn" in result && result.operatorTurn === true) turn.operatorTurn = true;
@@ -304,13 +313,13 @@ export function createMatrixEntitlementAuthorization(
           !("workspaceId" in identity) ||
           identity.workspaceId !== requester.workspaceId
         ) {
-          return UNAVAILABLE;
+          return fail(UNAVAILABLE);
         }
         requester.resolve(identity.slackUserId);
       }
       return undefined;
     } catch {
-      return UNAVAILABLE;
+      return fail(UNAVAILABLE);
     }
   };
 

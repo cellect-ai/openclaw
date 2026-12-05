@@ -335,6 +335,8 @@ export async function hasMatrixSyncCacheStateInStore(params: {
   return Boolean((await readPersistedStoreFromStore(params))?.savedSync);
 }
 
+const lastSyncCacheChunkKeys = new Map<string, string[]>();
+
 export async function writeMatrixSyncCacheStateToStore(params: {
   storageRootDir: string;
   payload: PersistedMatrixSyncStore;
@@ -342,8 +344,13 @@ export async function writeMatrixSyncCacheStateToStore(params: {
   beforeCleanPublish?: () => Promise<void>;
 }): Promise<void> {
   const { storageRootDir, store, payload } = params;
+  const resolvedRoot = path.resolve(storageRootDir);
   const rows = buildSyncCacheRows(payload);
-  return syncCacheOperations.enqueue(path.resolve(storageRootDir), async () => {
+  return syncCacheOperations.enqueue(resolvedRoot, async () => {
+    // After the first full prune cleans any crash-orphaned chunks, subsequent
+    // generations delete only the previous generation's exact keys instead of
+    // deserializing 2x tens of MB via store.entries().
+    const previousChunkKeys = lastSyncCacheChunkKeys.get(resolvedRoot);
     // Publish the snapshot unclean first. Its chunks and token-storage ownership
     // must both settle before this same generation can become shutdown evidence.
     await writeMatrixStateChunks(
@@ -356,6 +363,11 @@ export async function writeMatrixSyncCacheStateToStore(params: {
         },
       },
       SYNC_CACHE_CHUNK_PREFIX,
+      previousChunkKeys,
+    );
+    lastSyncCacheChunkKeys.set(
+      resolvedRoot,
+      rows.chunks.map((row) => row.key),
     );
     if (payload.cleanShutdown) {
       await params.beforeCleanPublish?.();
@@ -381,7 +393,9 @@ export async function deleteMatrixSyncCacheStateFromStore(params: {
   store: MatrixSyncCacheAsyncStore;
 }): Promise<void> {
   const { storageRootDir, store } = params;
-  return syncCacheOperations.enqueue(path.resolve(storageRootDir), async () => {
+  const resolvedRoot = path.resolve(storageRootDir);
+  return syncCacheOperations.enqueue(resolvedRoot, async () => {
+    lastSyncCacheChunkKeys.delete(resolvedRoot);
     await store.delete(SYNC_CACHE_META_KEY);
     for (const row of await store.entries()) {
       if (row.key.startsWith(SYNC_CACHE_CHUNK_PREFIX)) {

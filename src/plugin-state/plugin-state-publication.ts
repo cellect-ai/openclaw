@@ -205,6 +205,52 @@ export function recordPluginStateReadDependency(
   }
 }
 
+const dependencyPublicationKeysCache = new WeakMap<PluginStateReadDependency, readonly string[]>();
+const receiptNamespacesCache = new WeakMap<Receipt, ReadonlySet<string>>();
+
+function getDependencyPublicationKeys(dependency: PluginStateReadDependency): readonly string[] {
+  let cached = dependencyPublicationKeysCache.get(dependency);
+  if (!cached) {
+    cached = dependency.keys.map((key) =>
+      pluginStatePublicationKey({
+        plugin_id: dependency.pluginId,
+        namespace: dependency.namespace,
+        entry_key: key,
+      }),
+    );
+    dependencyPublicationKeysCache.set(dependency, cached);
+  }
+  return cached;
+}
+
+function getReceiptNamespaces(receipt: Receipt): ReadonlySet<string> {
+  let cached = receiptNamespacesCache.get(receipt);
+  if (!cached) {
+    const namespaces = new Set<string>();
+    for (const [key, fact] of receipt.facts) {
+      if (fact.kind === "postimage") {
+        namespaces.add(`${fact.value.plugin_id}\0${fact.value.namespace}`);
+        continue;
+      }
+      try {
+        const parsed: unknown = JSON.parse(key);
+        if (
+          Array.isArray(parsed) &&
+          typeof parsed[0] === "string" &&
+          typeof parsed[1] === "string"
+        ) {
+          namespaces.add(`${parsed[0]}\0${parsed[1]}`);
+        }
+      } catch {
+        // Ignore malformed absent keys; exact fact lookup still governs.
+      }
+    }
+    cached = namespaces;
+    receiptNamespacesCache.set(receipt, cached);
+  }
+  return cached;
+}
+
 /** Pending work is not new committed truth; indeterminate outcomes retire the whole source. */
 export function pluginStateReadDependenciesAffected(
   dependencies: readonly PluginStateReadDependency[],
@@ -214,19 +260,21 @@ export function pluginStateReadDependenciesAffected(
     return false;
   }
   const identity = change.kind === "committed" ? change.receipt.source.identity : change.identity;
+  const affectedNamespaces =
+    change.kind === "committed" ? getReceiptNamespaces(change.receipt) : undefined;
   return dependencies.some((dependency) => {
     if (dependency.identity !== undefined && dependency.identity !== identity) {
       return false;
     }
     if (change.kind === "committed") {
-      return dependency.keys.some((key) =>
-        change.receipt.facts.has(
-          pluginStatePublicationKey({
-            plugin_id: dependency.pluginId,
-            namespace: dependency.namespace,
-            entry_key: key,
-          }),
-        ),
+      if (
+        affectedNamespaces &&
+        !affectedNamespaces.has(`${dependency.pluginId}\0${dependency.namespace}`)
+      ) {
+        return false;
+      }
+      return getDependencyPublicationKeys(dependency).some((pubKey) =>
+        change.receipt.facts.has(pubKey),
       );
     }
     return change.kind === "unknown";

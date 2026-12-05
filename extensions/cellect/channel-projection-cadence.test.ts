@@ -13,6 +13,7 @@ const discovery = vi.hoisted(() => ({
 }));
 vi.mock("openclaw/plugin-sdk/session-store-runtime", () => ({
   getSessionEntry: discovery.entry,
+  getSessionEntryAsync: async (...args: unknown[]) => discovery.entry(...args),
   listSessionKeys: (params: { agentId: string; readOnly?: boolean }) =>
     discovery.list(params).map(({ sessionKey }) => sessionKey),
   sessionDeliveryOrigin: (entry: Record<string, unknown> | undefined) => ({

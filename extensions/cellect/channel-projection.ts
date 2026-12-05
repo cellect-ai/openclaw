@@ -1,6 +1,6 @@
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import {
-  getSessionEntry,
+  getSessionEntryAsync,
   listSessionKeys,
   sessionDeliveryOrigin,
 } from "openclaw/plugin-sdk/session-store-runtime";
@@ -52,6 +52,7 @@ export function registerSlackProjectionReconciler(
   const bindingSweepSeen = new Set<string>();
   const directSweepSeen = new Set<string>();
   const directBacklog = createDirectProjectionBacklog();
+  const archivedSessions = new Set<string>();
   const outcomes = new Map<string, "created" | "existing" | "skipped" | "error">();
   const drift = createProjectionDriftScheduler();
   let driftReport = { rooms: 0, planned: 0, refreshed: 0, refreshFailed: 0, refreshDeclined: 0 };
@@ -125,25 +126,30 @@ export function registerSlackProjectionReconciler(
           Boolean(binding.match.accountId && binding.match.accountId !== "*") &&
           ["cellect-fi-user", "cellect-fi-admin", "cellect-main"].includes(binding.agentId),
       );
+      const bindingBySessionKey = new Map(bindings.map((binding) => [binding.sessionKey, binding]));
+      const accountsByAgentChannel = new Map<string, Set<string>>();
       const resolveAccount = (
         agentId: string,
         channelId: string,
         sessionKey: string,
         stored?: string,
       ) => {
-        const accounts = new Set(
-          configuredBindings
-            .filter(
-              (binding) =>
-                binding.agentId === agentId &&
-                (!binding.match.peer ||
-                  binding.match.peer.id.toUpperCase() === channelId.toUpperCase()),
-            )
-            .map((binding) => binding.match.accountId),
-        );
-        const durable = bindings.find(
-          (binding) => binding.sessionKey === sessionKey,
-        )?.sourceAccountId;
+        const cacheKey = `${agentId}\0${channelId.toUpperCase()}`;
+        let accounts = accountsByAgentChannel.get(cacheKey);
+        if (!accounts) {
+          accounts = new Set(
+            configuredBindings
+              .filter(
+                (binding) =>
+                  binding.agentId === agentId &&
+                  (!binding.match.peer ||
+                    binding.match.peer.id.toUpperCase() === channelId.toUpperCase()),
+              )
+              .map((binding) => binding.match.accountId!),
+          );
+          accountsByAgentChannel.set(cacheKey, accounts);
+        }
+        const durable = bindingBySessionKey.get(sessionKey)?.sourceAccountId;
         if (durable) {
           return accounts.has(durable) ? durable : undefined;
         }
@@ -183,27 +189,31 @@ export function registerSlackProjectionReconciler(
       for (const agentId of new Set(configuredBindings.map((binding) => binding.agentId))) {
         for (const sessionKey of await listSessionKeys({ agentId })) {
           const [, sourceAgentId, channelId] = CHANNEL_SESSION.exec(sessionKey) ?? [];
-          if (sourceAgentId !== agentId || !channelId) {
+          if (sourceAgentId !== agentId || !channelId || archivedSessions.has(sessionKey)) {
             continue;
           }
-          const entry = getSessionEntry({ agentId, sessionKey, readConsistency: "latest" });
+          const accountId = resolveAccount(agentId, channelId, sessionKey);
+          const identity = accountId ? rootIdentity(sessionKey, accountId) : undefined;
+          if (identity && (knownRoots.has(identity) || discovered.has(identity))) {
+            continue;
+          }
+          const entry = await getSessionEntryAsync({
+            agentId,
+            sessionKey,
+            readConsistency: "latest",
+          });
           // The durable key index includes archived conversations. Archival is
           // the operator's terminal retirement signal; probing those roots on
           // every restart resurrects deleted Slack work into the repair queue.
           if (entry?.archivedAt !== undefined) {
+            archivedSessions.add(sessionKey);
             continue;
           }
-          const accountId = resolveAccount(agentId, channelId, sessionKey);
-          if (!accountId) {
+          if (!accountId || !identity) {
             unavailableSessions.add(sessionKey);
             continue;
           }
-          const identity = rootIdentity(sessionKey, accountId);
-          if (identity && !knownRoots.has(identity) && !discovered.has(identity)) {
-            discovered.set(identity, { sessionKey, accountId });
-          } else if (!identity) {
-            unavailableSessions.add(sessionKey);
-          }
+          discovered.set(identity, { sessionKey, accountId });
         }
       }
       // Restart re-enumerates durable sessions. Only scheduling position is transient;
@@ -297,7 +307,11 @@ export function registerSlackProjectionReconciler(
         if (!agentId || !channelId) {
           continue;
         }
-        const entry = getSessionEntry({ agentId, sessionKey, readConsistency: "latest" });
+        const entry = await getSessionEntryAsync({
+          agentId,
+          sessionKey,
+          readConsistency: "latest",
+        });
         const accountId = resolveAccount(
           agentId,
           channelId,
@@ -453,8 +467,12 @@ export function registerSlackProjectionReconciler(
             budget: fullRefreshesPerTick ?? RECONCILE_FULL_REFRESH_BUDGET,
             configured: configuredBindings,
             active: () => !stopped && controller === generation,
-            channelAccount: (agentId, channelId, sessionKey) => {
-              const entry = getSessionEntry({ agentId, sessionKey, readConsistency: "latest" });
+            channelAccount: async (agentId, channelId, sessionKey) => {
+              const entry = await getSessionEntryAsync({
+                agentId,
+                sessionKey,
+                readConsistency: "latest",
+              });
               const stored = sessionDeliveryOrigin(entry)?.accountId;
               return entry && resolveAccount(agentId, channelId, sessionKey, stored);
             },
@@ -536,6 +554,7 @@ export function registerSlackProjectionReconciler(
       directSweepSeen.clear();
       directBacklog.reconciled.clear();
       directBacklog.failed.clear();
+      archivedSessions.clear();
       reconcileDetached.resetBackoff();
       controller = new AbortController();
       timer = setTimeout(() => void reconcile(), 5_000);

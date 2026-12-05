@@ -8,6 +8,10 @@ import {
   type SandboxContainerEngine,
 } from "./container-engine.js";
 import { parseInspectedSandboxMounts } from "./docker-mount-source.js";
+import {
+  dockerUnixSocketGet,
+  resolveDockerUnixSocketEndpoint,
+} from "./docker-persistent-target.js";
 
 function isStoppedContainerState(state: unknown): boolean {
   return isRecord(state) && state.Running === false && state.Paused === false && state.Pid === 0;
@@ -145,11 +149,79 @@ export async function dockerContainerState(name: string) {
   return await containerState(DOCKER_SANDBOX_ENGINE, name);
 }
 
+function parseContainerStateData(
+  data: {
+    Id: unknown;
+    State: unknown;
+    Labels: unknown;
+    ReadonlyRootfs: unknown;
+    Mounts: unknown;
+    Tmpfs: unknown;
+  },
+  options: { includePaused?: boolean },
+) {
+  if (typeof data.Id !== "string" || !/^[a-f0-9]{64}$/u.test(data.Id)) {
+    throw new Error("Container inspect did not return an immutable container ID.");
+  }
+  if (
+    !isRecord(data.State) ||
+    typeof data.State.Running !== "boolean" ||
+    typeof data.State.Paused !== "boolean"
+  ) {
+    throw new Error("Container inspect did not return runtime state.");
+  }
+  const configHash = isRecord(data.Labels) ? data.Labels["openclaw.configHash"] : null;
+  return {
+    exists: true as const,
+    running: data.State.Running,
+    ...(options.includePaused ? { paused: data.State.Paused } : {}),
+    id: data.Id,
+    readOnlyRoot: data.ReadonlyRootfs === true,
+    configHash: typeof configHash === "string" && configHash ? configHash : null,
+    mounts: parseInspectedSandboxMounts(data.Mounts, data.Tmpfs),
+  };
+}
+
 export async function containerState(
   engine: SandboxContainerEngine,
   name: string,
   options: { strict?: boolean; includePaused?: boolean } = {},
 ) {
+  const unixEndpoint = resolveDockerUnixSocketEndpoint(engine);
+  if (unixEndpoint) {
+    let response: { statusCode: number; body: string } | undefined;
+    try {
+      response = await dockerUnixSocketGet(
+        unixEndpoint,
+        `/containers/${encodeURIComponent(name)}/json`,
+        AbortSignal.timeout(30_000),
+      );
+    } catch {
+      // Fall back to CLI inspect on transport errors so strict errors and test mocks stay intact.
+    }
+    if (response?.statusCode === 404) {
+      return { exists: false as const, running: false };
+    }
+    if (response?.statusCode === 200) {
+      const inspected: unknown = JSON.parse(response.body);
+      if (!isRecord(inspected)) {
+        throw new Error("Container inspect did not return an immutable container ID.");
+      }
+      const config = isRecord(inspected.Config) ? inspected.Config : undefined;
+      const hostConfig = isRecord(inspected.HostConfig) ? inspected.HostConfig : undefined;
+      return parseContainerStateData(
+        {
+          Id: inspected.Id,
+          State: inspected.State,
+          Labels: config?.Labels,
+          ReadonlyRootfs: hostConfig?.ReadonlyRootfs,
+          Mounts: inspected.Mounts,
+          Tmpfs: hostConfig?.Tmpfs,
+        },
+        options,
+      );
+    }
+  }
   // .ID keeps Docker's typed template path; raw JSON can omit an empty Tmpfs field.
   const result = await execContainer(
     engine,
@@ -175,26 +247,20 @@ export async function containerState(
     return { exists: false as const, running: false };
   }
   const data: unknown = JSON.parse(result.stdout);
-  if (!isRecord(data) || typeof data.Id !== "string" || !/^[a-f0-9]{64}$/u.test(data.Id)) {
+  if (!isRecord(data)) {
     throw new Error("Container inspect did not return an immutable container ID.");
   }
-  if (
-    !isRecord(data.State) ||
-    typeof data.State.Running !== "boolean" ||
-    typeof data.State.Paused !== "boolean"
-  ) {
-    throw new Error("Container inspect did not return runtime state.");
-  }
-  const configHash = isRecord(data.Labels) ? data.Labels["openclaw.configHash"] : null;
-  return {
-    exists: true as const,
-    running: data.State.Running,
-    ...(options.includePaused ? { paused: data.State.Paused } : {}),
-    id: data.Id,
-    readOnlyRoot: data.ReadonlyRootfs === true,
-    configHash: typeof configHash === "string" && configHash ? configHash : null,
-    mounts: parseInspectedSandboxMounts(data.Mounts, data.Tmpfs),
-  };
+  return parseContainerStateData(
+    {
+      Id: data.Id,
+      State: data.State,
+      Labels: data.Labels,
+      ReadonlyRootfs: data.ReadonlyRootfs,
+      Mounts: data.Mounts,
+      Tmpfs: data.Tmpfs,
+    },
+    options,
+  );
 }
 
 function isPodmanContainerNotFound(stderr: string): boolean {
