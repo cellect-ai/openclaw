@@ -226,6 +226,161 @@ describe("ensureSandboxContainer managed mounts", () => {
     },
   );
 
+  it.each(["pre-restart", "cold", "stopped"])(
+    "self-heals a %s predecessor when an unrelated host mount changes under managed rollover",
+    async (state) => {
+      const workspaceDir = fs.realpathSync(tempDirs.make("openclaw-runtime-selfheal-"));
+      const extra = path.join(workspaceDir, "wip");
+      fs.mkdirSync(extra);
+      const oldRoot = path.join(workspaceDir, "runtimes", `${"a".repeat(40)}-${"1".repeat(12)}`);
+      const newRoot = path.join(workspaceDir, "runtimes", `${"b".repeat(40)}-${"1".repeat(12)}`);
+      for (const root of [oldRoot, newRoot]) {
+        fs.mkdirSync(root, { recursive: true });
+        fs.writeFileSync(path.join(root, "cellect"), "fixture executable\n");
+      }
+      const runtimeBinds = (root: string) => [
+        `${root}:/repos/fi-runtime:ro`,
+        `${root}/cellect:/usr/local/bin/cellect:ro`,
+      ];
+      const cfg = createSandboxConfig([], [...runtimeBinds(oldRoot), `${extra}:/wip:ro`]);
+      const params = {
+        scopeKey: "agent:fixture:session",
+        workspaceDir,
+        agentWorkspaceDir: workspaceDir,
+        cfg,
+      };
+      spawnState.multiContainers = new Map();
+      const entries = new Map<string, import("./registry.types.js").SandboxRegistryEntry>();
+      registryMocks.readRegistry.mockImplementation(async () => ({
+        entries: [...entries.values()],
+      }));
+      registryMocks.readRegistryEntry.mockImplementation(
+        async (name: string) => entries.get(name) ?? null,
+      );
+      registryMocks.updateRegistry.mockImplementation(async (entry) => {
+        entries.set(entry.containerName, entry);
+      });
+      registryMocks.removeRegistryEntry.mockImplementation(async (name: string) => {
+        entries.delete(name);
+      });
+
+      const predecessor = await harness.ensureSandboxContainer(params);
+      const priorEntry = entries.get(predecessor.containerName)!;
+      const oldContainer = spawnState.multiContainers.get(predecessor.containerName)!;
+      const startedAt = vi.spyOn(performance, "timeOrigin", "get");
+      try {
+        if (state === "pre-restart") {
+          priorEntry.lastUsedAtMs = Date.now() - 2_000;
+          startedAt.mockReturnValue(Date.now() - 100);
+        } else if (state === "cold") {
+          priorEntry.lastUsedAtMs = Date.now() - 10 * 60 * 1000;
+          startedAt.mockReturnValue(Date.now() - 60 * 60 * 1000);
+        } else {
+          oldContainer.running = false;
+          priorEntry.lastUsedAtMs = Date.now();
+          startedAt.mockReturnValue(Date.now() - 60_000);
+        }
+
+        cfg.docker.binds = [...runtimeBinds(newRoot), `${extra}:/wip:rw`];
+        cfg.docker.readOnlyBindRollovers = [
+          { from: runtimeBinds(oldRoot), to: runtimeBinds(newRoot) },
+        ];
+        spawnState.calls.length = 0;
+
+        const replacement = await harness.ensureSandboxContainer(params);
+
+        expect(replacement.containerId).not.toBe(predecessor.containerId);
+        expect(spawnState.calls.some((call) => call.args[0] === "rm")).toBe(true);
+        expect(spawnState.multiContainers.has(predecessor.containerName)).toBe(false);
+        expect(entries.has(predecessor.containerName)).toBe(false);
+        expect(spawnState.multiContainers.get(replacement.containerName)?.running).toBe(true);
+        const create = spawnState.calls.find((call) => call.args[0] === "create");
+        expect(create).toBeDefined();
+        const binds = collectDockerFlagValues(create!.args, "-v");
+        expect(binds).toContain(`${extra}:/wip:rw`);
+        expect(binds).toContain(`${newRoot}:/repos/fi-runtime:ro`);
+      } finally {
+        startedAt.mockRestore();
+      }
+    },
+  );
+
+  it.each(["broken custody", "persistent exec"])(
+    "still refuses managed rollover self-heal when %s",
+    async (guard) => {
+      const workspaceDir = fs.realpathSync(tempDirs.make("openclaw-runtime-guard-"));
+      const extra = path.join(workspaceDir, "wip");
+      fs.mkdirSync(extra);
+      const oldRoot = path.join(workspaceDir, "runtimes", `${"a".repeat(40)}-${"1".repeat(12)}`);
+      const newRoot = path.join(workspaceDir, "runtimes", `${"b".repeat(40)}-${"1".repeat(12)}`);
+      for (const root of [oldRoot, newRoot]) {
+        fs.mkdirSync(root, { recursive: true });
+        fs.writeFileSync(path.join(root, "cellect"), "fixture executable\n");
+      }
+      const runtimeBinds = (root: string) => [
+        `${root}:/repos/fi-runtime:ro`,
+        `${root}/cellect:/usr/local/bin/cellect:ro`,
+      ];
+      const cfg = createSandboxConfig([], [...runtimeBinds(oldRoot), `${extra}:/wip:ro`]);
+      const params = {
+        scopeKey: "agent:fixture:session",
+        workspaceDir,
+        agentWorkspaceDir: workspaceDir,
+        cfg,
+      };
+      spawnState.multiContainers = new Map();
+      const entries = new Map<string, import("./registry.types.js").SandboxRegistryEntry>();
+      registryMocks.readRegistry.mockImplementation(async () => ({
+        entries: [...entries.values()],
+      }));
+      registryMocks.readRegistryEntry.mockImplementation(
+        async (name: string) => entries.get(name) ?? null,
+      );
+      registryMocks.updateRegistry.mockImplementation(async (entry) => {
+        entries.set(entry.containerName, entry);
+      });
+      registryMocks.removeRegistryEntry.mockImplementation(async (name: string) => {
+        entries.delete(name);
+      });
+
+      const predecessor = await harness.ensureSandboxContainer(params);
+      const priorEntry = entries.get(predecessor.containerName)!;
+      priorEntry.lastUsedAtMs = Date.now() - 2_000;
+      const startedAt = vi.spyOn(performance, "timeOrigin", "get");
+      const persistent =
+        guard === "persistent exec"
+          ? vi.spyOn(await import("./persistent-exec.js"), "hasSandboxPersistentExecCustody")
+          : undefined;
+      try {
+        startedAt.mockReturnValue(Date.now() - 100);
+        if (guard === "broken custody") {
+          entries.set(predecessor.containerName, {
+            ...priorEntry,
+            sessionKey: "agent:foreign:session",
+          });
+        }
+        persistent?.mockResolvedValue(true);
+
+        cfg.docker.binds = [...runtimeBinds(newRoot), `${extra}:/wip:rw`];
+        cfg.docker.readOnlyBindRollovers = [
+          { from: runtimeBinds(oldRoot), to: runtimeBinds(newRoot) },
+        ];
+        spawnState.calls.length = 0;
+
+        await expect(harness.ensureSandboxContainer(params)).rejects.toThrow(
+          "Sandbox mounts changed outside the host-approved read-only resource rollover",
+        );
+        expect(
+          spawnState.calls.some((call) => ["rm", "create", "start"].includes(call.args[0]!)),
+        ).toBe(false);
+        expect(spawnState.multiContainers.has(predecessor.containerName)).toBe(true);
+      } finally {
+        persistent?.mockRestore();
+        startedAt.mockRestore();
+      }
+    },
+  );
+
   it("preserves hot Podman tmpfs removal and replaces it only after stopping", async () => {
     const workspaceDir = tempDirs.make("openclaw-tmpfs-lifecycle-");
     const cfg = createSandboxConfig([], [], "rw");

@@ -151,6 +151,19 @@ async function spawnDockerProcess(commandAndArgs: string[]) {
       if (!entry) return result(1, "", "No such object");
       const format = args[2] ?? "";
       if (format === "{{.State.Running}}") return result(0, `${entry.running}\n`);
+      if (format.includes('"State":{{json .State}}')) {
+        return result(
+          0,
+          JSON.stringify({
+            Id: entry.id,
+            State: { Running: entry.running, Paused: false },
+            ReadonlyRootfs: true,
+            Labels: entry.labels,
+            Mounts: entry.mounts,
+            Tmpfs: null,
+          }),
+        );
+      }
       if (
         format ===
         '{{.Id}}\n{{.State.Running}}\n{{.HostConfig.ReadonlyRootfs}}\n{{ index .Config.Labels "openclaw.configHash" }}'

@@ -28,6 +28,10 @@ import {
   dockerPersistentTargetFromEngineTarget,
   dockerPersistentTargetToEngineTarget,
 } from "./docker-persistent-target.js";
+import {
+  assertDockerGenerationCustody,
+  trySelfHealStaleRolloverPredecessor,
+} from "./docker-rollover-self-heal.js";
 import { planSandboxGeneration } from "./generation-plan.js";
 import {
   compareSandboxMountPlan,
@@ -312,6 +316,7 @@ async function ensureSandboxContainerLifecycle<T>(
     let permittedPredecessor = false;
     let physicalPredecessor = false;
     let refusedPredecessor = false;
+    let removedStalePredecessors = 0;
     const withGenerationLock = <T>(name: string, operation: () => Promise<T>) =>
       name === logicalContainerName
         ? operation()
@@ -331,7 +336,6 @@ async function ensureSandboxContainerLifecycle<T>(
         const physical = await containerState(engine, name, { strict: true });
         params.assertCurrent?.();
         if (!physical.exists) return;
-        physicalPredecessor = true;
         const label = physical.configHash;
         if (
           label === expectedHash &&
@@ -341,27 +345,16 @@ async function ensureSandboxContainerLifecycle<T>(
             plan: mountPlan,
           })) === "match"
         ) {
-          const entry = await readRegistryEntry(name);
-          if (
-            !entry ||
-            entry.sessionKey !== params.scopeKey ||
-            (entry.backendId ?? "docker") !== "docker" ||
-            entry.configHash !== label
-          ) {
-            throw new Error("Sandbox current generation lacks native registry custody");
-          }
-          if (entry.backendTarget) {
-            const recorded = dockerPersistentTargetFromEngineTarget(entry.backendTarget);
-            if (
-              !params.dockerTarget ||
-              recorded.endpoint !== params.dockerTarget.endpoint ||
-              recorded.daemonId !== params.dockerTarget.daemonId
-            ) {
-              throw new Error("Sandbox generation belongs to a different Docker daemon");
-            }
-          }
+          const entry = await assertDockerGenerationCustody({
+            containerName: name,
+            scopeKey: params.scopeKey,
+            label,
+            dockerTarget: params.dockerTarget,
+            missingCustodyMessage: "Sandbox current generation lacks native registry custody",
+          });
           params.assertCurrent?.();
           await updateRegistry({ ...entry, rolloverRetained: true });
+          physicalPredecessor = true;
           selected ??= name;
           return;
         }
@@ -404,32 +397,40 @@ async function ensureSandboxContainerLifecycle<T>(
             })) !== "match"
           )
             continue;
-          const entry = await readRegistryEntry(name);
-          if (
-            !entry ||
-            entry.sessionKey !== params.scopeKey ||
-            (entry.backendId ?? "docker") !== "docker" ||
-            entry.configHash !== label
-          ) {
-            throw new Error("Sandbox rollover predecessor lacks native registry custody");
-          }
-          if (entry.backendTarget) {
-            const recorded = dockerPersistentTargetFromEngineTarget(entry.backendTarget);
-            if (
-              !params.dockerTarget ||
-              recorded.endpoint !== params.dockerTarget.endpoint ||
-              recorded.daemonId !== params.dockerTarget.daemonId
-            ) {
-              throw new Error("Sandbox generation belongs to a different Docker daemon");
-            }
-          }
+          const entry = await assertDockerGenerationCustody({
+            containerName: name,
+            scopeKey: params.scopeKey,
+            label,
+            dockerTarget: params.dockerTarget,
+            missingCustodyMessage: "Sandbox rollover predecessor lacks native registry custody",
+          });
           params.assertCurrent?.();
           await updateRegistry({ ...entry, rolloverRetained: true });
+          physicalPredecessor = true;
           permittedPredecessor = true;
           permitted = true;
           break;
         }
-        if (!permitted) refusedPredecessor = true;
+        if (!permitted) {
+          const healed = await trySelfHealStaleRolloverPredecessor({
+            engine,
+            containerName: name,
+            containerId: physical.id,
+            running: physical.running,
+            label,
+            scopeKey: params.scopeKey,
+            hotWindowMs: HOT_CONTAINER_WINDOW_MS,
+            dockerTarget: params.dockerTarget,
+            stateGuard,
+            assertCurrent: params.assertCurrent,
+          });
+          if (healed) {
+            removedStalePredecessors += 1;
+          } else {
+            physicalPredecessor = true;
+            refusedPredecessor = true;
+          }
+        }
       });
     }
     params.assertCurrent?.();
@@ -438,7 +439,7 @@ async function ensureSandboxContainerLifecycle<T>(
         "Sandbox mounts changed outside the host-approved read-only resource rollover",
       );
     }
-    if (!selected && entries.length >= 32) {
+    if (!selected && entries.length - removedStalePredecessors >= 32) {
       throw new Error(
         "Sandbox retained generation capacity reached; reconcile settled work before retrying",
       );
@@ -621,7 +622,9 @@ async function ensureSandboxContainerLifecycle<T>(
         }
         params.assertCurrent?.();
         phases.mark("attempt.setup.sandbox.backend.container_start");
-        await execContainer(engine, ["start", containerId], { assertCurrent: params.assertCurrent });
+        await execContainer(engine, ["start", containerId], {
+          assertCurrent: params.assertCurrent,
+        });
         const setupCommand = params.cfg.docker.setupCommand;
         if (setupCommand?.trim()) {
           params.assertCurrent?.();
@@ -680,7 +683,9 @@ async function ensureSandboxContainerLifecycle<T>(
       params.assertCurrent?.();
       if (!running) {
         phases.mark("attempt.setup.sandbox.backend.container_start");
-        await execContainer(engine, ["start", containerId], { assertCurrent: params.assertCurrent });
+        await execContainer(engine, ["start", containerId], {
+          assertCurrent: params.assertCurrent,
+        });
       }
     }
     phases.mark("attempt.setup.sandbox.backend.registry_publish");
