@@ -174,25 +174,87 @@ describe("guest_api paths", () => {
       ATTESTATION,
     );
 
-  it("offers exactly the two guest reads Fi serves", () => {
+  it("accepts single-segment Tier-0 guest capability slugs and rejects traversal or multi-segment paths", () => {
     const { parameters } = tool();
-    for (const path of ["resources", "outstanding"]) {
+    for (const path of [
+      "capabilities",
+      "resources",
+      "outstanding",
+      "positions",
+      "transactions",
+      "projects",
+      "exposures",
+      "entities",
+      "documents",
+      "offerings",
+    ]) {
       expect(Value.Check(parameters, { path })).toBe(true);
     }
-    for (const path of ["conversation", "documents", "resources/1", "", "../resources"]) {
+    for (const path of ["resources/1", "", "../resources", "/resources", "Positions", "a?b=1"]) {
       expect(Value.Check(parameters, { path })).toBe(false);
     }
   });
 
-  it.each(["conversation", "documents", "resources/x", "/resources", "../outstanding", ""])(
+  it.each(["resources/x", "/resources", "../outstanding", "", "Positions", "positions?foo=1"])(
     "refuses %j before any request",
     async (path) => {
       const fetchMock = vi.fn();
       vi.stubGlobal("fetch", fetchMock);
       await expect(tool().execute("call-1", { path })).rejects.toThrow(
-        "path must be 'resources' or 'outstanding'",
+        "path must be a plain guest capability slug",
       );
       expect(fetchMock).not.toHaveBeenCalled();
     },
   );
+
+  it("exchanges the guest attestation and calls /api/access/v1/guest/<slug> with query parameters", async () => {
+    process.env.GUEST_TEST_BROKER_TOKEN = "broker-secret";
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          token: "guest-jwt-1",
+          expiresAt: new Date(Date.now() + 600_000).toISOString(),
+          orgId: "org_1",
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ org: "org_1", positions: [{ positionId: "pos_1", committed: 100000 }] }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    const api = {
+      runtime: {},
+      config: {
+        plugins: {
+          entries: {
+            cellect: {
+              config: {
+                tenantOrgId: "org_1",
+                matrixEnvironments: {
+                  prod: { baseUrl: "https://fi.test/fi", brokerTokenEnv: "GUEST_TEST_BROKER_TOKEN" },
+                },
+              },
+            },
+          },
+        },
+      },
+    } as unknown as OpenClawPluginApi;
+    const execTool = createGuestApiTool(
+      api,
+      { sessionKey: SESSION, agentId: "cellect-fi-guest", fiEnvironment: "prod" } as OpenClawPluginToolContext,
+      `fga:gt_exec:${"D".repeat(43)}`,
+    );
+    const res = await execTool.execute("call-pos", {
+      path: "positions",
+      query: { includeExited: true },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(
+      "https://fi.test/fi/api/access/v1/guest/positions?includeExited=true",
+    );
+    expect((fetchMock.mock.calls[1]?.[1] as RequestInit)?.headers).toEqual({
+      authorization: "Bearer guest-jwt-1",
+    });
+    expect(JSON.stringify(res)).toContain("pos_1");
+  });
 });
