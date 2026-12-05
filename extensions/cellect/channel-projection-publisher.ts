@@ -73,6 +73,8 @@ export type ChannelProjectionParams = {
   discover?: boolean;
   projectionRoomId?: string;
   signal?: AbortSignal;
+  /** Fence maintenance decisions after async reads and queue waits. */
+  assertCurrent?: () => void;
   unavailable?: boolean;
   detachedSource?: {
     provider: "slack";
@@ -127,8 +129,10 @@ async function publishSlackThreadSnapshot(
   reader: SlackThreadReader | undefined,
 ): Promise<boolean> {
   params.signal?.throwIfAborted();
+  params.assertCurrent?.();
   const { agentId, channelId, rootMessageId } = sourceIdentity;
   const post = async (body: unknown) => {
+    params.assertCurrent?.();
     const response = await fetch(`${params.baseUrl}/api/openclaw-session-projection`, {
       method: "POST",
       signal: params.signal

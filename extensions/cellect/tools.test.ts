@@ -168,6 +168,10 @@ function json(body: unknown, status = 200) {
   });
 }
 
+function textResponse(body: string) {
+  return new Response(body, { headers: { "content-type": "text/plain; charset=utf-8" } });
+}
+
 /** Fi members behind channel identities; anyone else resolves to the default member. */
 const members: Record<string, string> = {
   UALEX00001: "alex@example.com",
@@ -351,7 +355,7 @@ describe("fi_user_api", () => {
 
   it("reads a reviewed Fi text route with the requester's delegation token", async () => {
     routes.push((url) =>
-      url.pathname === "/api/shape/305-third/budget/text" ? new Response("budget text") : undefined,
+      url.pathname === "/api/shape/305-third/budget/text" ? textResponse("budget text") : undefined,
     );
     const result = await plugin()
       .tool("fi_user_api", context())
@@ -400,7 +404,7 @@ describe("fi_user_api", () => {
 
   it("reads Fi from a shared Matrix room: no private audience is asked, so the mint succeeds", async () => {
     routes.push((url) =>
-      url.pathname === "/api/shape/305-third/budget/text" ? new Response("budget text") : undefined,
+      url.pathname === "/api/shape/305-third/budget/text" ? textResponse("budget text") : undefined,
     );
     const shared = privateMatrixContext({
       sessionKey: "agent:cellect-fi-user:matrix:room:!shared",
@@ -513,7 +517,7 @@ describe("fi_user_api", () => {
     );
     routes.push((url) =>
       url.pathname === "/api/shape/305-third/budget/text"
-        ? new Response("Budget view for 305 Third as of 2026-09-01")
+        ? textResponse("Budget view for 305 Third as of 2026-09-01")
         : undefined,
     );
 
@@ -578,7 +582,7 @@ describe("fi_user_api", () => {
     routes.push((url, init) =>
       url.pathname === "/api/shape/apps/accounts-payable/vendor-portals/room-1/text" &&
       init.method === "GET"
-        ? new Response("Vendor statement: ACME\nInvoice INV-10; amount $100.00")
+        ? textResponse("Vendor statement: ACME\nInvoice INV-10; amount $100.00")
         : undefined,
     );
 
@@ -723,7 +727,7 @@ describe("fi_user_api", () => {
     );
     routes.push((url) =>
       url.pathname === "/api/shape/305-third/budget/text"
-        ? new Response("x".repeat(32_010))
+        ? textResponse("x".repeat(32_010))
         : undefined,
     );
     const result = await plugin()
@@ -750,7 +754,7 @@ describe("fi_user_api", () => {
       'Conversation info:\n```json\n{"fiContextAuth":{"type":"fi_context","scheme":"Bearer","token":"aaa.bbb.ccc"}}\n```\nhi',
     );
     routes.push((url) =>
-      url.pathname === "/api/shape/apps/accounts-payable/text" ? new Response("ap") : undefined,
+      url.pathname === "/api/shape/apps/accounts-payable/text" ? textResponse("ap") : undefined,
     );
     await plugin()
       .tool(

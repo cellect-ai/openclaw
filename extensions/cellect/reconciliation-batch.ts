@@ -20,6 +20,8 @@ export const RECONCILE_FULL_REFRESH_BUDGET = 1;
 // items.  The network operation itself must settle before this delay starts,
 // so this cannot create concurrent Slack/Fi repair bursts.
 const RECONCILE_BACKLOG_DELAY_MS = 1_000;
+// Give both detached sub-lanes a turn before assuming no real work can advance.
+const FAST_PASSES_WITHOUT_PROGRESS = 5;
 export const RECONCILE_IDLE_DELAY_MS = 60_000;
 
 // A source that failed is not new work. Retrying it on the backlog cadence
@@ -85,14 +87,17 @@ export function createReconcileSchedule() {
   const woken = new Map<string, { lane: ProjectionMaintenanceLane; attempts: number }>();
   let lane: ProjectionMaintenanceLane = "channel";
   let rotationDueAt = 0;
+  let stalledPasses = 0;
   return {
     reset(firstDelayMs: number) {
       woken.clear();
+      stalledPasses = 0;
       lane = "channel";
       rotationDueAt = Date.now() + firstDelayMs;
     },
     wake(sessionKey: string, wokenLane: ProjectionMaintenanceLane) {
       woken.set(sessionKey, { lane: wokenLane, attempts: 0 });
+      stalledPasses = 0;
     },
     take(): ReconcilePass {
       const next = woken.entries().next();
@@ -114,9 +119,20 @@ export function createReconcileSchedule() {
       }
     },
     /** Records a finished pass and returns the delay before the next one. */
-    finish(pass: ReconcilePass, backlog: boolean): number {
+    finish(pass: ReconcilePass, backlog: boolean, progressed: boolean): number {
       const now = Date.now();
-      const rotationDelay = backlog ? RECONCILE_BACKLOG_DELAY_MS : RECONCILE_IDLE_DELAY_MS;
+      if (!backlog || progressed) {
+        stalledPasses = 0;
+      } else if (!pass.sessionKey) {
+        stalledPasses++;
+      }
+      const rotationDelay = backlog
+        ? Math.min(
+            RECONCILE_IDLE_DELAY_MS,
+            RECONCILE_BACKLOG_DELAY_MS *
+              2 ** Math.max(0, stalledPasses - FAST_PASSES_WITHOUT_PROGRESS),
+          )
+        : RECONCILE_IDLE_DELAY_MS;
       if (pass.sessionKey) {
         // A woken pass only pulls the rotation forward when it uncovered a backlog.
         rotationDueAt = Math.min(rotationDueAt, now + rotationDelay);
@@ -152,7 +168,7 @@ export function takeSweepBatch(
 
 export function takePendingOrRotatingBatch(
   keys: readonly string[],
-  completed: ReadonlySet<string>,
+  completed: Pick<ReadonlySet<string>, "has">,
   cursor: string,
   limit: number,
 ): { batch: Set<string>; cursor: string } {

@@ -4,6 +4,7 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { markMatrixLetMeKnowAnswer } from "./src/matrix/let-me-know-runs.js";
 import { projectionFailure } from "./src/matrix/projection-error.js";
+import { readMatrixProjectionInventoryRevision } from "./src/matrix/projection-inventory-revision.js";
 import type { CoreConfig } from "./src/types.js";
 
 const loadSessionProjectionModule = createLazyRuntimeModule(
@@ -103,7 +104,7 @@ export function registerMatrixSessionProjection(api: OpenClawPluginApi): void {
       await lifecycle.ready;
       // A failed start stops the service, and with it every room's run results.
       // Replay keeps each unresolved reference durable for the next start.
-      await sourceResults.reconcileMatrixNativeFinalResults(api.runtime).catch((error) => {
+      await sourceResults.reconcileMatrixNativeFinalResults(api.runtime).catch((error: unknown) => {
         api.logger.warn(
           `matrix: native final receipt replay left references unresolved: ${formatErrorMessage(error)}`,
         );
@@ -184,6 +185,7 @@ export function registerMatrixSessionProjection(api: OpenClawPluginApi): void {
     channelId: "matrix",
     capability: "session-read-projections",
     context: {
+      revision: readMatrixProjectionInventoryRevision,
       list: async () => {
         const { listReadOnlyMatrixSessionProjections } = await loadSessionProjectionModule();
         return listReadOnlyMatrixSessionProjections();

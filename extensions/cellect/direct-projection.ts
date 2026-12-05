@@ -6,11 +6,17 @@ import {
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { publishNativeChatPointer, type NativeChatPointerWriter } from "./native-chat-pointer.js";
 import {
+  configuredSlackProjectionBindings,
+  ProjectionInventoryChanged,
+  type ProjectionSessionKeys,
+} from "./projection-inventory.js";
+import {
   directRetryDelay,
   reconcileRetryDelay,
   RECONCILE_HISTORY_BATCH_SIZE,
   takeSweepBatch,
 } from "./reconciliation-batch.js";
+import { createReconcileYield } from "./reconciliation-yield.js";
 
 const DIRECT_SESSION =
   /^agent:(cellect-fi-user|cellect-fi-admin|cellect-main):slack:direct:([uw][a-z0-9]+)$/i;
@@ -217,22 +223,25 @@ export async function reconcileSlackDirectProjections(
   limit = RECONCILE_HISTORY_BATCH_SIZE,
   prioritySessionKey?: string,
   backlog?: DirectProjectionBacklog,
+  discovery?: { sessionKeys: ProjectionSessionKeys; assertCurrent: () => void },
 ) {
   const config = api.runtime.config?.current?.() ?? api.config;
-  const configured = (config?.bindings ?? []).filter(
-    (binding) =>
-      binding.match.channel === "slack" &&
-      ["cellect-fi-user", "cellect-fi-admin", "cellect-main"].includes(binding.agentId) &&
-      binding.match.accountId &&
-      binding.match.accountId !== "*",
-  );
+  const configured = configuredSlackProjectionBindings(config);
+  const checkpoint = createReconcileYield(signal);
+  const assertCurrent = discovery?.assertCurrent;
   const sessions = new Set(
     bindings
       .filter((binding) => DIRECT_SESSION.test(binding.sessionKey))
       .map((binding) => binding.sessionKey),
   );
   for (const agentId of new Set(configured.map((binding) => binding.agentId))) {
-    for (const sessionKey of await listSessionKeys({ agentId })) {
+    const keys = discovery?.sessionKeys.get(agentId) ?? (await listSessionKeys({ agentId }));
+    for (const sessionKey of keys) {
+      const pause = checkpoint();
+      if (pause) {
+        await pause;
+        assertCurrent?.();
+      }
       if (DIRECT_SESSION.test(sessionKey)) {
         sessions.add(sessionKey);
       }
@@ -312,28 +321,33 @@ export async function reconcileSlackDirectProjections(
   };
   // Due work: never snapshotted since start, a transient failure whose backoff
   // has expired, or a deterministic failure whose inputs have since changed.
-  const retryDue = async (sessionKey: string) => {
-    const failed = backlog?.failed.get(sessionKey);
-    if (!failed) {
-      return true;
-    }
-    return failed.identity !== undefined
-      ? (await resolveIdentity(sessionKey))?.fingerprint !== failed.identity
-      : Date.now() >= failed.retryAt;
-  };
   const due = async () => {
     if (!backlog) {
       return [];
     }
     const result: string[] = [];
     for (const sessionKey of sessionKeys) {
-      if (!backlog.reconciled.has(sessionKey) && (await retryDue(sessionKey))) {
+      const pause = checkpoint();
+      if (pause) {
+        await pause;
+      }
+      if (backlog.reconciled.has(sessionKey)) {
+        continue;
+      }
+      const failed = backlog.failed.get(sessionKey);
+      if (
+        !failed ||
+        (failed.identity === undefined
+          ? Date.now() >= failed.retryAt
+          : (await resolveIdentity(sessionKey))?.fingerprint !== failed.identity)
+      ) {
         result.push(sessionKey);
       }
     }
     return result;
   };
   const pending = await due();
+  assertCurrent?.();
   const scheduled =
     prioritySessionKey && sessions.has(prioritySessionKey)
       ? [prioritySessionKey]
@@ -352,12 +366,14 @@ export async function reconcileSlackDirectProjections(
     // backlog: counting it kept the reconciler on its one-second cadence
     // whenever more than one DM existed.
     pending: 0,
+    progressed: false,
     created: 0,
     existing: 0,
     skipped: 0,
     error: 0,
   };
   const post = async (body: unknown) => {
+    assertCurrent?.();
     const response = await fetch(`${connection.baseUrl}/api/openclaw-session-projection`, {
       method: "POST",
       headers: { authorization: `Bearer ${connection.token}`, "content-type": "application/json" },
@@ -395,6 +411,7 @@ export async function reconcileSlackDirectProjections(
     let enteredPublisher = false;
     try {
       identity = await resolveIdentity(sessionKey);
+      assertCurrent?.();
       const { peerSenderId, accountId, channelId } = identity ?? {};
       if (!identity?.usable || !peerSenderId || !accountId || !channelId) {
         throw new DirectIdentityUnavailable(identity?.fingerprint ?? "");
@@ -446,9 +463,14 @@ export async function reconcileSlackDirectProjections(
         }
       }
       report[status]++;
+      report.progressed ||= pending.includes(sessionKey);
       backlog?.reconciled.add(sessionKey);
       backlog?.failed.delete(sessionKey);
     } catch (error) {
+      if (error instanceof ProjectionInventoryChanged || signal.aborted) {
+        throw error;
+      }
+      assertCurrent?.();
       report.error++;
       if (backlog) {
         const failures = (backlog.failed.get(sessionKey)?.failures ?? 0) + 1;

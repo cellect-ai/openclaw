@@ -7,11 +7,18 @@ import {
 import type { ChannelProjectionParams } from "./channel-projection-publisher.js";
 import type { NativeChatActivity } from "./native-chat-pointer.js";
 import {
+  configuredSlackProjectionBindings,
+  MATRIX_PROJECTION_INVENTORY,
+  ProjectionInventoryChanged,
+  type ProjectionSessionKeys,
+} from "./projection-inventory.js";
+import {
   RECONCILE_BATCH_SIZE,
   RECONCILE_HISTORY_BATCH_SIZE,
   reconcileRetryDelay,
   takePendingOrRotatingBatch,
 } from "./reconciliation-batch.js";
+import { createReconcileYield } from "./reconciliation-yield.js";
 
 type Source = NonNullable<ChannelProjectionParams["detachedSource"]>;
 export type ProjectionInventoryBinding = {
@@ -22,6 +29,8 @@ export type ProjectionInventoryBinding = {
 };
 export type ProjectionInventory = {
   list: () => Promise<ProjectionInventoryBinding[]>;
+  /** Process-local version of the room identities and source bindings in list(). */
+  revision?: () => number;
   /** Structural, read-only dry run of one bound room's reconcile pass. */
   plan?: (roomId: string) => Promise<{
     converged: boolean;
@@ -87,6 +96,8 @@ type ReconcileBudget = {
   maxExistingRooms?: number;
   /** Historical root discovery is intentionally a separate maintenance lane. */
   allowDiscovery?: boolean;
+  sessionKeys?: ProjectionSessionKeys;
+  assertCurrent?: () => void;
 };
 type ConfiguredBinding = {
   agentId: string;
@@ -115,26 +126,31 @@ export async function verifyDetachedProjectionOrigin(
     sessionKey: params.sessionKey,
     readConsistency: "latest",
   });
+  if (
+    !entry ||
+    params.detachedSource.channelId !== sourceIdentity.channelId ||
+    readerWorkspaceId !== params.detachedSource.workspaceId
+  ) {
+    throw new Error("Detached Slack source does not match native parent origin");
+  }
   const origin = sessionDeliveryOrigin(entry);
-  const inventory = params.api.runtime.channel.runtimeContexts.get<ProjectionInventory>({
-    channelId: "matrix",
-    capability: "session-read-projections",
-  });
-  const persisted = (await inventory?.list())?.find(
+  if (
+    origin?.accountId === params.accountId &&
+    origin.nativeChannelId?.toUpperCase() === sourceIdentity.channelId
+  ) {
+    return;
+  }
+  const inventory = params.api.runtime.channel.runtimeContexts.get<ProjectionInventory>(
+    MATRIX_PROJECTION_INVENTORY,
+  );
+  const persisted = (await inventory?.list())?.some(
     (binding) =>
       binding.sessionKey === params.sessionKey &&
       binding.sourceAccountId === params.accountId &&
       binding.externalSource?.channelId === sourceIdentity.channelId &&
-      binding.externalSource.workspaceId === params.detachedSource?.workspaceId,
+      binding.externalSource.workspaceId === readerWorkspaceId,
   );
-  if (
-    !entry ||
-    (!persisted &&
-      (origin?.accountId !== params.accountId ||
-        origin.nativeChannelId?.toUpperCase() !== sourceIdentity.channelId)) ||
-    params.detachedSource.channelId !== sourceIdentity.channelId ||
-    readerWorkspaceId !== params.detachedSource.workspaceId
-  ) {
+  if (!persisted) {
     throw new Error("Detached Slack source does not match native parent origin");
   }
 }
@@ -275,34 +291,52 @@ export function createDetachedProjectionReconciler(
     connection: { baseUrl: string; token: string },
     bindings: ProjectionInventoryBinding[],
     signal: AbortSignal,
-    knownRoots: Set<string>,
+    knownThreadRoots: ReadonlySet<string>,
     budget: ReconcileBudget = {},
   ) => {
     const config = api.runtime.config?.current?.() ?? api.config;
-    const configured = (config?.bindings ?? []).filter(
-      (binding) =>
-        binding.match.channel === "slack" &&
-        ["cellect-fi-user", "cellect-fi-admin", "cellect-main"].includes(binding.agentId) &&
-        binding.match.accountId &&
-        binding.match.accountId !== "*",
-    );
+    const configured = configuredSlackProjectionBindings(config);
+    const checkpoint = createReconcileYield(signal);
+    const { assertCurrent } = budget;
+    const knownRoots = new Set(knownThreadRoots);
+    const existing: ProjectionInventoryBinding[] = [];
+    const persistedByParent = new Map<string, ProjectionInventoryBinding>();
+    for (const binding of bindings) {
+      const pause = checkpoint();
+      if (pause) {
+        await pause;
+        assertCurrent?.();
+      }
+      const source = binding.externalSource;
+      if (source && binding.sourceAccountId) {
+        const key = `${binding.sessionKey}\0${source.channelId}`;
+        if (!persistedByParent.has(key)) {
+          persistedByParent.set(key, binding);
+        }
+      }
+      if (source?.provider === "slack" && PARENT.test(binding.sessionKey)) {
+        knownRoots.add(identity(source));
+        existing.push(binding);
+      }
+    }
     const parents = new Map<
       string,
       { sessionKey: string; accountId: string; workspaceId: string; channelId: string }
     >();
     let unavailable = 0;
     for (const agentId of new Set(configured.map((binding) => binding.agentId))) {
-      for (const sessionKey of await listSessionKeys({ agentId })) {
+      const keys = budget.sessionKeys?.get(agentId) ?? (await listSessionKeys({ agentId }));
+      for (const sessionKey of keys) {
+        const pause = checkpoint();
+        if (pause) {
+          await pause;
+          assertCurrent?.();
+        }
         const channelId = PARENT.exec(sessionKey)?.[2]?.toUpperCase();
         if (!channelId) {
           continue;
         }
-        const persisted = bindings.find(
-          (binding) =>
-            binding.sessionKey === sessionKey &&
-            binding.sourceAccountId &&
-            binding.externalSource?.channelId === channelId,
-        );
+        const persisted = persistedByParent.get(`${sessionKey}\0${channelId}`);
         const configuredAccounts = new Set(
           configured
             .filter(
@@ -381,9 +415,6 @@ export function createDetachedProjectionReconciler(
       }
       return cached.scope;
     };
-    const existing = bindings.filter(
-      (binding) => binding.externalSource?.provider === "slack" && PARENT.test(binding.sessionKey),
-    );
     const currentRooms = new Set(existing.map((binding) => binding.roomId));
     for (const roomId of existingOutcomes.keys()) {
       if (!currentRooms.has(roomId)) {
@@ -399,18 +430,21 @@ export function createDetachedProjectionReconciler(
     );
     const existingRooms = scheduled.batch;
     existingCursor = scheduled.cursor;
+    let progressed = false;
     for (const binding of existing) {
       const source = binding.externalSource;
       if (!source) {
         continue;
       }
-      knownRoots.add(identity(source));
       if (!existingRooms.has(binding.roomId)) {
         continue;
       }
       signal.throwIfAborted();
+      assertCurrent?.();
+      const unchecked = !existingOutcomes.has(binding.roomId);
       const { accountId, allowed } = await resolveDetachedRoomAccount(configured, binding);
       try {
+        assertCurrent?.();
         if (!allowed || !accountId) {
           throw new Error("Detached parent unavailable");
         }
@@ -427,11 +461,18 @@ export function createDetachedProjectionReconciler(
           projectionRoomId: binding.roomId,
           channelScope: await scopeFor(accountId, source.channelId),
           membershipOnly: true,
+          assertCurrent,
           signal,
         });
         existingOutcomes.set(binding.roomId, "ok");
+        progressed ||= unchecked;
       } catch (error) {
-        const revoked = await publish({
+        if (error instanceof ProjectionInventoryChanged || signal.aborted) {
+          throw error;
+        }
+        assertCurrent?.();
+        let acknowledged = false;
+        const published = await publish({
           api,
           ...connection,
           sessionKey: binding.sessionKey,
@@ -440,12 +481,20 @@ export function createDetachedProjectionReconciler(
           reconcile: true,
           projectionRoomId: binding.roomId,
           unavailable: true,
+          assertCurrent,
+          onResult: () => {
+            acknowledged = true;
+          },
           signal,
-        }).then(
-          () => true,
-          () => false,
-        );
+        }).catch((revocationError: unknown) => {
+          if (revocationError instanceof ProjectionInventoryChanged || signal.aborted) {
+            throw revocationError;
+          }
+          return false;
+        });
+        const revoked = published || acknowledged;
         existingOutcomes.set(binding.roomId, revoked ? "unavailable" : "error");
+        progressed ||= unchecked && revoked;
         api.logger.warn(
           `fi-user: detached source unavailable room=${binding.roomId} error=${safeError(error)}`,
         );
@@ -456,6 +505,7 @@ export function createDetachedProjectionReconciler(
       const states = [...scans.values()];
       const uncheckedRooms = roomIds.filter((roomId) => !existingOutcomes.has(roomId)).length;
       return {
+        progressed,
         channels: parents.size,
         pending: keys.filter((candidate) => !scans.get(candidate)?.done).length + uncheckedRooms,
         /** The part of `pending` that is new work and may use the backlog cadence. */
@@ -513,7 +563,9 @@ export function createDetachedProjectionReconciler(
       const state = scans.get(key) ?? newScan(false);
       scans.set(key, state);
       try {
+        assertCurrent?.();
         const scope = await scopeFor(parent.accountId, parent.channelId);
+        assertCurrent?.();
         if (!state.roots.length) {
           if (state.pages > 0 && !state.cursor) {
             state.roots = [...state.failed]
@@ -522,6 +574,8 @@ export function createDetachedProjectionReconciler(
               .slice(0, RECONCILE_HISTORY_BATCH_SIZE);
           } else {
             const page = await scope.readHistoryPage(state.cursor);
+            assertCurrent?.();
+            progressed ||= !state.background;
             state.pages++;
             state.cursor = page.nextCursor;
             state.roots = [...page.roots];
@@ -539,63 +593,76 @@ export function createDetachedProjectionReconciler(
         // Known and backed-off roots cost no network call, so they do not
         // spend the one publish this pass may make.
         let published = 0;
-        while (published < RECONCILE_HISTORY_BATCH_SIZE) {
-          const rootMessageId = state.roots[0];
-          if (rootMessageId === undefined) {
-            break;
-          }
-          signal.throwIfAborted();
-          const source: Source = {
-            provider: "slack",
-            workspaceId: parent.workspaceId,
-            channelId: parent.channelId,
-            rootMessageId,
-          };
-          const retry = state.failed.get(rootMessageId);
-          if (knownRoots.has(identity(source))) {
-            state.existing++;
-            state.failed.delete(rootMessageId);
-          } else if (!retry || due(retry.retryAt)) {
-            published++;
-            try {
-              await publish({
-                api,
-                ...connection,
-                sessionKey: parent.sessionKey,
-                accountId: parent.accountId,
-                detachedSource: source,
-                discover: true,
-                channelScope: await scopeFor(parent.accountId, parent.channelId),
-                signal,
-                onResult: (status) => {
-                  state[status]++;
-                  if (status === "created") {
-                    state.background = false;
-                  }
-                },
-              });
+        let consumed = 0;
+        try {
+          while (published < RECONCILE_HISTORY_BATCH_SIZE) {
+            const pause = checkpoint();
+            if (pause) {
+              await pause;
+              assertCurrent?.();
+            }
+            const rootMessageId = state.roots[consumed];
+            if (rootMessageId === undefined) {
+              break;
+            }
+            signal.throwIfAborted();
+            const source: Source = {
+              provider: "slack",
+              workspaceId: parent.workspaceId,
+              channelId: parent.channelId,
+              rootMessageId,
+            };
+            const retry = state.failed.get(rootMessageId);
+            if (knownRoots.has(identity(source))) {
+              state.existing++;
               state.failed.delete(rootMessageId);
-            } catch (error) {
-              if (signal.aborted) {
-                throw error;
-              }
-              state.failed.delete(rootMessageId);
-              if (isTerminal(error)) {
-                // Deleted at the source: nothing to project, and nothing a
-                // retry can change. A rescan that finds it again re-probes it.
-                state.skipped++;
-              } else {
-                const failures = (retry?.failures ?? 0) + 1;
-                state.failed.set(rootMessageId, {
-                  failures,
-                  retryAt: Date.now() + reconcileRetryDelay(failures),
+            } else if (!retry || due(retry.retryAt)) {
+              published++;
+              try {
+                await publish({
+                  api,
+                  ...connection,
+                  sessionKey: parent.sessionKey,
+                  accountId: parent.accountId,
+                  detachedSource: source,
+                  discover: true,
+                  channelScope: await scopeFor(parent.accountId, parent.channelId),
+                  assertCurrent,
+                  signal,
+                  onResult: (status) => {
+                    progressed ||= !state.background || status === "created";
+                    state[status]++;
+                    if (status === "created") {
+                      state.background = false;
+                    }
+                  },
                 });
-                state.scanFailures++;
-                state.error = safeError(error);
+                state.failed.delete(rootMessageId);
+              } catch (error) {
+                if (error instanceof ProjectionInventoryChanged || signal.aborted) {
+                  throw error;
+                }
+                state.failed.delete(rootMessageId);
+                if (isTerminal(error)) {
+                  // Deleted at the source: nothing to project, and nothing a
+                  // retry can change. A rescan that finds it again re-probes it.
+                  state.skipped++;
+                  progressed ||= !state.background;
+                } else {
+                  const failures = (retry?.failures ?? 0) + 1;
+                  state.failed.set(rootMessageId, {
+                    failures,
+                    retryAt: Date.now() + reconcileRetryDelay(failures),
+                  });
+                  state.scanFailures++;
+                  state.error = safeError(error);
+                }
               }
             }
+            consumed++;
           }
-          state.roots.shift();
+        } finally {
+          state.roots.splice(0, consumed);
         }
         if (state.scanFailures >= RESCAN_MAX_FAILED_ROOTS && state.cursor) {
           // A systemic failure, not a bad root: stop paging this scan. Its
@@ -625,6 +692,9 @@ export function createDetachedProjectionReconciler(
         state.failures = 0;
         state.retryAt = undefined;
       } catch (error) {
+        if (error instanceof ProjectionInventoryChanged || signal.aborted) {
+          throw error;
+        }
         state.error = safeError(error);
         // A stopped gateway generation is not a source failure.
         if (!signal.aborted) {

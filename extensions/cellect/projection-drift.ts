@@ -343,7 +343,6 @@ export async function runProjectionDriftPass(params: {
         continue;
       }
     }
-    drift.recordRefresh(roomId);
     const thread = CHANNEL_THREAD.exec(binding.sessionKey);
     const detachedSource = thread ? undefined : binding.externalSource;
     const lane = detachedSource ? "detached" : "channel";
@@ -356,6 +355,9 @@ export async function runProjectionDriftPass(params: {
           ? detached.accountId
           : undefined
         : await params.channelAccount(thread?.[1] ?? "", thread?.[2] ?? "", binding.sessionKey);
+      if (!params.active()) {
+        return undefined;
+      }
       if (!accountId) {
         throw new Error("Slack source account unavailable");
       }
@@ -372,6 +374,10 @@ export async function runProjectionDriftPass(params: {
           status = result;
         },
       });
+      if (status !== "skipped" && (!published || (status !== "created" && status !== "existing"))) {
+        throw new Error("Source refresh was not acknowledged by Fi");
+      }
+      drift.recordRefresh(roomId);
       if (status === "skipped") {
         drift.recordDeclined(roomId);
         api.logger.info(
@@ -380,13 +386,14 @@ export async function runProjectionDriftPass(params: {
         refreshDeclined++;
         continue;
       }
-      if (!published || (status !== "created" && status !== "existing")) {
-        throw new Error("Source refresh was not acknowledged by Fi");
-      }
       drift.recordPublished(roomId);
       logProjectionRefresh(api.logger, lane, roomId, binding.sessionKey);
       refreshed++;
     } catch (error) {
+      if (!params.active()) {
+        return undefined;
+      }
+      drift.recordRefresh(roomId);
       logProjectionRefresh(api.logger, lane, roomId, binding.sessionKey, error);
       refreshFailed++;
     }

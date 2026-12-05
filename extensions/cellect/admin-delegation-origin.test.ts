@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HOOK_BUDGET_MS, MIN_MINT_MS } from "./admin-delegation.shared.js";
 import {
   installDelegationFixtures,
   TOKEN,
@@ -190,7 +191,7 @@ describe("the delegated credential's selected Fi origin", () => {
     await turn.arrive(message.arrive);
     await turn.start(message.start);
     fetchMock.mockImplementation(async (_url: string, init?: RequestInit) => {
-      vi.advanceTimersByTime(12_501);
+      vi.advanceTimersByTime(HOOK_BUDGET_MS - MIN_MINT_MS + 1);
       return authorize(init);
     });
     expect(await turn.exec(message.exec)).toMatchObject({ block: true });

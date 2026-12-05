@@ -82,6 +82,33 @@ describe("projection drift scheduler", () => {
     );
   });
 
+  it("leaves refresh due when the selected inventory is invalidated before publishing", async () => {
+    const time = clock();
+    const drift = createProjectionDriftScheduler(time.now);
+    const bound = rooms(1);
+    const api = { logger: { info: vi.fn(), warn: vi.fn() } } as unknown as OpenClawPluginApi;
+    const publish = vi.fn(async () => true);
+    let active = true;
+    expect(
+      await runProjectionDriftPass({
+        api,
+        drift,
+        inventory: { list: async () => bound, plan: async () => drifted },
+        bindings: bound,
+        budget: 1,
+        configured: [],
+        active: () => active,
+        channelAccount: async () => {
+          active = false;
+          return "fi-admin";
+        },
+        publish,
+      }),
+    ).toBeUndefined();
+    expect(publish).not.toHaveBeenCalled();
+    expect(drift.selectRefreshes(bound, 1)).toEqual(bound.map(({ roomId }) => roomId));
+  });
+
   it.each(["false", "no-receipt"])(
     "does not claim a source refresh succeeded with %s",
     async (outcome) => {

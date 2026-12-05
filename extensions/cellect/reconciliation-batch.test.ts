@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  createReconcileSchedule,
   RECONCILE_BATCH_SIZE,
   RECONCILE_HISTORY_BATCH_SIZE,
   reconcileRetryDelay,
@@ -7,6 +8,7 @@ import {
   takePendingOrRotatingBatch,
   takeSweepBatch,
 } from "./reconciliation-batch.js";
+import { createReconcileYield } from "./reconciliation-yield.js";
 
 describe("projection reconciliation batching", () => {
   it("backs off repeated live hook failures per thread and resets only on successful delivery", () => {
@@ -41,6 +43,42 @@ describe("projection reconciliation batching", () => {
       vi.useRealTimers();
     }
   });
+  it("backs off after giving all maintenance lanes a turn and resets on progress or live work", () => {
+    const schedule = createReconcileSchedule();
+    schedule.reset(0);
+    const stalledCycle = () =>
+      Array.from({ length: 12 }, () => schedule.finish(schedule.take(), true, false));
+    expect(stalledCycle()).toEqual([
+      1_000, 1_000, 1_000, 1_000, 1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000,
+    ]);
+    expect(schedule.finish(schedule.take(), true, true)).toBe(1_000);
+    expect(stalledCycle().at(-1)).toBe(60_000);
+    schedule.wake("live-dm", "direct");
+    const wake = schedule.take();
+    expect(wake).toMatchObject({ lane: "direct", sessionKey: "live-dm" });
+    expect(schedule.finish(wake, true, false)).toBe(1_000);
+    expect(schedule.finish(schedule.take(), true, false)).toBe(1_000);
+  });
+
+  it("yields a large scan to a queued event-loop callback and observes cancellation", async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const checkpoint = createReconcileYield(controller.signal);
+      const error = new Error("service stopped");
+      setImmediate(() => controller.abort(error));
+      for (let scanned = 0; scanned < 63; scanned++) {
+        expect(checkpoint()).toBeUndefined();
+      }
+      const yielded = expect(checkpoint()).rejects.toBe(error);
+      expect(controller.signal.aborted).toBe(false);
+      await vi.runAllTimersAsync();
+      await yielded;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("finishes a sweep without repeating work before rotating", () => {
     const seen = new Set<string>();
     const keys = Array.from({ length: 12 }, (_, index) => `key-${String(index).padStart(2, "0")}`);

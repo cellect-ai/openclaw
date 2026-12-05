@@ -109,7 +109,7 @@ describe("fi-user on a Fi shadow hook turn", () => {
               })
             : new Response("not found", { status: 404 });
         }
-        return new Response("ok");
+        return new Response("ok", { headers: { "content-type": "text/plain; charset=utf-8" } });
       }),
     );
   });

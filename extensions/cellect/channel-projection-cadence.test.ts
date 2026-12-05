@@ -59,7 +59,9 @@ describe("Slack projection reconciler cadence", () => {
     discovery.entry.mockImplementation(({ sessionKey }: { sessionKey: string }) => ({
       nativeChannelId: sessionKey === parent ? "C123" : `D${sessionKey.slice(-4).toUpperCase()}`,
     }));
-    const readHistoryPage = vi.fn(async () => ({ roots: options.history ?? [] }));
+    const readHistoryPage = vi.fn<
+      (cursor?: string) => Promise<{ roots: string[]; nextCursor?: string }>
+    >(async () => ({ roots: options.history ?? [] }));
     const readChannel = vi.fn(async () => ({
       workspaceId: "T123",
       channelId: "C123",
@@ -77,6 +79,17 @@ describe("Slack projection reconciler cadence", () => {
       }),
     }));
     const slack = { connectedAt: 1, failingDirect: new Set<string>(), inventoryFailures: 0 };
+    let bindingRevision = 0;
+    const inventory = {
+      revision: () => bindingRevision,
+      list: vi.fn(async () => {
+        if (slack.inventoryFailures > 0) {
+          slack.inventoryFailures--;
+          throw new Error("Matrix projection inventory unavailable");
+        }
+        return bindings;
+      }),
+    };
     const readDirect = vi.fn(async (channelId: string, peerSenderId: string) => {
       if (slack.failingDirect.has(channelId)) {
         throw new Error("Fi direct projection failed (503)");
@@ -93,6 +106,7 @@ describe("Slack projection reconciler cadence", () => {
           return { ok: false, status: 503 };
         }
         bindings.push(detached(rootMessageId));
+        bindingRevision++;
         return { ok: true, json: async () => ({ status: "created" }) };
       }
       return { ok: true, json: async () => ({ status: "existing" }) };
@@ -101,12 +115,16 @@ describe("Slack projection reconciler cadence", () => {
     let service: { start: () => void; stop: () => void } | undefined;
     const hooks = new Map<string, Array<(event: never, context: never) => void>>();
     const logger = { warn: vi.fn(), info: vi.fn() };
+    const configured = [
+      { agentId: "cellect-fi-admin", match: { channel: "slack", accountId: "fi-admin" } },
+    ];
+    let config = { bindings: configured };
+    let notifySessionChange: ((event: { agentId: string; sessionKey: string }) => void) | undefined;
+    const stopSessionChanges = vi.fn(() => {
+      notifySessionChange = undefined;
+    });
     const api = {
-      config: {
-        bindings: [
-          { agentId: "cellect-fi-admin", match: { channel: "slack", accountId: "fi-admin" } },
-        ],
-      },
+      config,
       logger,
       registerGatewayMethod: vi.fn(),
       registerService: (value: typeof service) => {
@@ -116,19 +134,18 @@ describe("Slack projection reconciler cadence", () => {
         hooks.set(name, [...(hooks.get(name) ?? []), handler]);
       },
       runtime: {
+        config: { current: () => config },
+        gateway: {
+          subscribeSessionChanges: (listener: typeof notifySessionChange) => {
+            notifySessionChange = listener;
+            return stopSessionChanges;
+          },
+        },
         channel: {
           runtimeContexts: {
             get: ({ channelId }: { channelId: string }) =>
               channelId === "matrix"
-                ? {
-                    list: async () => {
-                      if (slack.inventoryFailures > 0) {
-                        slack.inventoryFailures--;
-                        throw new Error("Matrix projection inventory unavailable");
-                      }
-                      return bindings;
-                    },
-                  }
+                ? inventory
                 : {
                     workspaceId: "T123",
                     botUserId: "U222",
@@ -170,8 +187,121 @@ describe("Slack projection reconciler cadence", () => {
     const snapshotted = (from = 0) =>
       f.readDirect.mock.calls.slice(from).map(([channelId]) => channelId);
     const f = { service, hooks, readHistoryPage, readDirect, discovered, passesDuring, slack };
-    return { ...f, wakeDirect, snapshotted };
+    return {
+      ...f,
+      wakeDirect,
+      snapshotted,
+      inventory,
+      fetchMock,
+      stopSessionChanges,
+      addBinding: (rootMessageId: string) => {
+        bindings.push(detached(rootMessageId));
+        bindingRevision++;
+      },
+      addSession: (peer: string) => {
+        const sessionKey = `agent:cellect-fi-admin:slack:direct:${peer}`;
+        sessions.push(sessionKey);
+        notifySessionChange?.({ agentId: "cellect-fi-admin", sessionKey });
+      },
+      replaceConfig: (allowExisting = true) => {
+        config = { bindings: allowExisting ? [...configured] : [] };
+      },
+    };
   }
+
+  it("reuses both discovery reads across more than ten passes and refreshes them at 60 seconds", async () => {
+    vi.useFakeTimers();
+    const peers = Array.from({ length: 40 }, (_, index) => `u${String(index).padStart(3, "0")}`);
+    const f = cadenceFixture({ dms: peers });
+    f.service.start();
+    await vi.advanceTimersByTimeAsync(124_999);
+    f.inventory.list.mockClear();
+    discovery.list.mockClear();
+
+    expect(await f.passesDuring(30_001)).toBeGreaterThanOrEqual(29);
+    expect(f.inventory.list).toHaveBeenCalledTimes(1);
+    expect(discovery.list).toHaveBeenCalledTimes(1);
+    expect(f.readDirect.mock.calls.length).toBeGreaterThanOrEqual(10);
+
+    await vi.advanceTimersByTimeAsync(28_999);
+    expect(f.inventory.list).toHaveBeenCalledTimes(1);
+    expect(discovery.list).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(f.inventory.list).toHaveBeenCalledTimes(2);
+    expect(discovery.list).toHaveBeenCalledTimes(2);
+    f.service.stop();
+    expect(f.stopSessionChanges).toHaveBeenCalledOnce();
+  });
+
+  it("refreshes the affected discovery inputs on binding, session and config changes and wakes", async () => {
+    vi.useFakeTimers();
+    const f = cadenceFixture({ dms: ["u001", "u002", "u003", "u004", "u005"] });
+    f.service.start();
+    await vi.advanceTimersByTimeAsync(125_000);
+    f.inventory.list.mockClear();
+    discovery.list.mockClear();
+
+    f.addBinding(root(1));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(f.inventory.list).toHaveBeenCalledOnce();
+    expect(discovery.list).not.toHaveBeenCalled();
+
+    f.addSession("u007");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(f.inventory.list).toHaveBeenCalledOnce();
+    expect(discovery.list).toHaveBeenCalledOnce();
+
+    f.replaceConfig();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(f.inventory.list).toHaveBeenCalledTimes(2);
+    expect(discovery.list).toHaveBeenCalledTimes(2);
+
+    const beforeWake = f.readDirect.mock.calls.length;
+    f.wakeDirect("u007");
+    await vi.advanceTimersByTimeAsync(500);
+    f.wakeDirect("u007");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.snapshotted(beforeWake)).toEqual(["DU007"]);
+    expect(f.inventory.list).toHaveBeenCalledTimes(3);
+    expect(discovery.list).toHaveBeenCalledTimes(3);
+    f.service.stop();
+  });
+
+  it("drops a snapshot if configuration changes before the selected source can publish", async () => {
+    vi.useFakeTimers();
+    const f = cadenceFixture({ dms: ["u001"] });
+    f.readDirect.mockImplementationOnce(async (channelId, peerSenderId) => {
+      f.replaceConfig(false);
+      return { directSource: { workspaceId: "T123", channelId, peerSenderId }, messages: [] };
+    });
+    f.service.start();
+    await vi.advanceTimersByTimeAsync(125_000);
+    expect(f.readDirect).toHaveBeenCalledOnce();
+    expect(f.fetchMock).not.toHaveBeenCalled();
+    f.service.stop();
+  });
+
+  it("backs off when actionable history cannot advance and drains promptly once inventory recovers", async () => {
+    vi.useFakeTimers();
+    const roots = [root(1), root(2), root(3)];
+    const f = cadenceFixture({ history: roots });
+    f.service.start();
+    // The first detached ACL pass reports actionable history. The following
+    // passes cannot read the updated inventory and carry that report forward.
+    await vi.advanceTimersByTimeAsync(65_000);
+    f.addBinding(root(9));
+    f.slack.inventoryFailures = 10_000;
+    f.inventory.list.mockClear();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(f.inventory.list.mock.calls.length).toBeLessThan(25);
+    expect(f.discovered).toEqual([]);
+
+    f.slack.inventoryFailures = 0;
+    // A parked rotation can take up to a minute to arrive at each lane.
+    await vi.advanceTimersByTimeAsync(6 * 60_000);
+    expect(f.discovered).toEqual(roots);
+    f.service.stop();
+  });
 
   it("stays on the idle cadence through periodic rescans of known history", async () => {
     vi.useFakeTimers();

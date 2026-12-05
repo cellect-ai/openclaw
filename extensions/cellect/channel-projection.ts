@@ -1,14 +1,13 @@
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import {
   getSessionEntryAsync,
-  listSessionKeys,
   sessionDeliveryOrigin,
 } from "openclaw/plugin-sdk/session-store-runtime";
+import { createChannelProjectionDiscovery } from "./channel-projection-discovery.js";
 import {
   projectSlackChannelThread,
   isMissingSlackThread,
   type SlackThreadReader,
-  type SlackChannelScope,
 } from "./channel-projection-publisher.js";
 import { CHANNEL_SESSION } from "./channel-projection-session.js";
 import {
@@ -24,6 +23,11 @@ import {
 } from "./direct-projection.js";
 import { createProjectionDriftScheduler, runProjectionDriftPass } from "./projection-drift.js";
 import {
+  createProjectionInventoryCache,
+  MATRIX_PROJECTION_INVENTORY,
+  ProjectionInventoryChanged,
+} from "./projection-inventory.js";
+import {
   createReconcileSchedule,
   createLiveChannelRetryGate,
   type ProjectionMaintenanceLane,
@@ -31,8 +35,10 @@ import {
   RECONCILE_FULL_REFRESH_BUDGET,
   RECONCILE_HISTORY_BATCH_SIZE,
   RECONCILE_IDLE_DELAY_MS,
+  takePendingOrRotatingBatch,
   takeSweepBatch,
 } from "./reconciliation-batch.js";
+import { createReconcileYield } from "./reconciliation-yield.js";
 
 /** Reconstruct work from durable session/binding stores; no timer state is authoritative. */
 export function registerSlackProjectionReconciler(
@@ -40,9 +46,13 @@ export function registerSlackProjectionReconciler(
   connection: () => { baseUrl: string; token?: string; fullRefreshesPerTick?: number },
 ) {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let timerDueAt = 0;
   let controller: AbortController | undefined;
   let stopped = true;
   let running = false;
+  let stopObserving: (() => void) | undefined;
+  const inventoryCache = createProjectionInventoryCache(api);
+  const channelDiscovery = createChannelProjectionDiscovery(api);
   const schedule = createReconcileSchedule();
   const liveChannelRetry = createLiveChannelRetryGate();
   let channelWorkKind: "acl" | "history" = "acl";
@@ -52,7 +62,6 @@ export function registerSlackProjectionReconciler(
   const bindingSweepSeen = new Set<string>();
   const directSweepSeen = new Set<string>();
   const directBacklog = createDirectProjectionBacklog();
-  const archivedSessions = new Set<string>();
   const outcomes = new Map<string, "created" | "existing" | "skipped" | "error">();
   const drift = createProjectionDriftScheduler();
   let driftReport = { rooms: 0, planned: 0, refreshed: 0, refreshFailed: 0, refreshDeclined: 0 };
@@ -98,151 +107,52 @@ export function registerSlackProjectionReconciler(
   );
   const reconcile = async () => {
     const generation = controller;
-    if (!generation || running) {
+    if (!generation) {
+      return;
+    }
+    if (running) {
+      // A previous generation can still be unwinding its aborted work.
+      schedulePass(1_000);
       return;
     }
     running = true;
     const pass = schedule.take();
     const { lane, sessionKey: prioritySessionKey } = pass;
     let handled = false;
+    let progressed = false;
     try {
       report = { ...report, complete: false };
       const { fullRefreshesPerTick, ...config } = connection();
       if (!config.token) {
         return;
       }
-      const inventory = api.runtime.channel.runtimeContexts.get<ProjectionInventory>({
-        channelId: "matrix",
-        capability: "session-read-projections",
-      });
+      const inventory = api.runtime.channel.runtimeContexts.get<ProjectionInventory>(
+        MATRIX_PROJECTION_INVENTORY,
+      );
       if (!inventory) {
         throw new Error("Matrix projection inventory unavailable");
       }
-      const bindings = await inventory.list();
-      const runtimeConfig = api.runtime.config?.current?.() ?? api.config;
-      const configuredBindings = (runtimeConfig?.bindings ?? []).filter(
-        (binding) =>
-          binding.match.channel === "slack" &&
-          Boolean(binding.match.accountId && binding.match.accountId !== "*") &&
-          ["cellect-fi-user", "cellect-fi-admin", "cellect-main"].includes(binding.agentId),
-      );
-      const bindingBySessionKey = new Map(bindings.map((binding) => [binding.sessionKey, binding]));
-      const accountsByAgentChannel = new Map<string, Set<string>>();
-      const resolveAccount = (
-        agentId: string,
-        channelId: string,
-        sessionKey: string,
-        stored?: string,
-      ) => {
-        const cacheKey = `${agentId}\0${channelId.toUpperCase()}`;
-        let accounts = accountsByAgentChannel.get(cacheKey);
-        if (!accounts) {
-          accounts = new Set(
-            configuredBindings
-              .filter(
-                (binding) =>
-                  binding.agentId === agentId &&
-                  (!binding.match.peer ||
-                    binding.match.peer.id.toUpperCase() === channelId.toUpperCase()),
-              )
-              .map((binding) => binding.match.accountId!),
-          );
-          accountsByAgentChannel.set(cacheKey, accounts);
-        }
-        const durable = bindingBySessionKey.get(sessionKey)?.sourceAccountId;
-        if (durable) {
-          return accounts.has(durable) ? durable : undefined;
-        }
-        return stored && accounts.has(stored)
-          ? stored
-          : accounts.size === 1
-            ? [...accounts][0]
-            : undefined;
-      };
-      const discovered = new Map<string, { sessionKey: string; accountId: string }>();
-      const knownRoots = new Set<string>();
-      const unavailableSessions = new Set<string>();
-      const rootIdentity = (sessionKey: string, accountId: string) => {
-        const match = CHANNEL_SESSION.exec(sessionKey);
-        const reader = api.runtime.channel.runtimeContexts.get<SlackThreadReader>({
-          channelId: "slack",
-          accountId,
-          capability: "thread-read-projection",
-        });
-        return match && reader
-          ? `${reader.workspaceId}:${match[2]?.toUpperCase()}:${match[3]}`
+      const snapshot = await inventoryCache.read(inventory, generation.signal);
+      const { bindings, configured: configuredBindings, sessionKeys } = snapshot.source;
+      const { assertCurrent, isCurrent } = snapshot;
+      const discovery = await channelDiscovery.read(snapshot, generation.signal);
+      const { resolveAccount, rootIdentity, knownRoots, candidates, unavailable } = discovery;
+      const history =
+        lane === "channel"
+          ? takePendingOrRotatingBatch(
+              discovery.discoveryKeys,
+              outcomes,
+              discoveryCursor,
+              RECONCILE_HISTORY_BATCH_SIZE,
+            )
           : undefined;
-      };
-      for (const { sessionKey } of bindings) {
-        const [, agentId, channelId] = CHANNEL_SESSION.exec(sessionKey) ?? [];
-        if (!agentId || !channelId) {
-          continue;
-        }
-        const accountId = resolveAccount(agentId, channelId, sessionKey);
-        const identity = accountId && rootIdentity(sessionKey, accountId);
-        if (identity) {
-          knownRoots.add(identity);
-        } else {
-          unavailableSessions.add(sessionKey);
-        }
-      }
-      for (const agentId of new Set(configuredBindings.map((binding) => binding.agentId))) {
-        for (const sessionKey of await listSessionKeys({ agentId })) {
-          const [, sourceAgentId, channelId] = CHANNEL_SESSION.exec(sessionKey) ?? [];
-          if (sourceAgentId !== agentId || !channelId || archivedSessions.has(sessionKey)) {
-            continue;
-          }
-          const accountId = resolveAccount(agentId, channelId, sessionKey);
-          const identity = accountId ? rootIdentity(sessionKey, accountId) : undefined;
-          if (identity && (knownRoots.has(identity) || discovered.has(identity))) {
-            continue;
-          }
-          const entry = await getSessionEntryAsync({
-            agentId,
-            sessionKey,
-            readConsistency: "latest",
-          });
-          // The durable key index includes archived conversations. Archival is
-          // the operator's terminal retirement signal; probing those roots on
-          // every restart resurrects deleted Slack work into the repair queue.
-          if (entry?.archivedAt !== undefined) {
-            archivedSessions.add(sessionKey);
-            continue;
-          }
-          if (!accountId || !identity) {
-            unavailableSessions.add(sessionKey);
-            continue;
-          }
-          discovered.set(identity, { sessionKey, accountId });
-        }
-      }
-      // Restart re-enumerates durable sessions. Only scheduling position is transient;
-      // Fi/source identity makes replay idempotent and opt-outs remain authoritative.
-      const keys = [...discovered.keys()].toSorted();
-      const ordered = [
-        ...keys.filter((key) => key > discoveryCursor),
-        ...keys.filter((key) => key <= discoveryCursor),
-      ];
-      const discoveryCandidate = ordered.slice(0, RECONCILE_HISTORY_BATCH_SIZE).flatMap((key) => {
-        const candidate = discovered.get(key);
-        if (!candidate) {
-          return [];
-        }
-        return [{ ...candidate, roomId: undefined }];
-      });
-      const bindingKeys = bindings
-        .filter((binding) => CHANNEL_SESSION.test(binding.sessionKey))
-        .map((binding) => binding.sessionKey)
-        .toSorted();
-      const unseenBindingKeys = bindingKeys.filter((sessionKey) => {
-        const [, agentId, channelId] = CHANNEL_SESSION.exec(sessionKey) ?? [];
-        if (!agentId || !channelId) {
-          return false;
-        }
-        const accountId = resolveAccount(agentId, channelId, sessionKey);
-        const identity = accountId && rootIdentity(sessionKey, accountId);
-        return Boolean(identity && !outcomes.has(identity));
-      });
+      const unseenBindingKeys =
+        lane === "channel"
+          ? discovery.bindingKeys.filter((key) => {
+              const identity = discovery.identities.get(key);
+              return identity !== undefined && !outcomes.has(identity);
+            })
+          : [];
       // Once this lane has classified all bindings, let the other recovery
       // lanes drain before rotating completed ACL checks. Transient channel
       // errors are retried on the normal idle cadence after the global
@@ -252,7 +162,7 @@ export function registerSlackProjectionReconciler(
           ? unseenBindingKeys
           : detachedReport.actionable > 0 || directReport.pending > 0
             ? []
-            : bindingKeys;
+            : discovery.bindingKeys;
       const priority = prioritySessionKey
         ? bindings.find((binding) => binding.sessionKey === prioritySessionKey)
         : undefined;
@@ -260,12 +170,12 @@ export function registerSlackProjectionReconciler(
         lane === "channel" && !priority
           ? takeSweepBatch(bindingSweepKeys, bindingSweepSeen, RECONCILE_BATCH_SIZE)
           : new Set<string>();
-      const channelScopes = new Map<
-        string,
-        { createdAt: number; scope: Promise<SlackChannelScope> }
-      >();
-      const aclCandidate = bindings.find((binding) => bindingBatch.has(binding.sessionKey));
-      const historyCandidate = discoveryCandidate[0];
+      const aclKey = bindingBatch.values().next().value;
+      const historyKey = history?.batch.values().next().value;
+      const aclCandidate = aclKey
+        ? bindings.find((binding) => binding.sessionKey === aclKey)
+        : undefined;
+      const historyCandidate = historyKey ? discovery.discovered.get(historyKey) : undefined;
       // This service has one global maintenance slot.  A previous implementation
       // separately admitted channel ACLs, detached ACLs, direct snapshots, and
       // history discovery, creating a burst despite each local cap.  Live Slack
@@ -287,11 +197,8 @@ export function registerSlackProjectionReconciler(
                 : aclCandidate
                   ? [aclCandidate]
                   : [];
-      if (historyCandidate && projects[0] === historyCandidate) {
-        const identity = rootIdentity(historyCandidate.sessionKey, historyCandidate.accountId);
-        if (identity) {
-          discoveryCursor = identity;
-        }
+      if (history && historyCandidate && projects[0] === historyCandidate) {
+        discoveryCursor = history.cursor;
       }
       if (projects.length && !priority) {
         channelWorkKind = channelWorkKind === "acl" ? "history" : "acl";
@@ -300,9 +207,7 @@ export function registerSlackProjectionReconciler(
       // live traffic can authenticate.  The selected item is the durable repair
       // path; an existing live Slack event has its own direct projection hook.
       for (const { sessionKey, roomId } of projects) {
-        if (stopped || controller !== generation) {
-          return;
-        }
+        assertCurrent();
         const [, agentId, channelId] = CHANNEL_SESSION.exec(sessionKey) ?? [];
         if (!agentId || !channelId) {
           continue;
@@ -318,29 +223,28 @@ export function registerSlackProjectionReconciler(
           sessionKey,
           sessionDeliveryOrigin(entry)?.accountId,
         );
+        assertCurrent();
         const identity = accountId && rootIdentity(sessionKey, accountId);
+        const wasPending = Boolean(identity && !outcomes.has(identity));
+        if (!roomId && entry?.archivedAt !== undefined) {
+          if (identity) {
+            outcomes.set(identity, "skipped");
+            progressed ||= wasPending;
+          }
+          continue;
+        }
         let enteredPublisher = false;
         try {
-          let channelScope: SlackChannelScope | undefined;
-          if (entry && accountId) {
-            const reader = api.runtime.channel.runtimeContexts.get<SlackThreadReader>({
-              channelId: "slack",
-              accountId,
-              capability: "thread-read-projection",
-            });
-            if (reader) {
-              const scopeKey = `${accountId}:${reader.workspaceId}:${channelId.toUpperCase()}`;
-              let cached = channelScopes.get(scopeKey);
-              if (!cached || Date.now() - cached.createdAt > 20_000) {
-                cached = {
-                  createdAt: Date.now(),
-                  scope: reader.readChannel(channelId.toUpperCase()),
-                };
-                channelScopes.set(scopeKey, cached);
-              }
-              channelScope = await cached.scope;
-            }
-          }
+          const reader =
+            entry && accountId
+              ? api.runtime.channel.runtimeContexts.get<SlackThreadReader>({
+                  channelId: "slack",
+                  accountId,
+                  capability: "thread-read-projection",
+                })
+              : undefined;
+          const channelScope = await reader?.readChannel(channelId.toUpperCase());
+          assertCurrent();
           enteredPublisher = true;
           await projectSlackChannelThread({
             api,
@@ -360,8 +264,10 @@ export function registerSlackProjectionReconciler(
             // A wake is a retry of live delivery, so repair its content too.
             membershipOnly: Boolean(roomId) && !priority,
             refresh: Boolean(priority),
+            assertCurrent,
             onResult: (status) => {
               if (identity) {
+                progressed ||= wasPending;
                 outcomes.set(identity, status);
               }
             },
@@ -371,7 +277,11 @@ export function registerSlackProjectionReconciler(
             liveChannelRetry.succeeded(sessionKey);
           }
         } catch (error) {
-          if (priority && !isMissingSlackThread(error)) {
+          if (error instanceof ProjectionInventoryChanged || generation.signal.aborted) {
+            throw error;
+          }
+          const missing = isMissingSlackThread(error);
+          if (priority && !missing) {
             schedule.requeue(pass);
           }
           if (identity) {
@@ -379,9 +289,11 @@ export function registerSlackProjectionReconciler(
             // the session available for explicit operator archival, but do
             // not spend a maintenance slot retrying it forever. A restart
             // probes once again, so restoring the Slack source self-heals.
-            outcomes.set(identity, isMissingSlackThread(error) ? "skipped" : "error");
+            outcomes.set(identity, missing ? "skipped" : "error");
+            progressed ||= wasPending && missing;
           }
           if (roomId && !enteredPublisher) {
+            let acknowledged = false;
             await projectSlackChannelThread({
               api,
               ...config,
@@ -391,12 +303,26 @@ export function registerSlackProjectionReconciler(
               unavailable: true,
               reconcile: true,
               projectionRoomId: roomId,
+              assertCurrent,
+              onResult: () => {
+                acknowledged = true;
+              },
               signal: AbortSignal.any([generation.signal, AbortSignal.timeout(70_000)]),
-            }).catch(() => {
-              api.logger.warn(
-                `fi-user: failed to revoke unavailable projection session=${sessionKey}`,
-              );
+            }).catch((revocationError: unknown) => {
+              if (
+                revocationError instanceof ProjectionInventoryChanged ||
+                generation.signal.aborted
+              ) {
+                throw revocationError;
+              }
+              // The publisher rethrows the source failure even after Fi acknowledges the revoke.
+              if (!acknowledged) {
+                api.logger.warn(
+                  `fi-user: failed to revoke unavailable projection session=${sessionKey}`,
+                );
+              }
             });
+            progressed ||= wasPending && acknowledged;
           }
           const detail =
             error instanceof Error
@@ -410,39 +336,48 @@ export function registerSlackProjectionReconciler(
           );
         }
       }
-      const candidates = new Set([...knownRoots, ...discovered.keys()]);
+      const checkpoint = createReconcileYield(generation.signal);
       for (const identity of outcomes.keys()) {
         if (!candidates.has(identity)) {
           outcomes.delete(identity);
         }
       }
       const counts = { created: 0, existing: 0, skipped: 0, error: 0 };
+      let pending = unavailable;
       for (const identity of candidates) {
+        const pause = checkpoint();
+        if (pause) {
+          await pause;
+        }
         const outcome = outcomes.get(identity);
         if (outcome) {
           counts[outcome]++;
+        } else {
+          pending++;
         }
       }
-      const pending =
-        [...candidates].filter((identity) => !outcomes.has(identity)).length +
-        unavailableSessions.size;
       if (lane === "direct") {
         noteSlackSocketReconnects(api, configuredBindings, directBacklog);
       }
       if (lane === "detached") {
-        detachedReport = await reconcileDetached.reconcile(
+        const { progressed: advanced, ...nextReport } = await reconcileDetached.reconcile(
           { ...config, token: config.token },
           bindings,
           generation.signal,
           knownRoots,
-          detachedWorkKind === "acl"
-            ? { maxExistingRooms: RECONCILE_BATCH_SIZE, allowDiscovery: false }
-            : { maxExistingRooms: 0, allowDiscovery: true },
+          {
+            sessionKeys,
+            assertCurrent,
+            maxExistingRooms: detachedWorkKind === "acl" ? RECONCILE_BATCH_SIZE : 0,
+            allowDiscovery: detachedWorkKind === "history",
+          },
         );
+        progressed ||= advanced;
+        detachedReport = nextReport;
         detachedWorkKind = detachedWorkKind === "acl" ? "history" : "acl";
       } else if (lane === "direct") {
         const directPrioritySessionKey = prioritySessionKey;
-        directReport = await reconcileSlackDirectProjections(
+        const { progressed: advanced, ...nextReport } = await reconcileSlackDirectProjections(
           api,
           { ...config, token: config.token },
           bindings,
@@ -451,13 +386,19 @@ export function registerSlackProjectionReconciler(
           RECONCILE_HISTORY_BATCH_SIZE,
           directPrioritySessionKey,
           directBacklog,
+          { sessionKeys, assertCurrent },
         );
+        progressed ||= advanced;
+        directReport = nextReport;
       }
       handled = true;
       // During a historical drain, passes run every second. Keep the expensive
       // all-room drift inventory on its normal minute cadence; live activity
       // still enters through its immediate hook above.
-      if (lastDriftAt === 0 || Date.now() - lastDriftAt >= RECONCILE_IDLE_DELAY_MS) {
+      if (
+        isCurrent() &&
+        (lastDriftAt === 0 || Date.now() - lastDriftAt >= RECONCILE_IDLE_DELAY_MS)
+      ) {
         driftReport =
           (await runProjectionDriftPass({
             api,
@@ -466,7 +407,7 @@ export function registerSlackProjectionReconciler(
             bindings,
             budget: fullRefreshesPerTick ?? RECONCILE_FULL_REFRESH_BUDGET,
             configured: configuredBindings,
-            active: () => !stopped && controller === generation,
+            active: isCurrent,
             channelAccount: async (agentId, channelId, sessionKey) => {
               const entry = await getSessionEntryAsync({
                 agentId,
@@ -481,6 +422,7 @@ export function registerSlackProjectionReconciler(
                 ...params,
                 ...config,
                 token: config.token ?? "",
+                assertCurrent,
                 signal: AbortSignal.any([generation.signal, AbortSignal.timeout(90_000)]),
               }),
           })) ?? driftReport;
@@ -490,13 +432,13 @@ export function registerSlackProjectionReconciler(
         scanned: candidates.size,
         pending,
         ...counts,
-        unavailable: unavailableSessions.size,
+        unavailable,
         historyDiscoveryPending: detachedReport.pending,
         historyDiscoveryActionable: detachedReport.actionable,
         complete:
           pending === 0 &&
           counts.error === 0 &&
-          unavailableSessions.size === 0 &&
+          unavailable === 0 &&
           directReport.error === 0 &&
           detachedReport.pending === 0 &&
           detachedReport.error === 0 &&
@@ -506,10 +448,13 @@ export function registerSlackProjectionReconciler(
         `fi-user: Slack discovery ${JSON.stringify({ ...report, drift: { ...driftReport, ...drift.summary() } })}`,
       );
     } catch (error) {
-      report = { ...report, complete: false, error: report.error + 1 };
-      if (!handled) {
+      if (!handled && !generation.signal.aborted) {
         schedule.requeue(pass);
       }
+      if (generation.signal.aborted || error instanceof ProjectionInventoryChanged) {
+        return;
+      }
+      report = { ...report, complete: false, error: report.error + 1 };
       const detail =
         error instanceof Error
           ? error.message
@@ -529,11 +474,22 @@ export function registerSlackProjectionReconciler(
           report.pending > report.unavailable ||
           report.historyDiscoveryActionable > 0 ||
           directReport.pending > 0;
-        const delay = schedule.finish(pass, actionablePending);
-        timer = setTimeout(() => void reconcile(), delay);
-        timer.unref();
+        schedulePass(schedule.finish(pass, actionablePending, progressed));
       }
     }
+  };
+  const schedulePass = (delay: number) => {
+    const dueAt = Date.now() + delay;
+    if (timer && timerDueAt <= dueAt) {
+      return;
+    }
+    clearTimeout(timer);
+    timerDueAt = dueAt;
+    timer = setTimeout(() => {
+      timer = undefined;
+      void reconcile();
+    }, delay);
+    timer.unref();
   };
   api.registerService({
     id: "fi-slack-projection-reconciler",
@@ -554,17 +510,21 @@ export function registerSlackProjectionReconciler(
       directSweepSeen.clear();
       directBacklog.reconciled.clear();
       directBacklog.failed.clear();
-      archivedSessions.clear();
+      inventoryCache.invalidate();
+      channelDiscovery.clear();
+      stopObserving = inventoryCache.observe();
       reconcileDetached.resetBackoff();
       controller = new AbortController();
-      timer = setTimeout(() => void reconcile(), 5_000);
-      timer.unref();
+      schedulePass(5_000);
     },
     stop() {
       stopped = true;
-      if (timer) {
-        clearTimeout(timer);
-      }
+      clearTimeout(timer);
+      timer = undefined;
+      stopObserving?.();
+      stopObserving = undefined;
+      inventoryCache.invalidate();
+      channelDiscovery.clear();
       controller?.abort();
       controller = undefined;
     },
@@ -581,15 +541,12 @@ export function registerSlackProjectionReconciler(
       } else {
         reconcileDetached.invalidate(sessionKey);
       }
+      inventoryCache.invalidate();
       schedule.wake(sessionKey, lane);
       if (stopped || running) {
         return;
       }
-      if (timer) {
-        clearTimeout(timer);
-      }
-      timer = setTimeout(() => void reconcile(), 1_000);
-      timer.unref();
+      schedulePass(1_000);
     },
   };
   return {

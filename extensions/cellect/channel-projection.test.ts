@@ -405,6 +405,7 @@ describe("Fi Slack channel publisher", () => {
       .fn()
       .mockResolvedValue({ ok: true, json: async () => ({ status: "skipped" }) });
     vi.stubGlobal("fetch", fetchMock);
+    const inventory = { list: vi.fn(async () => []) };
     let service: { start: () => void; stop: () => void } | undefined;
     const api = {
       config: {
@@ -423,7 +424,7 @@ describe("Fi Slack channel publisher", () => {
           runtimeContexts: {
             get: ({ channelId }: { channelId: string }) =>
               channelId === "matrix"
-                ? { list: async () => [] }
+                ? inventory
                 : {
                     workspaceId: "T123",
                     botUserId: "U222",
@@ -465,6 +466,9 @@ describe("Fi Slack channel publisher", () => {
     // the prompt cadence rather than sleeping a minute per item.
     await vi.advanceTimersByTimeAsync(40_000);
     service.stop();
+    expect(inventory.list).toHaveBeenCalledOnce();
+    expect(discovery.list).toHaveBeenCalledTimes(agents.length);
+    expect(discovery.entry.mock.calls.length).toBeLessThan(50);
     const payloads = fetchMock.mock.calls.map((call) => JSON.parse(call[1].body));
     expect(new Set(payloads.map((payload) => payload.source.rootMessageId)).size).toBe(11);
     expect(payloads.some((payload) => payload.source.rootMessageId.endsWith(".000011"))).toBe(

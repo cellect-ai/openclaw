@@ -114,7 +114,9 @@ describe("fi-user on a realtime voice consult", () => {
             : new Response("not found", { status: 404 });
         }
         if (url.pathname === "/api/shape/82-sussex/budget/text") {
-          return new Response("budget");
+          return new Response("budget", {
+            headers: { "content-type": "text/plain; charset=utf-8" },
+          });
         }
         return new Response("unexpected", { status: 599 });
       }),

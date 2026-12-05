@@ -1,4 +1,5 @@
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { projectsReadOnlyRoom } from "./projection-inventory-revision.js";
 import { listAllBindings, resolveBindingKey } from "./thread-bindings-shared.js";
 
 export function parseProjectionBindingMetadata(value: Record<string, unknown> | undefined) {
@@ -36,13 +37,7 @@ export function listReadOnlyMatrixSessionProjections() {
     .toSorted((left, right) => right.boundAt - left.boundAt)
     .flatMap((binding) => {
       const roomId = binding.parentConversationId;
-      if (
-        !["session-projection-read-only", "session-projection-slack-direct"].includes(
-          binding.boundBy ?? "",
-        ) ||
-        !roomId ||
-        rooms.has(roomId)
-      ) {
+      if (!roomId || !projectsReadOnlyRoom(binding) || rooms.has(roomId)) {
         return [];
       }
       rooms.add(roomId);

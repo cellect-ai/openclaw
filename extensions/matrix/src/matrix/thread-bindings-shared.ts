@@ -6,6 +6,7 @@ import {
   type SessionBindingRecord,
 } from "openclaw/plugin-sdk/thread-bindings-session-runtime";
 import { getOptionalMatrixRuntime } from "../runtime.js";
+import { noteMatrixProjectionBindingChange } from "./projection-inventory-revision.js";
 import {
   parseProjectionBindingMetadata,
   type ProjectionExternalSource,
@@ -132,7 +133,9 @@ export function toSessionBindingRecord(
 }
 
 export function setBindingRecord(record: MatrixThreadBindingRecord): void {
-  BINDINGS_BY_ACCOUNT_CONVERSATION.set(resolveBindingKey(record), record);
+  const key = resolveBindingKey(record);
+  noteMatrixProjectionBindingChange(BINDINGS_BY_ACCOUNT_CONVERSATION.get(key), record);
+  BINDINGS_BY_ACCOUNT_CONVERSATION.set(key, record);
 }
 
 /**
@@ -159,6 +162,7 @@ export function removeBindingRecord(
   const removed = BINDINGS_BY_ACCOUNT_CONVERSATION.get(key) ?? null;
   if (removed) {
     BINDINGS_BY_ACCOUNT_CONVERSATION.delete(key);
+    noteMatrixProjectionBindingChange(removed, undefined);
   }
   return removed;
 }
