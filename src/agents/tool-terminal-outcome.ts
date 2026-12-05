@@ -7,6 +7,7 @@ import {
 } from "./agent-tools.before-tool-call.state.js";
 import { projectPluginMessageDeliveryFact } from "./embedded-agent-message-delivery.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
+import { resolveCoreToolFacts } from "./tool-catalog.js";
 import { isToolCallDispatcherName, unwrapToolCallForDisplay } from "./tool-display-call.js";
 import { buildToolEffectReceipt, readToolEffectReceipt } from "./tool-effect-receipt.js";
 import type { ToolErrorSummary } from "./tool-error-summary.js";
@@ -31,6 +32,13 @@ function readTimeoutDiagnostic(result: unknown): ToolErrorSummary["terminalDiagn
       ? { partialResults: details.results.length }
       : {}),
   };
+}
+
+function isCatalogReadOnlyFailureRecoverable(toolName: string): boolean {
+  return (
+    isReplaySafeToolCall(toolName, {}) ||
+    resolveCoreToolFacts(normalizeLowercaseStringOrEmpty(toolName))?.replay === "blind"
+  );
 }
 
 /** Build one attempt-scoped facts-in/state-out terminal observer for every harness. */
@@ -99,21 +107,24 @@ export function createToolTerminalObserver(
       !preservesFailure &&
       lastToolError &&
       // A call to a missing tool did nothing and has no name a retry could reuse, so the
-      // next successful executed call recovers it. A dispatch recovers by its catalog target;
-      // one the catalog did not resolve has no target to retry, so any later dispatch
-      // recovers it. A call to a tool the catalog declares replay-safe (read, web_fetch, ...)
-      // that ran and failed changed nothing, so any later successful executed call recovers
-      // it. Otherwise only the same tool recovers: a failed mutation, a call blocked before it
-      // ran, or a tool with no catalog read-only fact (browser, exec).
+      // next successful executed call recovers it. A call to a tool the catalog declares
+      // replay-safe (including blind-retry-safe read-only tools like skills_read/skills_search,
+      // whether invoked directly or through dispatch_action) that ran and failed changed
+      // nothing, so any later successful executed call recovers it. Otherwise a dispatch
+      // recovers by its catalog target (or any later dispatch when no target resolved), and
+      // direct calls recover only by the same tool: a failed mutation, a call blocked before
+      // it ran, or a tool with no catalog read-only fact (browser, exec).
       (lastToolError.unknownTool
         ? executionStarted
-        : isToolCallDispatcherName(lastToolError.toolName)
-          ? isDispatch &&
-            (failedDispatchTarget === undefined || dispatchedToolId === failedDispatchTarget)
-          : lastToolError.executionStarted &&
-              !lastToolError.mutatingAction &&
-              isReplaySafeToolCall(lastToolError.toolName, {})
-            ? executionStarted
+        : lastToolError.executionStarted &&
+            !lastToolError.mutatingAction &&
+            isCatalogReadOnlyFailureRecoverable(
+              lastToolError.dispatchedToolName ?? lastToolError.toolName,
+            )
+          ? executionStarted
+          : isToolCallDispatcherName(lastToolError.toolName)
+            ? isDispatch &&
+              (failedDispatchTarget === undefined || dispatchedToolId === failedDispatchTarget)
             : normalizeLowercaseStringOrEmpty(lastToolError.toolName) ===
               normalizeLowercaseStringOrEmpty(observation.toolName))
     ) {
