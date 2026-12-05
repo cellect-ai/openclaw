@@ -7,6 +7,7 @@ import {
 import type { PluginHookToolContext } from "openclaw/plugin-sdk/types";
 import { brokerToken, configFromRuntime, matrixConnection } from "./fi-delegation.js";
 import {
+  MATRIX_AUTHORIZATION_TIMEOUT_MS,
   UNAVAILABLE,
   DENIED,
   SILENT,
@@ -51,7 +52,7 @@ export function createMatrixEntitlementAuthorization(
     // This POST only verifies current grants. Reuse the exact source and one
     // total budget; never retry a tool/business effect or refresh the deadline.
     const signal = AbortSignal.any([
-      AbortSignal.timeout(12_000),
+      AbortSignal.timeout(MATRIX_AUTHORIZATION_TIMEOUT_MS),
       turn.authorization.signal,
       ...(abortSignal ? [abortSignal] : []),
     ]);
@@ -84,9 +85,9 @@ export function createMatrixEntitlementAuthorization(
         return response;
       },
       {
-        attempts: 2,
+        attempts: 4,
         minDelayMs: 3_000,
-        maxDelayMs: 3_000,
+        maxDelayMs: 12_000,
         jitter: 0,
         shouldRetry: (error) =>
           !signal.aborted && (error === transientResponse || isTransientNetworkError(error)),

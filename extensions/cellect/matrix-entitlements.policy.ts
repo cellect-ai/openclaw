@@ -8,6 +8,9 @@ import {
 import { logEntitlements, turnIds, type MatrixTurnOrigin } from "./matrix-turn-origin.js";
 import { DEPRECATED_TOOL_ALIASES } from "./tool-aliases.js";
 
+// Allow for a short restart of Fi's identity service during the same turn.
+export const MATRIX_AUTHORIZATION_TIMEOUT_MS = 28_000;
+
 export const UNAVAILABLE = "Access verification is temporarily unavailable. Please retry shortly.";
 
 export const DENIED = "You don’t currently have access to this agent in this conversation.";

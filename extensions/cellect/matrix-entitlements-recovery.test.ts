@@ -165,6 +165,27 @@ describe("Matrix authorization recovery at registered admission", () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
+  it("revalidates a live tool after a 16-second identity service restart", async () => {
+    const f = fixture();
+    fetchMock.mockResolvedValueOnce(allow());
+    expect(await f.admit()).toBeUndefined();
+    fetchMock.mockClear();
+    const restart = Date.now();
+    fetchMock.mockImplementation(async () =>
+      Date.now() - restart < 16_000 ? new Response(null, { status: 503 }) : allow(),
+    );
+
+    const pending = f.tool();
+    await vi.advanceTimersByTimeAsync(20_999);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await pending).toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    for (const request of fetchMock.mock.calls) {
+      expect(request).toEqual(fetchMock.mock.calls[0]);
+    }
+  });
+
   it("bounds persistent unavailability and reports verification, not denied access", async () => {
     const f = fixture();
     fetchMock.mockImplementation(async () => new Response(null, { status: 503 }));
@@ -176,11 +197,11 @@ describe("Matrix authorization recovery at registered admission", () => {
         text: expect.stringContaining("verification is temporarily unavailable"),
       },
     });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
     expect(f.tool()).toMatchObject({ block: true });
   });
 
-  it("keeps one original 12-second signal across both attempts", async () => {
+  it("keeps one 28-second deadline across authorization attempts", async () => {
     const f = fixture();
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 503 }));
     fetchMock.mockImplementationOnce(
@@ -199,7 +220,7 @@ describe("Matrix authorization recovery at registered admission", () => {
     await vi.advanceTimersByTimeAsync(3_000);
     const signal = fetchMock.mock.calls[1]?.[1]?.signal;
     expect(signal).toBe(fetchMock.mock.calls[0]?.[1]?.signal);
-    await vi.advanceTimersByTimeAsync(8_999);
+    await vi.advanceTimersByTimeAsync(24_999);
     expect(signal?.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect(signal?.aborted).toBe(true);

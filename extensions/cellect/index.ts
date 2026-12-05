@@ -21,6 +21,7 @@ import {
   decideAdminApproval,
 } from "./admin-action.js";
 import { registerAdminDelegation } from "./admin-delegation.js";
+import { CELLECT_TOOL_HOOK_TIMEOUT_MS } from "./admin-delegation.shared.js";
 import { createAdminOperationTool, MEMBER_OPERATION_FLAVOR } from "./admin-operation-tool.js";
 import { projectSlackChannelThread } from "./channel-projection-publisher.js";
 import {
@@ -591,7 +592,7 @@ export default definePluginEntry({
           ? authorized.then((denied) => denied ?? proceed())
           : (authorized ?? proceed());
       },
-      { priority: 10_000 },
+      { priority: 10_000, timeoutMs: CELLECT_TOOL_HOOK_TIMEOUT_MS },
     );
     api.registerTool({
       contextVersion: 2,

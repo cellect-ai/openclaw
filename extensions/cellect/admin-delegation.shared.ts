@@ -1,18 +1,20 @@
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { PluginHookToolContext } from "openclaw/plugin-sdk/types";
 import type { MatrixEntitlements } from "./matrix-entitlements.js";
+import { MATRIX_AUTHORIZATION_TIMEOUT_MS } from "./matrix-entitlements.policy.js";
 import { type OnBehalfOfRequester, type TalkChannelContext } from "./on-behalf-of.js";
 
-/**
- * The host gives every before_tool_call handler 15 s in all, and the Matrix
- * grant check that runs first may take 12 s of it. Fi is asked only with what
- * is left of 13 s, never for more than 8 s, and not at all with under half a
- * second. A selected Matrix environment that differs from the sandbox default
- * cannot fall back to that default when its token cannot be issued.
- */
-export const HOOK_BUDGET_MS = 13_000;
-
 export const MAX_MINT_MS = 8_000;
+
+/**
+ * This handler reserves time for a fresh Matrix grant check and a separate
+ * token mint. The mint is capped at eight seconds of the remaining budget
+ * and skipped if under half a second remains. If minting fails for a Matrix
+ * environment other than the sandbox default, fail closed.
+ */
+export const HOOK_BUDGET_MS = MATRIX_AUTHORIZATION_TIMEOUT_MS + MAX_MINT_MS + 1_000;
+
+export const CELLECT_TOOL_HOOK_TIMEOUT_MS = HOOK_BUDGET_MS + 2_000;
 
 export const MIN_MINT_MS = 500;
 

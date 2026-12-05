@@ -397,21 +397,21 @@ describe("the admin agent's delegated user token", () => {
     it("is at most eight seconds", async () => {
       const { result, budgets } = await afterGrantCheck(0);
       expect(result?.params.env?.FI_DELEGATED_USER_TOKEN).toBe(TOKEN);
-      expect(budgets).toEqual([12_000, 8_000]);
+      expect(budgets).toEqual([28_000, 8_000]);
     });
 
-    it("is what the grant check left of thirteen seconds", async () => {
-      const { result, budgets } = await afterGrantCheck(9_000);
+    it("uses the time left within the tool hook budget", async () => {
+      const { result, budgets } = await afterGrantCheck(33_000);
       expect(result?.params.env?.FI_DELEGATED_USER_TOKEN).toBe(TOKEN);
-      expect(budgets).toEqual([12_000, 4_000]);
+      expect(budgets).toEqual([28_000, 4_000]);
     });
 
     it("is not spent when under half a second is left: the command runs without a token", async () => {
-      const { result, budgets } = await afterGrantCheck(12_501);
+      const { result, budgets } = await afterGrantCheck(36_501);
       expect(result?.block).toBeUndefined();
       expect(result?.params.env).not.toHaveProperty("FI_DELEGATED_USER_TOKEN");
       expect(result?.params).not.toHaveProperty("host");
-      expect(budgets).toEqual([12_000]);
+      expect(budgets).toEqual([28_000]);
       expect(mints()).toEqual([]);
     });
   });
