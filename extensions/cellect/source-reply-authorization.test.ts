@@ -316,4 +316,128 @@ describe("source reply authorization", () => {
       }),
     ).rejects.toThrow("Source channel identity mismatch");
   });
+
+  it("recovers Matrix-continued and accountless legacy channel sessions only with one explicit account and live Slack proof", async () => {
+    const threadSessionKey =
+      "agent:cellect-fi-admin:slack:channel:c0acy6a3znz:thread:1793726232.410499";
+    const threadSource = {
+      provider: "slack",
+      workspaceId: "T123",
+      channelId: "C0ACY6A3ZNZ",
+      rootMessageId: "1793726232.410499",
+    };
+    const detachedSessionKey = "agent:cellect-fi-admin:slack:channel:c0bjlaws49h";
+    const detachedSource = {
+      provider: "slack",
+      workspaceId: "T123",
+      channelId: "C0BJLAWS49H",
+      rootMessageId: "1794000000.000001",
+    };
+    const readChannel = vi.fn(async (channelId: string) => ({
+      workspaceId: "T123",
+      channelId,
+      memberSenderIds: ["U123"],
+    }));
+    const bindings = [
+      { agentId: "cellect-fi-admin", match: { channel: "slack", accountId: "fi-admin" } },
+    ];
+    let guard:
+      | {
+          resolveSource: (params: {
+            targetSessionKey: string;
+            externalSource?: typeof threadSource;
+            sourceAccountId?: string;
+          }) => Promise<{ sourceAccountId: string }>;
+        }
+      | undefined;
+    const api = {
+      config: { bindings },
+      runtime: {
+        channel: {
+          runtimeContexts: {
+            get: () => ({ workspaceId: "T123", readChannel }),
+            register: (params: { context: typeof guard }) => {
+              guard = params.context;
+            },
+          },
+        },
+      },
+    } as unknown as OpenClawPluginApi;
+    registerSourceReplyAuthorization(api, () => ({
+      baseUrl: "https://fi.example.test",
+      token: "test-bridge",
+    }));
+    if (!guard) {
+      throw new Error("Expected source guard");
+    }
+
+    // 1. Matrix-continued Slack channel thread recovers sole bound Slack account.
+    entry.mockReturnValue({
+      provider: "matrix",
+      accountId: "shapeadminprod",
+      nativeChannelId: "!room:example.test",
+    });
+    await expect(
+      guard.resolveSource({ targetSessionKey: threadSessionKey, externalSource: threadSource }),
+    ).resolves.toMatchObject({ sourceAccountId: "fi-admin", externalSource: threadSource });
+    expect(readChannel).toHaveBeenCalledWith("C0ACY6A3ZNZ");
+
+    // 2. Matrix-continued detached Slack channel session recovers sole bound account.
+    await expect(
+      guard.resolveSource({
+        targetSessionKey: detachedSessionKey,
+        externalSource: detachedSource,
+      }),
+    ).resolves.toMatchObject({ sourceAccountId: "fi-admin", externalSource: detachedSource });
+    expect(readChannel).toHaveBeenCalledWith("C0BJLAWS49H");
+
+    // 3. Legacy Slack origin missing accountId recovers sole bound account.
+    entry.mockReturnValue({
+      provider: "slack",
+      nativeChannelId: "c0acy6a3znz",
+    });
+    await expect(
+      guard.resolveSource({ targetSessionKey: threadSessionKey, externalSource: threadSource }),
+    ).resolves.toMatchObject({ sourceAccountId: "fi-admin", externalSource: threadSource });
+
+    // 4. Security invariants still hold:
+    // - Missing externalSource still refuses Matrix-overwritten origin.
+    entry.mockReturnValue({
+      provider: "matrix",
+      accountId: "shapeadminprod",
+      nativeChannelId: "!room:example.test",
+    });
+    await expect(guard.resolveSource({ targetSessionKey: threadSessionKey })).rejects.toThrow(
+      "Source account identity is unavailable",
+    );
+    // - Mismatched channel still refuses.
+    await expect(
+      guard.resolveSource({
+        targetSessionKey: threadSessionKey,
+        externalSource: { ...threadSource, channelId: "C0OTHER" },
+      }),
+    ).rejects.toThrow("Source origin mismatch");
+    // - Explicit unauthorized Slack origin account is NEVER overridden by sole binding.
+    entry.mockReturnValue({
+      provider: "slack",
+      accountId: "fi-user",
+      nativeChannelId: "c0acy6a3znz",
+    });
+    await expect(
+      guard.resolveSource({ targetSessionKey: threadSessionKey, externalSource: threadSource }),
+    ).rejects.toThrow("Source account is not authorized for this agent");
+    // - Ambiguous (>1) bound Slack accounts refuse legacy recovery.
+    entry.mockReturnValue({
+      provider: "matrix",
+      accountId: "shapeadminprod",
+      nativeChannelId: "!room:example.test",
+    });
+    bindings.push({
+      agentId: "cellect-fi-admin",
+      match: { channel: "slack", accountId: "other-admin" },
+    });
+    await expect(
+      guard.resolveSource({ targetSessionKey: threadSessionKey, externalSource: threadSource }),
+    ).rejects.toThrow("Source account identity is unavailable");
+  });
 });

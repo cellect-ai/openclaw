@@ -59,18 +59,20 @@ export function registerSourceReplyAuthorization(
         )
         .map((binding) => binding.match.accountId),
     );
-    // Older writable DMs could replace native delivery origin with Matrix before
-    // source metadata existed. Recover only from the app's canonical DM identity.
-    const legacyDirect =
+    // Matrix continuations can overwrite a Slack session's delivery origin with
+    // Matrix, and older Slack origins could omit `accountId`. When the agent has
+    // a single explicit Slack account binding and the caller supplies the
+    // canonical externalSource, recover that sole account before verifying
+    // workspace, channel/peer identity, and live Slack state below.
+    const recoverableLegacySource =
       !params.sourceAccountId &&
-      origin?.provider !== "slack" &&
-      kind === "direct" &&
-      Boolean(params.externalSource);
+      Boolean(params.externalSource) &&
+      (origin?.provider !== "slack" || !origin.accountId);
     const accountId =
       params.sourceAccountId ??
-      (origin?.provider === "slack"
+      (origin?.provider === "slack" && origin.accountId
         ? origin.accountId
-        : legacyDirect && accounts.size === 1
+        : recoverableLegacySource && accounts.size === 1
           ? [...accounts][0]
           : undefined);
     if (!entry) {
@@ -93,9 +95,13 @@ export function registerSourceReplyAuthorization(
     const source = params.externalSource;
     // A legacy binding predates `sourceAccountId`, so the channel it may act
     // for is otherwise taken from the delivery origin, which later traffic can
-    // move. A channel thread session names its channel in the key itself.
+    // move. A channel/group session names its channel in the key itself.
     const legacyChannelId =
-      !params.sourceAccountId && kind === "channel" && root ? nativeId : origin?.nativeChannelId;
+      !params.sourceAccountId &&
+      (kind === "channel" || kind === "group") &&
+      (root || recoverableLegacySource)
+        ? nativeId
+        : origin?.nativeChannelId;
     const channelId = source?.channelId ?? legacyChannelId;
     if (
       !channelId ||
@@ -105,7 +111,7 @@ export function registerSourceReplyAuthorization(
     }
     if (
       !params.sourceAccountId &&
-      !legacyDirect &&
+      !(recoverableLegacySource && kind === "direct") &&
       legacyChannelId?.toUpperCase() !== channelId.toUpperCase()
     ) {
       throw new Error("Source origin mismatch");

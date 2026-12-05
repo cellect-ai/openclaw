@@ -7,6 +7,7 @@ import {
 import { publishNativeChatPointer, type NativeChatPointerWriter } from "./native-chat-pointer.js";
 import {
   directRetryDelay,
+  reconcileRetryDelay,
   RECONCILE_HISTORY_BATCH_SIZE,
   takeSweepBatch,
 } from "./reconciliation-batch.js";
@@ -195,6 +196,13 @@ class DirectIdentityUnavailable extends Error {
   }
 }
 
+/** Fi refused publishing because the room's accepted Matrix binding is retired on this gateway. */
+class DirectAcceptedBindingUnavailable extends Error {
+  constructor() {
+    super("Fi direct projection refused: accepted source binding unavailable on this gateway");
+  }
+}
+
 export async function reconcileSlackDirectProjections(
   api: OpenClawPluginApi,
   connection: { baseUrl: string; token: string },
@@ -272,7 +280,13 @@ export async function reconcileSlackDirectProjections(
       accountId,
       channelId,
       usable: Boolean(entry && allowed && accountId && channelId?.startsWith("D")),
-      fingerprint: JSON.stringify([Boolean(entry), accountId, channelId, allowed]),
+      fingerprint: JSON.stringify([
+        Boolean(entry),
+        accountId,
+        channelId,
+        allowed,
+        binding?.roomId ?? null,
+      ]),
     };
   };
   // Due work: never snapshotted since start, a transient failure whose backoff
@@ -324,6 +338,13 @@ export async function reconcileSlackDirectProjections(
       body: JSON.stringify(body),
     });
     if (!response.ok) {
+      const errorBody =
+        typeof response.json === "function"
+          ? ((await response.json().catch(() => undefined)) as { reason?: unknown } | undefined)
+          : undefined;
+      if (response.status === 503 && errorBody?.reason === "accepted_binding_unavailable") {
+        throw new DirectAcceptedBindingUnavailable();
+      }
       throw new Error(`Fi direct projection failed (${response.status})`);
     }
     const result = (await response.json()) as { status?: unknown; chatUrl?: unknown };
@@ -343,8 +364,10 @@ export async function reconcileSlackDirectProjections(
       continue;
     }
     const binding = bindings.find((candidate) => candidate.sessionKey === sessionKey);
+    let identity: ReturnType<typeof resolveIdentity>;
+    let enteredPublisher = false;
     try {
-      const identity = resolveIdentity(sessionKey);
+      identity = resolveIdentity(sessionKey);
       const { peerSenderId, accountId, channelId } = identity ?? {};
       if (!identity?.usable || !peerSenderId || !accountId || !channelId) {
         throw new DirectIdentityUnavailable(identity?.fingerprint ?? "");
@@ -358,6 +381,7 @@ export async function reconcileSlackDirectProjections(
         throw new Error("Direct source reader unavailable");
       }
       const source = await reader.readDirect(channelId, peerSenderId);
+      enteredPublisher = true;
       const result = await post({
         discover: true,
         agentId,
@@ -400,18 +424,30 @@ export async function reconcileSlackDirectProjections(
     } catch (error) {
       report.error++;
       if (backlog) {
-        // Its readers were just revoked, so it must heal on its own short
-        // backoff rather than wait for the next rotation.
         const failures = (backlog.failed.get(sessionKey)?.failures ?? 0) + 1;
         backlog.reconciled.delete(sessionKey);
         backlog.failed.set(
           sessionKey,
           error instanceof DirectIdentityUnavailable
             ? { failures, retryAt: Number.POSITIVE_INFINITY, identity: error.identity }
-            : { failures, retryAt: Date.now() + directRetryDelay(failures) },
+            : error instanceof DirectAcceptedBindingUnavailable
+              ? {
+                  failures,
+                  retryAt: Number.POSITIVE_INFINITY,
+                  identity: identity?.fingerprint ?? "",
+                }
+              : {
+                  failures,
+                  retryAt:
+                    Date.now() +
+                    (enteredPublisher ? reconcileRetryDelay(failures) : directRetryDelay(failures)),
+                },
         );
       }
-      if (binding) {
+      // Only revoke readers when reading the Slack source itself failed. A Fi
+      // publisher failure (such as a reseated room binding or gateway outage)
+      // must keep existing readable history intact.
+      if (binding && !enteredPublisher) {
         await post({
           reconcile: true,
           unavailable: true,

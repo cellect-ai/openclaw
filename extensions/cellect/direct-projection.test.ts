@@ -1,6 +1,7 @@
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  markDirectActive,
   reconcileSlackDirectProjections,
   recoverSlackDirectProjection,
 } from "./direct-projection.js";
@@ -408,5 +409,141 @@ describe("Fi direct projection discovery", () => {
       directSource: { workspaceId: "T123", channelId: "D123", peerSenderId: "U111" },
     });
     fetchMock.mockRestore();
+  });
+
+  it("preserves readers and stops spinning when Fi refuses a reseated accepted binding", async () => {
+    vi.useFakeTimers();
+    const session = "agent:cellect-fi-admin:slack:direct:u001";
+    mocks.list.mockReturnValue([{ sessionKey: session, entry: {} }]);
+    mocks.entry.mockReturnValue({
+      origin: { accountId: "configured-admin", nativeChannelId: "D001" },
+    });
+    const readDirect = vi.fn(async (channelId: string, peerSenderId: string) => ({
+      directSource: { workspaceId: "T123", channelId, peerSenderId },
+      messages: [],
+    }));
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: false,
+      status: 503,
+      json: async () => ({
+        error: "gateway_unavailable",
+        reason: "accepted_binding_unavailable",
+        requestId: "req-1",
+      }),
+    } as Response);
+    const api = {
+      config: {
+        bindings: [
+          {
+            agentId: "cellect-fi-admin",
+            match: { channel: "slack", accountId: "configured-admin" },
+          },
+        ],
+      },
+      logger: { warn: vi.fn() },
+      runtime: {
+        channel: { runtimeContexts: { get: () => ({ botUserId: "U222", readDirect }) } },
+      },
+    } as unknown as OpenClawPluginApi;
+    const backlog = { reconciled: new Set<string>(), failed: new Map(), connectedAt: new Map() };
+    const run = (roomId = "!room-old") =>
+      reconcileSlackDirectProjections(
+        api,
+        { baseUrl: "https://fi.example", token: "test" },
+        [{ sessionKey: session, roomId }],
+        new AbortController().signal,
+        new Set(),
+        1,
+        undefined,
+        backlog,
+      );
+
+    expect(await run()).toMatchObject({ error: 1, pending: 0 });
+    // Crucial: must NOT follow up with unavailable:true reader revocation when Fi refused publish.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).not.toHaveProperty(
+      "unavailable",
+    );
+
+    // Deterministic refusal does not retry every 3 minutes across hours.
+    for (let hour = 0; hour < 6; hour++) {
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(await run()).toMatchObject({ error: 0, pending: 0 });
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Live DM activity (or a binding room change) wakes it cleanly.
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ status: "existing" }),
+    } as Response);
+    markDirectActive(backlog, session);
+    expect(await run()).toMatchObject({ existing: 1, pending: 0 });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    fetchMock.mockRestore();
+    vi.useRealTimers();
+  });
+
+  it("does not revoke readers and uses slower backoff on generic Fi publisher 503", async () => {
+    vi.useFakeTimers();
+    const session = "agent:cellect-fi-admin:slack:direct:u001";
+    mocks.list.mockReturnValue([{ sessionKey: session, entry: {} }]);
+    mocks.entry.mockReturnValue({
+      origin: { accountId: "configured-admin", nativeChannelId: "D001" },
+    });
+    const readDirect = vi.fn(async (channelId: string, peerSenderId: string) => ({
+      directSource: { workspaceId: "T123", channelId, peerSenderId },
+      messages: [],
+    }));
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: false,
+      status: 503,
+      json: async () => ({ error: "gateway_unavailable", requestId: "req-2" }),
+    } as Response);
+    const api = {
+      config: {
+        bindings: [
+          {
+            agentId: "cellect-fi-admin",
+            match: { channel: "slack", accountId: "configured-admin" },
+          },
+        ],
+      },
+      logger: { warn: vi.fn() },
+      runtime: {
+        channel: { runtimeContexts: { get: () => ({ botUserId: "U222", readDirect }) } },
+      },
+    } as unknown as OpenClawPluginApi;
+    const backlog = { reconciled: new Set<string>(), failed: new Map(), connectedAt: new Map() };
+    const run = () =>
+      reconcileSlackDirectProjections(
+        api,
+        { baseUrl: "https://fi.example", token: "test" },
+        [{ sessionKey: session, roomId: "!room" }],
+        new AbortController().signal,
+        new Set(),
+        1,
+        undefined,
+        backlog,
+      );
+
+    expect(await run()).toMatchObject({ error: 1, pending: 0 });
+    // No second unavailable:true revocation request.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // Not retried after 30 s (unlike reader outage where readers were revoked).
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await run()).toMatchObject({ error: 0, pending: 0 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // Retries after the 5-minute reconcileRetryDelay base.
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ status: "existing" }),
+    } as Response);
+    await vi.advanceTimersByTimeAsync(240_000);
+    expect(await run()).toMatchObject({ existing: 1, pending: 0 });
+
+    fetchMock.mockRestore();
+    vi.useRealTimers();
   });
 });
