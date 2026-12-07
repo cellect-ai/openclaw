@@ -211,6 +211,7 @@ export function prepareRequesterCronAuthority(params: {
     sessionKey: params.requesterSessionKey,
     agentId: requesterAgentId,
     allowMissing: true,
+    followLifecycle: true,
   });
   // Hydration can fail before this accepted preparation is consumed.
   let readyFacts: SessionFactsRead<PreparedSessionMutationFacts> | undefined;
@@ -432,6 +433,11 @@ type RequesterCronAuthorityDispatch = {
   isCurrent: () => boolean;
   consumed: boolean;
   pause?: { entry: SubagentRunRecord; scope?: CronCreatorAuthorityCapability; released?: true };
+  earlyPartition?: {
+    batch: readonly SubagentRunRecord[];
+    scope?: CronCreatorAuthorityCapability;
+    released?: true;
+  };
 };
 const activeDispatch = new AsyncLocalStorage<RequesterCronAuthorityDispatch>();
 
@@ -442,6 +448,7 @@ async function withRequesterCronAuthority<T>(
     requesterAgentId?: string;
     batch: readonly SubagentRunRecord[];
     rearmGeneration: number | undefined;
+    earlyPartition?: true;
     runId: string;
     isCurrent: () => boolean;
   },
@@ -453,6 +460,8 @@ async function withRequesterCronAuthority<T>(
     child?.pauseReason === "sessions_yield" && child.requesterSettleWake?.pauseNotice
       ? { entry: child }
       : undefined;
+  const earlyPartition: RequesterCronAuthorityDispatch["earlyPartition"] =
+    !pause && params.earlyPartition === true ? { batch: [...params.batch] } : undefined;
   if (
     !authority ||
     authority.kind !== "yield" ||
@@ -461,9 +470,15 @@ async function withRequesterCronAuthority<T>(
     authority.requesterAgentId !== params.requesterAgentId ||
     authority.rearmGeneration === undefined ||
     authority.rearmGeneration !== params.rearmGeneration ||
+    (earlyPartition && !authority.requesterOwner) ||
     !(pause
       ? authority.batch.some((entry) => isSameSubagentRunOwner(entry, pause.entry))
-      : sameRequesterSettleBatch(authority.batch, params.batch))
+      : earlyPartition
+        ? earlyPartition.batch.length > 0 &&
+          earlyPartition.batch.every((member) =>
+            authority.batch.some((entry) => isSameSubagentRunOwner(entry, member)),
+          )
+        : sameRequesterSettleBatch(authority.batch, params.batch))
   ) {
     return await run();
   }
@@ -479,7 +494,12 @@ async function withRequesterCronAuthority<T>(
               pausedEntry?.pauseReason === "sessions_yield" &&
               Boolean(pausedEntry.requesterSettleWake?.pauseNotice) &&
               params.isCurrent())
-        : authority.runScopeBound === true || params.isCurrent())
+        : earlyPartition
+          ? !earlyPartition.released &&
+            (earlyPartition.scope
+              ? earlyPartition.scope.active && !earlyPartition.scope.signal.aborted
+              : params.isCurrent())
+          : authority.runScopeBound === true || params.isCurrent())
     );
   };
   if (!current()) {
@@ -492,6 +512,7 @@ async function withRequesterCronAuthority<T>(
     isCurrent: current,
     consumed: false,
     pause,
+    earlyPartition,
   };
   try {
     return await activeDispatch.run(dispatch, run);
@@ -511,6 +532,7 @@ export function captureRequesterContinuationCaller(params: {
   requesterAgentId?: string;
   batch: readonly SubagentRunRecord[];
   rearmGeneration: number | undefined;
+  earlyPartition?: true;
   runId: string;
   isCurrent: () => boolean;
   deliveryRoute?: DeliveryContext;
@@ -785,16 +807,19 @@ export function consumeRequesterCronAuthorityAdmission(params: RequesterAdmissio
     return undefined;
   }
   dispatch.consumed = true;
-  if (!dispatch.authority.managementEntitlement && !dispatch.authority.requesterOwner) {
+  const managementEntitlement = dispatch.earlyPartition
+    ? undefined
+    : dispatch.authority.managementEntitlement;
+  if (!managementEntitlement && !dispatch.authority.requesterOwner) {
     return undefined;
   }
-  if (!dispatch.pause) {
+  if (!dispatch.pause && !dispatch.earlyPartition) {
     dispatch.authority.admittedRunId = params.runId;
   }
   return {
     runId: params.runId,
     callerOrigin: { kind: "unknown" },
-    managementEntitlement: dispatch.authority.managementEntitlement,
+    managementEntitlement,
     requesterOwner: dispatch.authority.requesterOwner,
     isCurrent: dispatch.isCurrent,
     ...(dispatch.pause
@@ -805,15 +830,24 @@ export function consumeRequesterCronAuthorityAdmission(params: RequesterAdmissio
             }
           },
         }
-      : { release: () => discard(dispatch.authority) }),
+      : dispatch.earlyPartition
+        ? {
+            release: () => {
+              if (dispatch.earlyPartition) {
+                dispatch.earlyPartition.released = true;
+              }
+            },
+          }
+        : { release: () => discard(dispatch.authority) }),
     bindRunScope: (scope) => {
       if (
         dispatch.authority.runScopeBound ||
         dispatch.pause?.scope ||
+        dispatch.earlyPartition?.scope ||
         !dispatch.isCurrent() ||
         scope.runId !== params.runId ||
         scope.isCurrent !== dispatch.isCurrent ||
-        scope.managementEntitlement !== dispatch.authority.managementEntitlement ||
+        scope.managementEntitlement !== managementEntitlement ||
         scope.requesterOwner !== dispatch.authority.requesterOwner ||
         scope.callerOrigin.kind !== "unknown" ||
         !scope.active ||
@@ -824,6 +858,11 @@ export function consumeRequesterCronAuthorityAdmission(params: RequesterAdmissio
       if (dispatch.pause) {
         // Admission owns this turn even after notice consumption; final custody stays with the cohort.
         dispatch.pause.scope = scope;
+        return;
+      }
+      if (dispatch.earlyPartition) {
+        // Early partitions prove the original requester without retiring the cohort's final authority.
+        dispatch.earlyPartition.scope = scope;
         return;
       }
       // The admitted run scope now owns the entitlement and per-operation grants.

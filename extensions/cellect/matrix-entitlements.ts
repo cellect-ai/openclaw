@@ -262,7 +262,14 @@ export function registerMatrixEntitlements(api: OpenClawPluginApi) {
         );
         return { handled: true, reply: { text: SUBAGENT_RUN_REFUSAL } };
       }
-      if (context.channel !== "matrix") {
+      const isMatrixSession =
+        context.channel === "matrix" ||
+        context.requesterContinuation?.channel === "matrix" ||
+        ((!context.channel ||
+          context.channel === "exec-event" ||
+          context.channel === "heartbeat") &&
+          (context.sessionKey?.includes(":matrix:") ?? false));
+      if (!isMatrixSession) {
         return undefined;
       }
       // Fresh source-linked ingress already passed the Matrix channel's source-session guard.
@@ -294,10 +301,12 @@ export function registerMatrixEntitlements(api: OpenClawPluginApi) {
       if (
         !context.requesterContinuation &&
         context.inputProvenance?.kind === "inter_session" &&
-        context.inputProvenance.sourceTool === "subagent_announce" &&
+        (context.inputProvenance.sourceTool === "subagent_announce" ||
+          context.inputProvenance.sourceTool === "subagent_settle") &&
         isSubagentSession(context.inputProvenance.sourceSessionKey)
       ) {
-        // A child's private result for a parent that settled without yielding:
+        // A child's private result for a parent without live requester custody
+        // (for example, settled without yielding or lost across restart):
         // no person's message stands behind it and it must not reach the room.
         if (context.runId) {
           retireTurn(context.runId);

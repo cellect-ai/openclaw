@@ -334,6 +334,39 @@ describe("Matrix authorization recovery at registered admission", () => {
         }),
       ).toEqual({ handled: true });
       expect(fetchMock).not.toHaveBeenCalled();
+      // Even when OriginatingChannel is suppressed on a Matrix session heartbeat
+      // (so channel is undefined or "exec-event"), still consume orphan exec wakes
+      // silently instead of letting the turn run and fail every tool with no_admission.
+      expect(
+        await f.admit({
+          ...producerWake,
+          runId: "suppressed-channel-exec-wake",
+          channel: undefined,
+        }),
+      ).toEqual({ handled: true });
+      expect(
+        await f.admit({
+          ...producerWake,
+          runId: "exec-event-channel-wake",
+          channel: "exec-event",
+        }),
+      ).toEqual({ handled: true });
+      // Orphan subagent_settle without live requesterContinuation must fail silent,
+      // not spam "verification is temporarily unavailable" into the Matrix room.
+      expect(
+        await f.admit({
+          ...f.context,
+          runId: "orphan-settle-wake",
+          senderId: undefined,
+          channelContext: undefined,
+          inputProvenance: {
+            kind: "inter_session",
+            sourceTool: "subagent_settle",
+            sourceSessionKey: "agent:cellect-fi-admin:subagent:child-1",
+          },
+        }),
+      ).toEqual({ handled: true });
+      expect(fetchMock).not.toHaveBeenCalled();
       // No blanket exemption for other internal runs, nor carry from room history.
       expect(
         await f.admit({

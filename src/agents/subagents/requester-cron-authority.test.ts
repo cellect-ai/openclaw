@@ -496,6 +496,58 @@ it("continues the cohort authority on its last partition after an earlier one se
   await dispatch(last, async () => expect(consume(last)?.isCurrent()).toBe(true));
 });
 
+it("carries requesterOwner without managementEntitlement on early partitions and keeps full authority for the last partition", async () => {
+  const requesterOwner = {
+    channel: "matrix",
+    accountId: "shapeadminprod",
+    senderId: "@alex=40cellect=2eai:matrix.cellect.ai",
+    sourceTurnId: "original-turn",
+    chatId: "!room:matrix.cellect.ai",
+    eventId: "$original-event",
+    isCurrent: () => true,
+  };
+  const batch = await capture("original", 2, { requesterOwner });
+  const early = requesterCron.captureRequesterContinuationCaller({
+    ...requester,
+    requesterSessionId: "requester-session",
+    batch: batch.slice(0, 1),
+    rearmGeneration: 1,
+    earlyPartition: true,
+    runId: "early-owner",
+    isCurrent: () => true,
+  });
+  await early.run(async () => {
+    const admitted = consume(batch.slice(0, 1), "early-owner");
+    expect(admitted?.isCurrent()).toBe(true);
+    expect(admitted?.requesterOwner).toBe(requesterOwner);
+    expect(admitted?.managementEntitlement).toBeUndefined();
+    const controller = new AbortController();
+    admitted?.bindRunScope({
+      runId: "early-owner",
+      callerOrigin: admitted.callerOrigin,
+      managementEntitlement: admitted.managementEntitlement,
+      requesterOwner: admitted.requesterOwner,
+      isCurrent: admitted.isCurrent,
+      active: true,
+      signal: controller.signal,
+    });
+    expect(admitted?.isCurrent()).toBe(true);
+    admitted?.release?.();
+    expect(admitted?.isCurrent()).toBe(false);
+  });
+  await updateBatch(batch, ([entry]) => {
+    entry!.requesterSettleWake = undefined;
+  });
+  requesterCron.revokeRequesterCronAuthorityBatch(batch.slice(0, 1), 1);
+  const last = batch.slice(1);
+  await dispatch(last, async () => {
+    const admitted = consume(last);
+    expect(admitted?.isCurrent()).toBe(true);
+    expect(admitted?.requesterOwner).toBeDefined();
+    expect(admitted?.managementEntitlement).toBeDefined();
+  });
+});
+
 it("admits the owned cohort, not arbitrary messages, with one stopped child", async () => {
   const batch = await capture("original", 2);
   await updateBatch(batch, ([entry]) => {
