@@ -266,6 +266,7 @@ export function registerMatrixEntitlements(api: OpenClawPluginApi) {
         context.channel === "matrix" ||
         context.requesterContinuation?.channel === "matrix" ||
         ((!context.channel ||
+          context.channel === "webchat" ||
           context.channel === "exec-event" ||
           context.channel === "heartbeat") &&
           (context.sessionKey?.includes(":matrix:") ?? false));

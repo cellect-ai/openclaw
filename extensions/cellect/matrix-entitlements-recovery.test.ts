@@ -351,6 +351,15 @@ describe("Matrix authorization recovery at registered admission", () => {
           channel: "exec-event",
         }),
       ).toEqual({ handled: true });
+      // session-event-context.ts falls back to INTERNAL_MESSAGE_CHANNEL ("webchat")
+      // when deliveryContext.channel is absent on async exec completions.
+      expect(
+        await f.admit({
+          ...producerWake,
+          runId: "webchat-internal-exec-wake",
+          channel: "webchat",
+        }),
+      ).toEqual({ handled: true });
       // Orphan subagent_settle without live requesterContinuation must fail silent,
       // not spam "verification is temporarily unavailable" into the Matrix room.
       expect(
