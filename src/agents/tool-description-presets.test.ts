@@ -27,6 +27,10 @@ it("keeps ask_user native-control requirements visible to the model", () => {
   expect(description).toContain("Do not invent approval or manual prerequisites");
   expect(description).toContain("not the current user-requested turn");
   expect(description).toContain("finish the turn first");
+  expect(description).toContain("OpenUI presentation surface");
+  expect(description).toContain(
+    "prefer publishing an interactive OpenUI card/interview instead of calling `ask_user`",
+  );
 });
 
 it("distinguishes secret config references from egress permission without offering plaintext", () => {

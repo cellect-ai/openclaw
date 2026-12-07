@@ -198,6 +198,7 @@ export function describeRequiredHumanActionTool(callableName: string): string {
 export function describeAskUserTool(): string {
   return [
     "Ask the human user 1-5 structured questions and wait for their answer; `multiSelect` allows picking several options and `timeoutSeconds` bounds the wait.",
+    "When the active conversation advertises an OpenUI presentation surface (such as `choices`, `interview`, `paginated-card`, or `comparison`), prefer publishing an interactive OpenUI card/interview instead of calling `ask_user` so the user gets rich evidence tables, collapsible disclosures, and structured multi-choice controls; use `ask_user` when no OpenUI presentation surface is available, for `requiredAction` external prerequisites, or when a blocking in-turn answer is strictly required.",
     "After retrieving available facts and prior answers, ask about an unresolved material decision that would change dependent work. Choose routine defaults independently. If a described plan, dry-run, or slate still needs a go-ahead, ask with Proceed (Recommended) vs Hold rather than asking them to type yes. Skip that card when they already said to execute, send, or go.",
     describeRequiredHumanActionTool("ask_user"),
     "Ask exactly one question per call unless several answers must be submitted together; one single-select question uses native controls on supported messaging channels.",
