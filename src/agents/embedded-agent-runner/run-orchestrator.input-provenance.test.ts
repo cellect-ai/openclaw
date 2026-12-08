@@ -1,5 +1,11 @@
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import { normalizeReplyPayloadOutcome } from "../../auto-reply/reply/normalize-reply.js";
 import { SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { PluginHookAgentContext } from "../../plugins/hook-types.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -44,14 +50,19 @@ afterAll(async () => {
   await state.cleanup();
 });
 
-it.each(["internal_system", "external_user"] as const)(
-  "preserves %s provenance through embedded reply dispatch",
-  async (kind) => {
+it.each([
+  ["internal_system", "user"],
+  ["internal_system", "event"],
+  ["external_user", "user"],
+] as const)(
+  "preserves %s provenance through embedded reply dispatch (trigger=%s)",
+  async (kind, trigger) => {
     const config = createEmbeddedAgentRunnerOpenAiConfig(["fixture-model"]);
-    const runId = `embedded-completion-${kind}`;
+    const runId = `embedded-completion-${kind}-${trigger}`;
     const admission = prepareSystemAgentRunAdmission(config, runId, "main", "reply-provenance");
-    const sessionKey = `agent:main:matrix:channel:!room:example:thread:${kind}`;
+    const sessionKey = `agent:main:matrix:channel:!room:example:thread:${kind}:${trigger}`;
     const inputProvenance = { kind, sourceTool: "exec" };
+    setRuntimeConfigSnapshot(config);
     try {
       const result = await run({
         config,
@@ -71,7 +82,7 @@ it.each(["internal_system", "external_user"] as const)(
         prompt: "[OpenClaw exec completion]",
         provider: "openai",
         model: "fixture-model",
-        trigger: "user",
+        trigger,
         messageChannel: "matrix",
         agentAccountId: "fixture",
         timeoutMs: 1000,
@@ -79,15 +90,23 @@ it.each(["internal_system", "external_user"] as const)(
       });
       expect(hook).toHaveBeenLastCalledWith(
         { cleanedBody: "[OpenClaw exec completion]" },
-        expect.objectContaining({ inputProvenance }),
+        expect.objectContaining({ inputProvenance, trigger }),
       );
       expect(result.payloads).toEqual([
         {
           text: kind === "internal_system" ? SILENT_REPLY_TOKEN : "Access verification unavailable",
         },
       ]);
+      if (kind === "internal_system") {
+        expect(getReplyPayloadMetadata(result.payloads![0])?.silentReply).toBe(true);
+        expect(normalizeReplyPayloadOutcome(result.payloads![0])).toEqual({
+          kind: "suppress",
+          reason: "silent",
+        });
+      }
       expect(attempt).not.toHaveBeenCalled();
     } finally {
+      clearRuntimeConfigSnapshot();
       admission.close();
     }
   },

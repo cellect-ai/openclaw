@@ -406,11 +406,13 @@ describe("the admin agent's delegated user token", () => {
       expect(budgets).toEqual([28_000, 4_000]);
     });
 
-    it("is not spent when under half a second is left: the command runs without a token", async () => {
+    it("blocks pinned CLI execution when under half a second is left instead of running unauthenticated", async () => {
       const { result, budgets } = await afterGrantCheck(36_501);
-      expect(result?.block).toBeUndefined();
-      expect(result?.params.env).not.toHaveProperty("FI_DELEGATED_USER_TOKEN");
-      expect(result?.params).not.toHaveProperty("host");
+      expect(result).toEqual({
+        block: true,
+        blockReason:
+          "Temporary Fi requester delegation failure (hook budget exhausted); retry this command.",
+      });
       expect(budgets).toEqual([28_000]);
       expect(mints()).toEqual([]);
     });

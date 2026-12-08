@@ -196,7 +196,7 @@ export const isPluginHookName = (hookName: unknown): hookName is PluginHookName 
 export const isPromptInjectionHookName = (hookName: PluginHookName): boolean =>
   PLUGIN_HOOK_METADATA[hookName]?.promptInjection === true;
 
-const PLUGIN_HOOK_AGENT_TRIGGERS = ["cron", "heartbeat", "user"] as const;
+const PLUGIN_HOOK_AGENT_TRIGGERS = ["cron", "event", "heartbeat", "user"] as const;
 
 export type PluginHookAgentTrigger = (typeof PLUGIN_HOOK_AGENT_TRIGGERS)[number];
 

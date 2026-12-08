@@ -160,8 +160,13 @@ describe("the admin agent in an owner's or admin's admin-tier Desk Main (owner d
     expect(exchange).not.toHaveBeenCalled();
   });
 
-  it("reads only mail-agent paths through fi_api on the admin agent", async () => {
+  it("reads only mail-agent paths through fi_api on the admin agent and advertises only mail-agent paths in its schema", async () => {
     const tool = createFiUserApiTool(api, adminTurn(), () => matrixProof);
+    const schemaText = JSON.stringify(tool.parameters);
+    expect(schemaText).toContain("mail-agent/");
+    expect(schemaText).not.toContain("documents/search");
+    expect(schemaText).not.toContain("nav/search");
+    expect(schemaText).not.toContain("fi-view/context");
     await expect(tool.execute("1", { path: "shape-project/budget/text" })).rejects.toThrow(
       "only your own mail items",
     );
@@ -235,7 +240,9 @@ describe("the admin agent in an owner's or admin's admin-tier Desk Main (owner d
 
   it("stops offering Desk tools in a room Fi said is not the person's admin Main, for a minute", async () => {
     lookupDelegation.mockRejectedValueOnce(new Error("Fi user delegation failed (403)"));
-    await expect(exchangeDesk(api, adminTurn(), ROOM, () => matrixProof)).rejects.toThrow("(403)");
+    await expect(exchangeDesk(api, adminTurn(), ROOM, () => matrixProof)).rejects.toThrow(
+      "Desk tools are only available in your private Desk Main conversation, not in task or email-bridged threads.",
+    );
     expect(offersMailItemsTool(adminTurn(), () => matrixProof)).toBe(false);
     expect(createPersonalAgentTools(api, adminTurn(), () => matrixProof)).toEqual([]);
     await expect(exchangeDesk(api, adminTurn(), ROOM, () => matrixProof)).rejects.toThrow(

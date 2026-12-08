@@ -311,19 +311,12 @@ describe("tools and agents that get no token", () => {
 });
 
 describe("fails closed", () => {
-  const answers: Array<[string, () => Promise<Response>]> = [
+  const nonTransientAnswers: Array<[string, () => Promise<Response>]> = [
     ["no linked member (404)", async () => new Response("Not found", { status: 404 })],
     ["a refused credential (401)", async () => new Response("Unauthorized", { status: 401 })],
-    ["a Fi error (500)", async () => new Response("boom", { status: 500 })],
     [
       "a throttle (429)",
       async () => new Response("Too many", { status: 429, headers: { "retry-after": "30" } }),
-    ],
-    [
-      "an unreachable Fi",
-      async () => {
-        throw new Error(`connect failed for Bearer ${BROKER}`);
-      },
     ],
     ["a body that is not JSON", async () => new Response("<html>", { status: 200 })],
     ["another organization's member", async () => minted({}, { orgId: "org-b" })],
@@ -334,7 +327,7 @@ describe("fails closed", () => {
     ["no token", async () => minted({ token: undefined })],
   ];
 
-  it.each(answers)("on %s", async (_name, answer) => {
+  it.each(nonTransientAnswers)("on %s", async (_name, answer) => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
     try {
       fetchMock.mockImplementation(answer);
@@ -361,6 +354,76 @@ describe("fails closed", () => {
     } finally {
       consoleError.mockRestore();
     }
+  });
+
+  const transientAnswers: Array<[string, () => Promise<Response>, string]> = [
+    ["a Fi 500 error", async () => new Response("boom", { status: 500 }), "status 500"],
+    ["a Fi 503 error", async () => new Response("unavailable", { status: 503 }), "status 503"],
+    [
+      "an unreachable Fi",
+      async () => {
+        throw new Error(`connect failed for Bearer ${BROKER}`);
+      },
+      "network error",
+    ],
+    [
+      "a mint timeout",
+      async () => {
+        const err = new Error("The operation timed out");
+        err.name = "TimeoutError";
+        throw err;
+      },
+      "timeout",
+    ],
+  ];
+
+  it.each(transientAnswers)(
+    "retries once and blocks pinned CLI execution on persistent %s",
+    async (_name, answer, expectedReason) => {
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        fetchMock.mockImplementation(answer);
+        const turn = plugin();
+        await turn.arrive();
+        await turn.start();
+        const result = await turn.exec({}, { params: { command: "cellect commands list" } });
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(result).toEqual({
+          block: true,
+          blockReason: `Temporary Fi requester delegation failure (${expectedReason}); retry this command.`,
+        });
+        expect(JSON.stringify(result)).not.toContain(BROKER);
+        const logged = JSON.stringify([turn.warn.mock.calls, consoleError.mock.calls]);
+        expect(logged).not.toContain(BROKER);
+        expect(logged).not.toContain(TOKEN);
+      } finally {
+        consoleError.mockRestore();
+      }
+    },
+  );
+
+  it("recovers on single retry when transient 503 clears", async () => {
+    fetchMock
+      .mockResolvedValueOnce(new Response("unavailable", { status: 503 }))
+      .mockResolvedValueOnce(minted());
+    const turn = plugin();
+    await turn.arrive();
+    await turn.start();
+    const result = await turn.exec({}, { params: { command: "cellect commands list" } });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result?.block).toBeUndefined();
+    expect(result?.params?.env?.FI_DELEGATED_USER_TOKEN).toBe(TOKEN);
+  });
+
+  it("does not block non-pinned local shell commands when Fi is unreachable", async () => {
+    fetchMock.mockRejectedValue(new Error("connect failed"));
+    const turn = plugin();
+    await turn.arrive();
+    await turn.start();
+    const result = await turn.exec({}, { params: { command: "ls -la" } });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result?.block).toBeUndefined();
+    expect(result?.params?.env).toEqual({ FI_ON_BEHALF_OF: expect.any(String) });
   });
 
   it("drops a token Fi issued for a turn that ended or was joined while it answered", async () => {

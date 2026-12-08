@@ -94,6 +94,10 @@ export async function exchangeDesk(
   } catch (error) {
     if (error instanceof Error && /\(403\)/.test(error.message)) {
       rememberNotMain(requester, roomId);
+      throw new Error(
+        "Desk tools are only available in your private Desk Main conversation, not in task or email-bridged threads.",
+        { cause: error },
+      );
     }
     throw error;
   }

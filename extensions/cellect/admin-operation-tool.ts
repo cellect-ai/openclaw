@@ -261,7 +261,7 @@ const ADMIN_FLAVOR: OperationToolFlavor = {
   name: "cellect_operation",
   label: "Fi administrator operation",
   description:
-    "Discover and execute existing Fi operations as this turn's verified requester, without shell commands. Discover lists current server operations in pages of at most 50; continue with response.nextOffset, or provide the exact operation and variant for their schema and constraints. Execute accepts that operation, variant, structured input and optional dryRun. Fi applies the requester's current permissions and binds their actor identity. Never supply URLs, headers, credentials, tenant overrides, local paths or attachments. File variants need the existing CLI or verified artifact workflow. Preserve warnings and receipts. An unconfirmed or partially completed operation must be reconciled before retry; this tool never retries a write.",
+    "Discover and execute existing Fi operations as this turn's verified requester, without shell commands. Discover lists current server operations in pages of at most 50; continue with response.nextOffset, or provide the exact operation and variant for their schema and constraints. Execute accepts that operation, variant, structured input and optional dryRun. Fi applies the requester's current permissions and binds their actor identity. Requires a verified requester turn; subagents do not inherit requester authority, so do not delegate cellect_operation or m365_mail to subagents (delegate only local/read/compute work). Never supply URLs, headers, credentials, tenant overrides, local paths or attachments. File variants need the existing CLI or verified artifact workflow. Preserve warnings and receipts. An unconfirmed or partially completed operation must be reconciled before retry; this tool never retries a write.",
   root: "admin-operations",
 };
 
@@ -312,7 +312,7 @@ export function createAdminOperationTool(
       const requester = granted ? undefined : proven();
       if (!granted && !requester) {
         throw new Error(
-          "This turn has no current verified Fi-admin requester; no operation was dispatched.",
+          "This turn has no current verified Fi-admin requester; no operation was dispatched. Subagents do not inherit requester authority; run cellect_operation and m365_mail in the parent requester turn.",
         );
       }
       const connection = granted ? granted.config : requester!.connection;

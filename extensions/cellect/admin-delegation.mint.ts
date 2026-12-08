@@ -50,6 +50,33 @@ import {
 } from "./operation-command.js";
 import type { RequesterProofReader } from "./requester-proof.js";
 
+/**
+ * Classify transient delegation mint errors (5xx, timeouts, network errors) that should
+ * retry once and fail closed rather than letting a pinned CLI run unauthenticated.
+ * Never returns raw error text so broker credentials or URLs cannot leak into tool output.
+ */
+function classifyTransientMintFailure(error: unknown): string | undefined {
+  if (error instanceof SyntaxError) {
+    return undefined;
+  }
+  const message = error instanceof Error ? error.message : "";
+  const status = /\((\d{3})\)$/.exec(message)?.[1];
+  if (status) {
+    return /^5\d\d$/.test(status) ? `status ${status}` : undefined;
+  }
+  if (
+    /tenant is configured inconsistently|no Fi organization configured|broker is not configured|does not belong to this runtime's Fi organization|no compatible source-bound mail credential|no current host source environment|private conversation token/i.test(
+      message,
+    )
+  ) {
+    return undefined;
+  }
+  if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+    return "timeout";
+  }
+  return "network error";
+}
+
 export function createAdminDelegationMint(
   api: OpenClawPluginApi,
   deps: {
@@ -377,14 +404,19 @@ export function createAdminDelegationMint(
           ? Promise.resolve(crossEnvironmentFailure)
           : undefined;
     }
-    const budget = Math.min(MAX_MINT_MS, HOOK_BUDGET_MS - (Date.now() - enteredAt));
+    const remainingBudget = () => Math.min(MAX_MINT_MS, HOOK_BUDGET_MS - (Date.now() - enteredAt));
+    const budget = remainingBudget();
     if (budget < MIN_MINT_MS) {
       diagnose(ctx, "mint-budget-exhausted");
       return operatorRequested
         ? Promise.resolve(operationCommandFailure())
         : crossEnvironmentFailure
           ? Promise.resolve(crossEnvironmentFailure)
-          : undefined;
+          : Promise.resolve({
+              block: true as const,
+              blockReason:
+                "Temporary Fi requester delegation failure (hook budget exhausted); retry this command.",
+            });
     }
     let wakeContext: ReturnType<typeof mailWakeDelegationContext>;
     try {
@@ -399,6 +431,28 @@ export function createAdminDelegationMint(
     Object.assign(body, wakeContext);
     const baseUrl = connection.baseUrl;
     const sandbox = sandboxKey(agentId, sessionKey);
+    const lookupWithRetry = async () => {
+      const attempt = (attemptBudget: number) =>
+        lookupDelegation({ ...config, ...connection }, body, {
+          agentId: FI_ADMIN_DELEGATION_AGENT_ID,
+          mailWakeEnvironment: ctx.hostMailWakeEnvironment,
+          signal: AbortSignal.timeout(attemptBudget),
+          expectedSlackRequesterEmail: run.slackOperatorRequesterEmail,
+          ...("requesterMatrixUserId" in body
+            ? { turn: delegationTurnFor(api, ctx) ?? matrixOriginTurn(run) }
+            : {}),
+        });
+      try {
+        return await attempt(budget);
+      } catch (firstError) {
+        const retryReason = classifyTransientMintFailure(firstError);
+        const retryBudget = remainingBudget();
+        if (!retryReason || retryBudget < MIN_MINT_MS || ctx.abortSignal?.aborted) {
+          throw firstError;
+        }
+        return await attempt(retryBudget);
+      }
+    };
     const issued = operatorProof
       ? requestOperationCommandReceipt({
           turn: operatorProof,
@@ -421,15 +475,7 @@ export function createAdminDelegationMint(
             }
           },
         })
-      : lookupDelegation({ ...config, ...connection }, body, {
-          agentId: FI_ADMIN_DELEGATION_AGENT_ID,
-          mailWakeEnvironment: ctx.hostMailWakeEnvironment,
-          signal: AbortSignal.timeout(budget),
-          expectedSlackRequesterEmail: run.slackOperatorRequesterEmail,
-          ...("requesterMatrixUserId" in body
-            ? { turn: delegationTurnFor(api, ctx) ?? matrixOriginTurn(run) }
-            : {}),
-        }).then((delegation) =>
+      : lookupWithRetry().then((delegation) =>
           delegation
             ? { token: delegation.fi?.token, expiresAt: delegation.fi?.expiresAt }
             : undefined,
@@ -524,7 +570,20 @@ export function createAdminDelegationMint(
         api.logger.warn(
           `fi-user: admin delegation not issued (${status ? `status ${status}` : "unavailable"})`,
         );
-        return operatorProof ? operationCommandFailure() : crossEnvironmentFailure;
+        if (operatorProof) {
+          return operationCommandFailure();
+        }
+        if (crossEnvironmentFailure) {
+          return crossEnvironmentFailure;
+        }
+        const transientReason = classifyTransientMintFailure(error);
+        if (transientReason) {
+          return {
+            block: true as const,
+            blockReason: `Temporary Fi requester delegation failure (${transientReason}); retry this command.`,
+          };
+        }
+        return undefined;
       },
     );
   };

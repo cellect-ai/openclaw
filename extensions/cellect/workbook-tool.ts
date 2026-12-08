@@ -93,6 +93,25 @@ function operationBody(input: Static<typeof workbookSchema>) {
   return body;
 }
 
+function workbookValidationHint(raw: unknown): string {
+  const action =
+    typeof raw === "object" && raw !== null && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>).action
+      : undefined;
+  switch (action) {
+    case "get":
+      return "get needs roomId and fieldId (the workbook's field id from the room read); a range reads at most 20 rows by 20 columns.";
+    case "create":
+      return "create needs roomId, displayName, roomVersion, and operationId (optional visibility and workbook); create does not accept fieldId or dryRun.";
+    case "edit":
+      return "edit needs roomId, fieldId, collabSessionId, expectedCollabRevision, roomVersion, operationId, and mutations (optional dryRun).";
+    case "import-tabs":
+      return "import-tabs needs roomId, fieldId, sourceDocumentId, sourceSha256, collabSessionId, expectedCollabRevision, roomVersion, and operationId (optional dryRun).";
+    default:
+      return "action must be one of get, create, edit, or import-tabs.";
+  }
+}
+
 /** Gateway-held API adapter. No credential is returned to the model or shell. */
 export function createWorkbookTool(
   context: OpenClawPluginToolContext<2>,
@@ -102,7 +121,7 @@ export function createWorkbookTool(
     name: "sheets",
     label: "Fi workbook",
     description:
-      "Read, create, import or edit a room workbook through the authenticated API as the current verified requester. Get returns a bounded tab summary, optional cell range, unitId and collaboration revision. Edit submits native Univer mutations (including cell values, formatting and structure) to the same collaboration owner as the editor; use the returned unitId in mutation params. Import tabs only from a document registered in the same room. Create accepts native Univer workbook data or an empty workbook, default visibility internal. Preview edits/imports with dryRun true. Preserve the exact operationId and payload on retry; reconcile unknown outcomes before another attempt. No automatic retries. No tenant, actor, URL, method or credentials may be supplied.",
+      "Read, create, import or edit a room workbook through the authenticated API as the current verified requester. Get returns a bounded tab summary, optional cell range, unitId and collaboration revision. Edit submits native Univer mutations (including cell values, formatting and structure) to the same collaboration owner as the editor; use the returned unitId in mutation params. Import tabs only from a document registered in the same room. Create accepts roomId, displayName, roomVersion, operationId, optional visibility (default internal), and optional native Univer workbook data; create does not accept dryRun. Preview edit/import-tabs with dryRun true. Preserve the exact operationId and payload on retry; reconcile unknown outcomes before another attempt. No automatic retries. No tenant, actor, URL, method or credentials may be supplied.",
     parameters: workbookSchema,
     async execute(_id, raw, signal) {
       context.assertInvocationCurrent();
@@ -113,7 +132,7 @@ export function createWorkbookTool(
           raw,
         );
         throw new Error(
-          `Invalid workbook operation${detail ? ` (${detail})` : ""}. get needs roomId and fieldId (the workbook's field id from the room read); a range reads at most 20 rows by 20 columns.`,
+          `Invalid workbook operation${detail ? ` (${detail})` : ""}. ${workbookValidationHint(raw)}`,
         );
       }
       const input = raw as Static<typeof workbookSchema>;

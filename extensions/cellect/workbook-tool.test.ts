@@ -694,6 +694,50 @@ it("names the missing field of a near-valid get instead of an opaque refusal", a
   expect(String(error)).not.toBe(String(tooMany));
   expect(String(tooMany)).toMatch(/range\.rows: .* \(got 40\)/);
 });
+
+it("gives action-specific validation hints for create, edit, import-tabs, and unknown actions", async () => {
+  const f = fixture();
+  await f.admit();
+  fetchMock.mockClear();
+  const createWithDryRun = await f
+    .tool()!
+    .execute("create-dryrun", {
+      action: "create",
+      roomId: "data-room",
+      displayName: "Budget",
+      roomVersion: 1,
+      operationId: "native-create-operation-0001",
+      dryRun: true,
+    })
+    .catch((caught: Error) => caught);
+  expect(String(createWithDryRun)).toContain("Invalid workbook operation");
+  expect(String(createWithDryRun)).toContain("create does not accept fieldId or dryRun");
+  expect(String(createWithDryRun)).not.toContain("get needs roomId and fieldId");
+
+  const editMissing = await f
+    .tool()!
+    .execute("edit-missing", { action: "edit", roomId: "data-room" })
+    .catch((caught: Error) => caught);
+  expect(String(editMissing)).toContain("edit needs roomId, fieldId");
+  expect(String(editMissing)).not.toContain("get needs roomId and fieldId");
+
+  const importMissing = await f
+    .tool()!
+    .execute("import-missing", { action: "import-tabs", roomId: "data-room" })
+    .catch((caught: Error) => caught);
+  expect(String(importMissing)).toContain("import-tabs needs roomId, fieldId");
+  expect(String(importMissing)).not.toContain("get needs roomId and fieldId");
+
+  const unknownAction = await f
+    .tool()!
+    .execute("unknown-action", { action: "delete", roomId: "data-room" })
+    .catch((caught: Error) => caught);
+  expect(String(unknownAction)).toContain(
+    "action must be one of get, create, edit, or import-tabs",
+  );
+  expect(String(unknownAction)).not.toContain("get needs roomId and fieldId");
+  expect(fetchMock).not.toHaveBeenCalled();
+});
 it("suggests a smaller range when the workbook API refuses a read as too large", async () => {
   const f = fixture();
   await f.admit();

@@ -19,7 +19,7 @@ export type InstalledSkill = CodeModeSkill & {
   assertCurrent?: () => void;
   /** Only the local placement owner may grant access to this pinned skill directory. */
   resourceRoot?: Promise<{
-    read(relativePath: string, maxBytes: number): Promise<{ buffer: Buffer }>;
+    read(relativePath: string, maxBytes: number, signal?: AbortSignal): Promise<{ buffer: Buffer }>;
   }>;
   /** The owner must bound I/O before allocating the returned content. */
   readSearchContent?: (maxBytes: number, signal?: AbortSignal) => Promise<string>;
@@ -400,7 +400,7 @@ export async function readInstalledSkill(
     const root = await skill.resourceRoot;
     signal?.throwIfAborted();
     skill.assertCurrent?.();
-    const { buffer } = await root.read(relativePath, MAX_SKILL_INSTRUCTION_BYTES);
+    const { buffer } = await root.read(relativePath, MAX_SKILL_INSTRUCTION_BYTES, signal);
     if (buffer.includes(0) || !isUtf8(buffer)) {
       throw new ToolInputError("Skill companions must be UTF-8 text without NUL bytes.");
     }
