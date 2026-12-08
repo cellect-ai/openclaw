@@ -279,6 +279,7 @@ export function registerMatrixEntitlements(api: OpenClawPluginApi) {
         return undefined;
       }
       if (
+        !context.requesterContinuation &&
         context.inputProvenance?.kind === "internal_system" &&
         context.inputProvenance.sourceTool === "exec"
       ) {

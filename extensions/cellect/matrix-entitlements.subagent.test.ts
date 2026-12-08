@@ -788,4 +788,43 @@ describe("the plugin's spawn guard", () => {
     // Fi saw the admission and the allowed spawn's recheck, nothing for the refused ones.
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+
+  it("admits a Matrix exec completion with live requesterContinuation and still swallows orphan exec wakes", async () => {
+    const h = fixture();
+    fetchMock.mockImplementation(async () => allow());
+    const baseParent = parentContext();
+    const contRunId = "run-exec-continuation";
+    const execWithContinuation = {
+      ...baseParent,
+      runId: contRunId,
+      channel: "webchat",
+      channelContext: undefined,
+      chatId: undefined,
+      senderId: undefined,
+      inputProvenance: { kind: "internal_system", sourceTool: "exec", runId: baseParent.runId },
+      requesterContinuation: {
+        runId: contRunId,
+        agentId: baseParent.agentId,
+        sessionKey: baseParent.sessionKey,
+        sessionId: baseParent.sessionId,
+        sourceTurnId: "matrix-turn-1",
+        channel: "matrix",
+        accountId: baseParent.accountId,
+        senderId: baseParent.senderId,
+        chatId: baseParent.chatId,
+        eventId: baseParent.channelContext.chat.eventId,
+        assertCurrent: () => {},
+      },
+    };
+    expect(await h.reply(execWithContinuation)).toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const orphanExec = {
+      ...execWithContinuation,
+      runId: "run-exec-orphan",
+      requesterContinuation: undefined,
+    };
+    expect(await h.reply(orphanExec)).toEqual({ handled: true });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });

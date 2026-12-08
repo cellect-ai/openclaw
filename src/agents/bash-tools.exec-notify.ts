@@ -40,6 +40,7 @@ import {
   renderExecExitLabel,
   renderExecOutputFile,
 } from "./bash-tools.exec-output.js";
+import { captureActiveRequesterContinuationAuthority } from "./cron-creator-authority-context.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 /** Capture the original session before spawning work that may outlive its turn. */
@@ -67,11 +68,28 @@ export function prepareExecExitNotification(
     return undefined;
   }
   const caller = getGatewayToolCallerIdentity();
+  const continuation =
+    targetKey === session.sessionKey && session.startedByRunId
+      ? captureActiveRequesterContinuationAuthority({
+          runId: session.startedByRunId,
+          sessionKey: session.sessionKey,
+          agentId: owner,
+        })
+      : undefined;
   return captureSessionEventTarget(owner, targetKey, {
     operatorAuthority: caller?.operatorAuthority,
     retainScheduledOrigin: true,
     // The completion continues the requester's own command, not a new sender's request.
     retainRequesterOwner: true,
+    ...(continuation?.requesterOwner
+      ? {
+          requesterContinuation: {
+            sessionId: continuation.sessionId,
+            lifecycleGeneration: continuation.lifecycleGeneration,
+            requesterOwner: continuation.requesterOwner,
+          },
+        }
+      : {}),
     // A routed notice must not continue the starting session's operator-owner decision.
     ownerContinuation:
       caller?.agentId === owner &&

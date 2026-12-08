@@ -6,6 +6,7 @@ import {
 } from "../../agents/admitted-run-context.js";
 import { prepareAgentDeletionBlocked } from "../../agents/agent-lifecycle-registry.js";
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
+import type { createCronCreatorAuthorityCapability } from "../../agents/cron-creator-authority-context.js";
 import {
   resolveRequesterPrincipalKey,
   requesterCreatorProfileId,
@@ -81,6 +82,8 @@ const targetScopes = resolveGlobalSingleton(
         };
         /** A scheduled job's recorded requester; see `requesterOwner` on capture. */
         requesterOwner?: SessionEventRequesterOwner;
+        /** In-memory requester continuation for a same-session async exec completion. */
+        requesterContinuation?: SessionEventRequesterContinuation;
         deletion?: { agentId: string; isBlocked: () => boolean };
       }
     >(),
@@ -143,6 +146,8 @@ export async function captureSessionEventTargetForHost(
      * requester without it is a known non-owner caller, so no session-principal fallback.
      */
     requesterOwner?: SessionEventRequesterOwner;
+    /** In-memory original requester continuation for a same-session async exec completion. */
+    requesterContinuation?: SessionEventRequesterContinuation;
   } = {},
 ): Promise<SessionEventTarget> {
   const operatorAuthority = options.operatorAuthority;
@@ -300,6 +305,9 @@ export async function captureSessionEventTargetForHost(
         ? { hasOriginatingCaller: true as const }
         : {}),
       ...(options.requesterOwner ? { requesterOwner: options.requesterOwner } : {}),
+      ...(options.requesterContinuation
+        ? { requesterContinuation: options.requesterContinuation }
+        : {}),
       ...((operatorAuthority || options.operatorSource) && options.ownerContinuation
         ? { ownerContinuation: true }
         : {}),
@@ -548,6 +556,39 @@ export function readSessionEventTargetRequesterOwner(
   return targetScopes.get(target)?.requesterOwner;
 }
 
+/** In-memory original requester continuation captured when an async exec started. */
+export type SessionEventRequesterContinuation = Readonly<{
+  sessionId: string;
+  lifecycleGeneration: string;
+  requesterOwner: NonNullable<
+    NonNullable<ReturnType<typeof createCronCreatorAuthorityCapability>>["requesterOwner"]
+  >;
+}>;
+
+export function readSessionEventTargetRequesterContinuation(
+  target: SessionEventTarget,
+): SessionEventRequesterContinuation | undefined {
+  return targetScopes.get(target)?.requesterContinuation;
+}
+
+function requesterContinuationKey(target: SessionEventTarget): string | undefined {
+  const cont = targetScopes.get(target)?.requesterContinuation;
+  if (!cont) {
+    return undefined;
+  }
+  const o = cont.requesterOwner;
+  return JSON.stringify([
+    cont.sessionId,
+    cont.lifecycleGeneration,
+    o.sourceTurnId ?? null,
+    o.channel ?? null,
+    o.accountId ?? null,
+    o.senderId ?? null,
+    o.chatId ?? null,
+    o.eventId ?? null,
+  ]);
+}
+
 /** A captured channel guest still has a caller even without a profile grant. */
 export function hasSessionEventOriginatingCaller(target: SessionEventTarget): boolean {
   return Boolean(
@@ -616,6 +657,7 @@ export function combineSessionEventTargetsForHost(
       commandOwnerRequesterKey(target) !== commandOwnerRequesterKey(first) ||
       readSessionEventTargetRequesterOwner(target) !==
         readSessionEventTargetRequesterOwner(first) ||
+      requesterContinuationKey(target) !== requesterContinuationKey(first) ||
       channelRouteDedupeKey(target.deliveryContext) !== route
     ) {
       throw new Error(

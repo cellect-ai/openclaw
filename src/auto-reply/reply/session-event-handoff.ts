@@ -419,7 +419,8 @@ export function enqueueSessionEventForHost(
     await readAgentDeletionJournalStatusInWorker(agentId, { env }, signal);
     isDeletionBlocked = prepareAgentDeletionBlocked(agentId, { env });
     assertOwnerCurrent();
-    const { dispatchInboundMessageWithRoutedChannelDispatcher } = await import("../dispatch.js");
+    const { dispatchSessionEventWithContinuation } =
+      await import("./session-event-exec-continuation.js");
     const { prepareChatLease } =
       await import("../../config/sessions/session-delivery-generation.js");
     target ??= await captureSessionEventTargetForHost(agentId, sessionKey, {
@@ -463,210 +464,215 @@ export function enqueueSessionEventForHost(
       target,
       assertCurrent,
     });
-    const result = await dispatchInboundMessageWithRoutedChannelDispatcher({
-      cfg: { ...cfg, session: { ...cfg.session, store: storePath } },
-      ctx,
-      dispatcherOptions: {
-        deliver: (payload, info) => deliver(payload, info.kind),
-        onError: (error) => {
-          failure ??= error instanceof Error ? error : String(error);
-        },
-        onSkip: (_payload, info) => {
-          if (info.kind === "final") {
-            deliverySuppressionReason = info.reason;
-          }
-        },
-      },
-      replyOptions: {
-        onModelSelected: options.scheduledAutomation
-          ? (selection) => {
-              input.configPolicy.selectModel(selection);
-              assertEffectCurrent();
-            }
-          : undefined,
-        sessionPrincipalTurn:
-          !options.scheduledAutomation &&
-          !isCronSessionKey(sessionKey) &&
-          !hasSessionEventOriginatingCaller(target),
-        scheduledAutomation: withScheduledSessionProviderAdmission(
-          options.scheduledAutomation,
-          (provider) => {
-            waitingProvider = provider;
-          },
-        ),
-        ...resolveSessionEventReplyOptions(options),
-        operatorAuthority: options.scheduledAutomation?.operatorAuthority ?? operatorAuthority,
-        admittedSessionSettings: settings,
-        toolsAllow,
-        onDeliberateSilentTerminalReply: () => {
-          deliverySuppressionReason = "silent";
-        },
-        abortSignal: signal,
-        expectedExistingSessionId: target.sessionId || undefined,
-        pinExpectedExistingSession: Boolean(target.sessionId),
-        onSessionPrepared: (binding) => {
-          if (binding.sessionKey === sessionKey) {
-            preparedBinding = binding;
-          }
-        },
-        queueModeOverride: "followup",
-        suppressTyping: true,
-        typingPolicy: "system_event",
-        onReplyOperationAdmitted: (owned) => {
-          operation = owned;
-        },
-        internalEventExecution: {
-          scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
-          // The admitted source authorizes board writes, not a disconnected inline renderer.
-          pinnedWidgetAuthoring:
-            options.source === "restart" && operatorAuthority ? true : undefined,
-          prepareInput: async (recorder) => {
-            inputRecorder = recorder;
-            await stageSessionEventInput(recorder, occurrenceId, assertCurrent, retry.attempt);
-          },
-          execRequestOwners: input.execRequestOwners,
-          deliver: options.deliver === false || target.deliver === false ? false : undefined,
-          assertCurrent: assertEffectCurrent,
-          ...(target.sessionId === "" && options.createIfMissing
-            ? {
-                bindSessionCreation: (creation: SessionEntryCreationOperation) => {
-                  assertOwnerCurrent();
-                  if (!generationLease) {
-                    throw new Error("Session event lost its original generation owner");
-                  }
-                  const assertCreationCurrent = generationLease.bindCreation(creation);
-                  const assertNoticeCreationCurrent =
-                    options.scheduledAutomation?.bindSessionCreation?.(creation);
-                  return () => {
-                    assertOwnerCurrent();
-                    assertCreationCurrent();
-                    assertNoticeCreationCurrent?.();
-                  };
-                },
-              }
-            : {}),
-          onFailed: (error) => {
+    const result = await dispatchSessionEventWithContinuation(
+      { source: options.source, target, assertCurrent: assertEffectCurrent, signal },
+      {
+        cfg: { ...cfg, session: { ...cfg.session, store: storePath } },
+        ctx,
+        dispatcherOptions: {
+          deliver: (payload, info) => deliver(payload, info.kind),
+          onError: (error) => {
             failure ??= error instanceof Error ? error : String(error);
           },
-          onSuppressed: (reason) => {
-            deliverySuppressionReason = reason === "silent" ? "silent" : undefined;
-            if (reason === "aborted") {
+          onSkip: (_payload, info) => {
+            if (info.kind === "final") {
+              deliverySuppressionReason = info.reason;
+            }
+          },
+        },
+        replyOptions: {
+          onModelSelected: options.scheduledAutomation
+            ? (selection) => {
+                input.configPolicy.selectModel(selection);
+                assertEffectCurrent();
+              }
+            : undefined,
+          sessionPrincipalTurn:
+            !options.scheduledAutomation &&
+            !isCronSessionKey(sessionKey) &&
+            !hasSessionEventOriginatingCaller(target),
+          scheduledAutomation: withScheduledSessionProviderAdmission(
+            options.scheduledAutomation,
+            (provider) => {
+              waitingProvider = provider;
+            },
+          ),
+          ...resolveSessionEventReplyOptions(options),
+          operatorAuthority: options.scheduledAutomation?.operatorAuthority ?? operatorAuthority,
+          admittedSessionSettings: settings,
+          toolsAllow,
+          onDeliberateSilentTerminalReply: () => {
+            deliverySuppressionReason = "silent";
+          },
+          abortSignal: signal,
+          expectedExistingSessionId: target.sessionId || undefined,
+          pinExpectedExistingSession: Boolean(target.sessionId),
+          onSessionPrepared: (binding) => {
+            if (binding.sessionKey === sessionKey) {
+              preparedBinding = binding;
+            }
+          },
+          queueModeOverride: "followup",
+          suppressTyping: true,
+          typingPolicy: "system_event",
+          onReplyOperationAdmitted: (owned) => {
+            operation = owned;
+          },
+          internalEventExecution: {
+            scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
+            // The admitted source authorizes board writes, not a disconnected inline renderer.
+            pinnedWidgetAuthoring:
+              options.source === "restart" && operatorAuthority ? true : undefined,
+            prepareInput: async (recorder) => {
+              inputRecorder = recorder;
+              await stageSessionEventInput(recorder, occurrenceId, assertCurrent, retry.attempt);
+            },
+            execRequestOwners: input.execRequestOwners,
+            deliver: options.deliver === false || target.deliver === false ? false : undefined,
+            assertCurrent: assertEffectCurrent,
+            ...(target.sessionId === "" && options.createIfMissing
+              ? {
+                  bindSessionCreation: (creation: SessionEntryCreationOperation) => {
+                    assertOwnerCurrent();
+                    if (!generationLease) {
+                      throw new Error("Session event lost its original generation owner");
+                    }
+                    const assertCreationCurrent = generationLease.bindCreation(creation);
+                    const assertNoticeCreationCurrent =
+                      options.scheduledAutomation?.bindSessionCreation?.(creation);
+                    return () => {
+                      assertOwnerCurrent();
+                      assertCreationCurrent();
+                      assertNoticeCreationCurrent?.();
+                    };
+                  },
+                }
+              : {}),
+            onFailed: (error) => {
+              failure ??= error instanceof Error ? error : String(error);
+            },
+            onSuppressed: (reason) => {
+              deliverySuppressionReason = reason === "silent" ? "silent" : undefined;
+              if (reason === "aborted") {
+                failure ??= "Session event execution was aborted";
+              }
+            },
+            beforeStart: () => prepareStart(),
+            ...(options.scheduledAutomation ? { beforeScheduledStart: prepareStart } : {}),
+            onStarted: start,
+            onTerminalEvent: (event) => {
+              const observation = event.data.errorObservation;
+              errorReason =
+                event.data.phase === "error" && isRecord(observation)
+                  ? FAILOVER_REASONS.find((reason) => reason === observation.failoverReason)
+                  : undefined;
+            },
+            onTerminal: async (runId, outcome, deliveryEvidence) => {
+              // Settlement rechecks authority and can reject after Stop. Capture the
+              // runtime's timeout/cancellation facts before that asynchronous boundary.
+              terminalOutcome = mergeAgentRunTerminalOutcome(
+                terminalOutcome,
+                buildAgentRunTerminalOutcomeFromLifecycleEvent({
+                  phase: outcome === "completed" ? "end" : "error",
+                  data: deliveryEvidence?.meta,
+                  abortSignal: operation?.abortSignal ?? signal,
+                }),
+              );
+              const terminal = await settleSessionEventTurn({
+                automation: options.scheduledAutomation,
+                config: { ...cfg, session: { ...cfg.session, store: storePath } },
+                agentId,
+                sessionKey,
+                binding: preparedBinding ?? target,
+                runStartedAt: input.claim.occurrence.ts,
+                signal,
+                assertCurrent: assertEffectCurrent,
+                onFailure: (error, generic) => {
+                  if (generic) {
+                    genericFailure ??= error;
+                  } else {
+                    failure ??= error;
+                  }
+                },
+                runId,
+                deliveryEvidence,
+                prepareCurrent,
+                outcome,
+              });
+              delivery.summary = terminal.summary ?? delivery.summary;
+              nextCheckMs = terminal.nextCheckMs;
+              sourceDeliveryOutcome = terminal.sourceDeliveryOutcome;
+              automationResult = terminal.automationResult;
+              conversationResultCommitted = terminal.conversationResultCommitted;
+              delivery.delivered ||= sourceDeliveryOutcome?.satisfiesSourceDelivery === true;
+            },
+          },
+          onQueuedFollowupReplyBatch: async (batch) => {
+            if (batch.completion.kind === "failed") {
+              failure ??= batch.completion.error;
+            } else if (batch.completion.kind === "aborted") {
               failure ??= "Session event execution was aborted";
             }
-          },
-          beforeStart: () => prepareStart(),
-          ...(options.scheduledAutomation ? { beforeScheduledStart: prepareStart } : {}),
-          onStarted: start,
-          onTerminalEvent: (event) => {
-            const observation = event.data.errorObservation;
-            errorReason =
-              event.data.phase === "error" && isRecord(observation)
-                ? FAILOVER_REASONS.find((reason) => reason === observation.failoverReason)
-                : undefined;
-          },
-          onTerminal: async (runId, outcome, deliveryEvidence) => {
-            // Settlement rechecks authority and can reject after Stop. Capture the
-            // runtime's timeout/cancellation facts before that asynchronous boundary.
-            terminalOutcome = mergeAgentRunTerminalOutcome(
-              terminalOutcome,
-              buildAgentRunTerminalOutcomeFromLifecycleEvent({
-                phase: outcome === "completed" ? "end" : "error",
-                data: deliveryEvidence?.meta,
-                abortSignal: operation?.abortSignal ?? signal,
-              }),
-            );
-            const terminal = await settleSessionEventTurn({
-              automation: options.scheduledAutomation,
-              config: { ...cfg, session: { ...cfg.session, store: storePath } },
-              agentId,
-              sessionKey,
-              binding: preparedBinding ?? target,
-              runStartedAt: input.claim.occurrence.ts,
-              signal,
-              assertCurrent: assertEffectCurrent,
-              onFailure: (error, generic) => {
-                if (generic) {
-                  genericFailure ??= error;
-                } else {
-                  failure ??= error;
-                }
-              },
-              runId,
-              deliveryEvidence,
-              prepareCurrent,
-              outcome,
-            });
-            delivery.summary = terminal.summary ?? delivery.summary;
-            nextCheckMs = terminal.nextCheckMs;
-            sourceDeliveryOutcome = terminal.sourceDeliveryOutcome;
-            automationResult = terminal.automationResult;
-            conversationResultCommitted = terminal.conversationResultCommitted;
-            delivery.delivered ||= sourceDeliveryOutcome?.satisfiesSourceDelivery === true;
-          },
-        },
-        onQueuedFollowupReplyBatch: async (batch) => {
-          if (batch.completion.kind === "failed") {
-            failure ??= batch.completion.error;
-          } else if (batch.completion.kind === "aborted") {
-            failure ??= "Session event execution was aborted";
-          }
-          try {
-            for (const payload of batch.payloads) {
-              await deliver(payload, batch.completion.kind === "progress" ? "block" : "final");
+            try {
+              for (const payload of batch.payloads) {
+                await deliver(payload, batch.completion.kind === "progress" ? "block" : "final");
+              }
+            } catch (error) {
+              failure ??= error instanceof Error ? error : String(error);
+              throw error;
             }
-          } catch (error) {
-            failure ??= error instanceof Error ? error : String(error);
-            throw error;
-          }
-        },
-        turnAdoptionLifecycle: {
-          admission: "exclusive",
-          abortSignal: signal,
-          onDeferred: () => {
-            assertCurrent();
-            deferred = true;
-            options.scheduledAutomation?.onLaneWait?.({ waiting: true });
-            return true;
           },
-          onAdopted: async () => {
-            adopted = true;
-            options.scheduledAutomation?.onLaneWait?.({ waiting: false });
-            if (!operation) {
-              throw new Error("Session event has no admitted reply owner");
-            }
-            // The normal owner may create a previously absent session or
-            // rotate through compaction during admission. Adopt only its
-            // published binding while that exact reply operation is live.
-            if (
-              preparedBinding &&
-              !generationLease?.isCreationAdopted() &&
-              preparedBinding.sessionId === operation.sessionId &&
-              (target?.sessionId !== preparedBinding.sessionId ||
-                target?.lifecycleRevision !== preparedBinding.lifecycleRevision)
-            ) {
-              generationLease?.release();
-              generationLease = undefined;
-              generationLease = await prepareChatLease(chatRef({ agentId, storePath, sessionKey }));
-            }
-            await prepareCurrent();
-            await options.onAdopted?.();
-            assertCurrent();
-            accept();
-          },
-          onAbandoned: () => {
-            // A stale-policy rejection before adoption also ends as abandonment;
-            // only abandonment without that rejection (Stop, cleanup) is terminal.
-            abandoned ||= !input.configPolicy.changed;
-            genericFailure ??= "Session event was abandoned before execution";
-          },
-          onSettled: () => {
-            if (deferred) {
-              finish();
-            }
+          turnAdoptionLifecycle: {
+            admission: "exclusive",
+            abortSignal: signal,
+            onDeferred: () => {
+              assertCurrent();
+              deferred = true;
+              options.scheduledAutomation?.onLaneWait?.({ waiting: true });
+              return true;
+            },
+            onAdopted: async () => {
+              adopted = true;
+              options.scheduledAutomation?.onLaneWait?.({ waiting: false });
+              if (!operation) {
+                throw new Error("Session event has no admitted reply owner");
+              }
+              // The normal owner may create a previously absent session or
+              // rotate through compaction during admission. Adopt only its
+              // published binding while that exact reply operation is live.
+              if (
+                preparedBinding &&
+                !generationLease?.isCreationAdopted() &&
+                preparedBinding.sessionId === operation.sessionId &&
+                (target?.sessionId !== preparedBinding.sessionId ||
+                  target?.lifecycleRevision !== preparedBinding.lifecycleRevision)
+              ) {
+                generationLease?.release();
+                generationLease = undefined;
+                generationLease = await prepareChatLease(
+                  chatRef({ agentId, storePath, sessionKey }),
+                );
+              }
+              await prepareCurrent();
+              await options.onAdopted?.();
+              assertCurrent();
+              accept();
+            },
+            onAbandoned: () => {
+              // A stale-policy rejection before adoption also ends as abandonment;
+              // only abandonment without that rejection (Stop, cleanup) is terminal.
+              abandoned ||= !input.configPolicy.changed;
+              genericFailure ??= "Session event was abandoned before execution";
+            },
+            onSettled: () => {
+              if (deferred) {
+                finish();
+              }
+            },
           },
         },
       },
-    });
+    );
     if (result.deferredToActiveRun) {
       // onDeferred precedes queue insertion; only the dispatch result proves acceptance.
       accept();
