@@ -610,3 +610,77 @@ test("mutation retries ignore JSON key ordering but never accept changed content
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test("Fi document attachments resolve through the host handoff without persisting raw bytes", () =>
+  harness(async (h) => {
+    const pdf = Buffer.from("%PDF-1.7 RFI-003 combined binder");
+    const calls = [];
+    const result = await mailWrite({
+      ...h.defaults,
+      fetchUpload: async () => ({ status: 201 }),
+      resolveExternalAttachment: async (source) => {
+        calls.push(source);
+        return {
+          bytes: pdf,
+          fileName: "RFI-003.pdf",
+          contentType: "application/pdf",
+        };
+      },
+      input: {
+        action: "attach",
+        operationId: "fi_doc_attach_0001",
+        draftId: DRAFT,
+        expectedChangeKey: "revision-1",
+        attachment: {
+          documentId: "doc-rfi-003",
+          roomId: "room-82-sussex",
+        },
+      },
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].documentId, "doc-rfi-003");
+    assert.equal(calls[0].roomId, "room-82-sussex");
+    assert.equal(result.attachment.name, "RFI-003.pdf");
+    assert.equal(result.attachment.size, pdf.length);
+    assert.match(result.attachment.sha256, /^[a-f0-9]{64}$/);
+    assert.equal(result.verified, true);
+    assert.equal(result.sent, false);
+    const receiptDir = path.join(h.dir, "m365-mail-operations");
+    const files = await fs.readdir(receiptDir);
+    const receiptText = await fs.readFile(path.join(receiptDir, files[0]), "utf8");
+    assert.ok(!receiptText.includes(pdf.toString("base64")));
+  }));
+
+test("attachmentInput refuses mixing Fi document sources with contentBase64 or message attachments", async () => {
+  await assert.rejects(
+    attachmentInput(
+      async () => ({}),
+      async () => new Response(),
+      "/me",
+      {
+        attachment: {
+          documentId: "doc-1",
+          roomId: "room-1",
+          contentBase64: Buffer.from("inline").toString("base64"),
+        },
+      },
+      { resolveExternalAttachment: async () => ({ bytes: Buffer.from("x"), fileName: "x.pdf" }) },
+    ),
+    /exactly one attachment source/i,
+  );
+  await assert.rejects(
+    attachmentInput(
+      async () => ({}),
+      async () => new Response(),
+      "/me",
+      {
+        attachment: {
+          documentId: "doc-1",
+          roomId: "room-1",
+        },
+      },
+      {},
+    ),
+    /unavailable/i,
+  );
+});

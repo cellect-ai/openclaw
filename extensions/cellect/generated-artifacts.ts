@@ -11,6 +11,11 @@ import { root } from "openclaw/plugin-sdk/file-access-runtime";
 import { jsonResult } from "openclaw/plugin-sdk/tool-results";
 import { importMailAttachment, mailImportDestination } from "./admin-mail-import.js";
 import { exchange, FI_USER_AGENT_ID } from "./fi-delegation.js";
+import {
+  fetchFiDocumentForAdminMail,
+  fetchFiDocumentForUserMail,
+  parseFiMailAttachmentSource,
+} from "./mail-attachment-source.js";
 import type { RequesterProofReader } from "./requester-proof.js";
 import {
   downloadSlackFile,
@@ -204,6 +209,31 @@ export function registerFileArtifactRuntime(
     ) => ReturnType<RequesterProofReader>;
   },
 ) {
+  const resolveMailInvocation = (context: OpenClawPluginToolContext) => {
+    // Mail is a separate plugin: its handoff can omit native tool-context fields.
+    // Use the actual invocation's Matrix facts, never session history or tool arguments.
+    const native = readMatrixPluginToolInvocation("m365_mail");
+    const requesterContext = native ?? context;
+    const conflicts =
+      native &&
+      (
+        [
+          "agentId",
+          "agentAccountId",
+          "messageChannel",
+          "requesterSenderId",
+          "runId",
+          "sessionKey",
+          "sessionId",
+          "hookSourceLockCapability",
+          "hookMailWakeSessionKey",
+          "hostMailWakeEnvironment",
+          "hostHookFiEnvironment",
+        ] as const
+      ).some((key) => context[key] !== undefined && context[key] !== native[key]);
+    return { native, requesterContext, conflicts };
+  };
+
   for (const channelId of ["matrix", "slack", "webchat"]) {
     api.runtime.channel.runtimeContexts.register({
       channelId,
@@ -231,27 +261,7 @@ export function registerFileArtifactRuntime(
               );
             }
             const destination = mailImportDestination(request.importTo);
-            // Mail is a separate plugin: its handoff can omit native tool-context fields.
-            // Use the actual invocation's Matrix facts, never session history or tool arguments.
-            const native = readMatrixPluginToolInvocation("m365_mail");
-            const requesterContext = native ?? context;
-            const conflicts =
-              native &&
-              (
-                [
-                  "agentId",
-                  "agentAccountId",
-                  "messageChannel",
-                  "requesterSenderId",
-                  "runId",
-                  "sessionKey",
-                  "sessionId",
-                  "hookSourceLockCapability",
-                  "hookMailWakeSessionKey",
-                  "hostMailWakeEnvironment",
-                  "hostHookFiEnvironment",
-                ] as const
-              ).some((key) => context[key] !== undefined && context[key] !== native[key]);
+            const { native, requesterContext, conflicts } = resolveMailInvocation(context);
             const proven = () => admin.provenAttachmentRequester(requesterContext, !!native);
             if (conflicts || !proven()) {
               throw new Error(
@@ -271,6 +281,44 @@ export function registerFileArtifactRuntime(
           }
           throw new Error(
             "Downloading a mail attachment for filing is available only to Fi-user and Fi-admin; this agent cannot download or file it. Nothing was downloaded.",
+          );
+        },
+        async resolveAttachment(context: OpenClawPluginToolContext, source: unknown) {
+          const parsed = parseFiMailAttachmentSource(source);
+          const { native, requesterContext, conflicts } = resolveMailInvocation(context);
+          if (conflicts) {
+            throw new Error(
+              "Attaching a Fi document needs this turn's verified requester. Nothing was attached.",
+            );
+          }
+          if (parsed.kind === "artifact") {
+            if (requesterContext.agentId !== FI_USER_AGENT_ID) {
+              throw new Error(
+                "Generated artifactId attachments are available only to Fi-user. Fi-admin attaches Fi documents by documentId with roomId or projectSlug. Nothing was attached.",
+              );
+            }
+            const artifact = await readGeneratedArtifact(api, requesterContext, parsed.artifactId);
+            return {
+              bytes: artifact.bytes,
+              fileName: parsed.name ?? artifact.fileName,
+              contentType: artifact.mimeType,
+              sha256: artifact.sha256,
+            };
+          }
+          if (requesterContext.agentId === FI_USER_AGENT_ID) {
+            return fetchFiDocumentForUserMail(api, requesterContext, parsed);
+          }
+          if (admin?.isAdminAgent(requesterContext.agentId)) {
+            const proven = () => admin.provenAttachmentRequester(requesterContext, !!native);
+            if (!proven()) {
+              throw new Error(
+                "Attaching a Fi document needs this turn's verified requester. Nothing was attached.",
+              );
+            }
+            return fetchFiDocumentForAdminMail(requesterContext, parsed, proven);
+          }
+          throw new Error(
+            "Attaching Fi documents is available only to Fi-user and Fi-admin. Nothing was attached.",
           );
         },
       },

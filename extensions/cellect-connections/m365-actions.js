@@ -382,6 +382,7 @@ export async function mailWrite({
   input,
   audit,
   replyMime,
+  resolveExternalAttachment,
 }) {
   if (root !== "/me" && root !== `/users/${encodeURIComponent(mailbox)}`)
     throw new Error("Mailbox route does not match the selected mailbox");
@@ -428,7 +429,9 @@ export async function mailWrite({
   )
     throw new Error("A known destinationFolder id or inbox/archive/deleteditems is required");
   const file =
-    input.action === "attach" ? await attachmentInput(request, rawRequest, root, input) : null;
+    input.action === "attach"
+      ? await attachmentInput(request, rawRequest, root, input, { resolveExternalAttachment })
+      : null;
   // Never persist attachment bytes or message bodies in the receipt.
   const receiptInput = file
     ? {

@@ -280,13 +280,23 @@ export async function readMailAttachment(request, rawRequest, root, input, deps)
   };
 }
 
-export async function attachmentInput(request, rawRequest, root, input) {
+export async function attachmentInput(request, rawRequest, root, input, deps = {}) {
   const source = input.attachment;
   if (!source || typeof source !== "object") throw new Error("attachment is required");
+  const hasMailSource = Boolean(
+    source.sourceMessageId || source.attachmentId || source.attachmentPath?.length,
+  );
+  const hasFiSource = Boolean(
+    source.documentId || source.projectSlug || source.roomId || source.artifactId,
+  );
+  const hasInlineSource = source.contentBase64 !== undefined;
+  if (Number(hasMailSource) + Number(hasFiSource) + Number(hasInlineSource) > 1) {
+    throw new Error(
+      "Specify exactly one attachment source: message attachment, Fi document/artifact, or contentBase64",
+    );
+  }
   let bytes, name, contentType;
-  if (source.sourceMessageId || source.attachmentId) {
-    if (source.contentBase64)
-      throw new Error("Use a message attachment or contentBase64, not both");
+  if (hasMailSource) {
     const file = source.attachmentPath?.length
       ? await resolveMailAttachment(request, rawRequest, root, {
           messageId: source.sourceMessageId,
@@ -306,6 +316,19 @@ export async function attachmentInput(request, rawRequest, root, input) {
     bytes = file.bytes;
     name = source.name ?? file.metadata.name;
     contentType = file.metadata.contentType;
+  } else if (hasFiSource) {
+    if (typeof deps.resolveExternalAttachment !== "function") {
+      throw new Error(
+        "Fi document attachment handoff is unavailable in this gateway; nothing was attached",
+      );
+    }
+    const resolved = await deps.resolveExternalAttachment(source);
+    if (!resolved || !resolved.bytes) {
+      throw new Error("Fi document attachment handoff returned no bytes");
+    }
+    bytes = Buffer.isBuffer(resolved.bytes) ? resolved.bytes : Buffer.from(resolved.bytes);
+    name = source.name ?? resolved.fileName ?? resolved.name;
+    contentType = source.contentType ?? resolved.contentType;
   } else {
     const encoded = source.contentBase64;
     if (
