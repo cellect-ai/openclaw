@@ -202,8 +202,8 @@ export function bindRequesterOwnerIdentity(params: {
   const scope = activeCronCreatorAuthority.getStore();
   const owner = scope?.requesterOwner;
   const caller = getGatewayToolCallerIdentity();
-  const authority = caller?.approvalAuthority;
   const context = params.runId ? getAgentRunContext(params.runId) : undefined;
+  const authority = caller?.approvalAuthority ?? context?.delegatedAuthority;
   if (
     !scope ||
     !owner ||
@@ -215,26 +215,28 @@ export function bindRequesterOwnerIdentity(params: {
     !params.sessionKey ||
     !params.sessionId ||
     !params.agentId ||
-    caller?.sessionKey !== params.sessionKey ||
-    caller.agentId !== params.agentId ||
+    (caller
+      ? caller.sessionKey !== params.sessionKey || caller.agentId !== params.agentId
+      : false) ||
     context?.sessionKey !== params.sessionKey ||
     context.sessionId !== params.sessionId ||
     context.agentId !== params.agentId ||
     !authority ||
-    authority.operationalRunInstance.runId !== params.runId
+    authority.operationalRunInstance.runId !== params.runId ||
+    !validateAgentRunDelegatedAuthority(authority)
   ) {
     return undefined;
   }
   const runId = params.runId;
   const isCurrent = () => {
     try {
-      caller.receiptAuthority?.();
+      caller?.receiptAuthority?.();
       return (
         scope.active &&
         !scope.signal.aborted &&
         scope.isCurrent?.() === true &&
         owner.isCurrent() &&
-        !caller.approvalSignals?.some((signal) => signal.aborted) &&
+        !caller?.approvalSignals?.some((signal) => signal.aborted) &&
         getAgentRunContext(runId) === context &&
         validateAgentRunDelegatedAuthority(authority)
       );

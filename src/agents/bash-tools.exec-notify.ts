@@ -68,10 +68,13 @@ export function prepareExecExitNotification(
     return undefined;
   }
   const caller = getGatewayToolCallerIdentity();
+  const originRunId =
+    session.startedByRunId ??
+    (caller?.agentId === owner ? caller.operationalRunInstance?.runId : undefined);
   const continuation =
-    targetKey === session.sessionKey && session.startedByRunId
+    targetKey === session.sessionKey && originRunId
       ? captureActiveRequesterContinuationAuthority({
-          runId: session.startedByRunId,
+          runId: originRunId,
           sessionKey: session.sessionKey,
           agentId: owner,
         })
