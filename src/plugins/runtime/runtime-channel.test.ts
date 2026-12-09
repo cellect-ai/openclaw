@@ -8,11 +8,16 @@ import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.
 import { createPluginRuntimeStore } from "../../plugin-sdk/runtime-store.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { LegacyPluginSdkResourceHost } from "../legacy-sdk-resource-host.js";
+import { createBorrowedGatewayRuntimeOptions } from "../loader-module-runtime.js";
 import { PluginInstance } from "../plugin-instance.js";
 import { createEmptyPluginRegistry } from "../registry-empty.js";
+import { bindPluginRegistryResourceOwner } from "../registry-lifecycle.js";
+import { bindPluginRegistryRuntime } from "../registry-runtime-binding.js";
 import { createPluginRecord } from "../status.test-helpers.js";
 import { withPluginRuntimePluginScope } from "./gateway-request-scope.js";
+import { withPluginRuntimeGenerationRegistryScope } from "./generation-state.js";
 import { createRuntimeChannel } from "./runtime-channel.js";
+import type { PluginRuntime } from "./types.js";
 
 const dispatchRoutedChannelTurn = vi.hoisted(() =>
   vi.fn(
@@ -451,27 +456,118 @@ describe("runtimeContexts", () => {
     unsubscribe();
   });
 
-  it("prefers live donor runtime contexts over local shadow registrations without mutating the donor on dispose", () => {
-    const donor = createRuntimeChannel().runtimeContexts;
-    const secondary = createRuntimeChannel({
-      runtimeContextsDonor: () => donor,
+  it("resolves overlay before local before donor without cycles or mutating donor on dispose", () => {
+    let activeOverlay: ReturnType<typeof createRuntimeChannel>["runtimeContexts"] | undefined;
+    const root = createRuntimeChannel({
+      runtimeContextsOverlay: () => activeOverlay,
+    }).runtimeContexts;
+    const scoped = createRuntimeChannel({
+      runtimeContextsOverlay: () => activeOverlay,
+      runtimeContextsDonor: () => root,
     }).runtimeContexts;
     const key = { channelId: "matrix", capability: "requester-slack-identity" };
-    const localOnlyKey = { channelId: "matrix", capability: "local-only" };
+    const rootOnlyKey = { channelId: "matrix", capability: "root-only" };
 
-    const donorLease = donor.register({ ...key, context: { source: "live-gateway" } });
-    const shadowLease = secondary.register({ ...key, context: { source: "empty-shadow" } });
-    const localLease = secondary.register({ ...localOnlyKey, context: { source: "local" } });
+    const rootLease = root.register({ ...key, context: { source: "root-gateway" } });
+    const rootOnlyLease = root.register({ ...rootOnlyKey, context: { source: "root-transport" } });
+    const scopedLease = scoped.register({ ...key, context: { source: "scoped-workspace" } });
 
-    expect(secondary.get(key)).toEqual({ source: "live-gateway" });
-    expect(secondary.get(localOnlyKey)).toEqual({ source: "local" });
+    expect(root.get(key)).toEqual({ source: "root-gateway" });
+    expect(scoped.get(key)).toEqual({ source: "scoped-workspace" });
+    expect(scoped.get(rootOnlyKey)).toEqual({ source: "root-transport" });
 
-    shadowLease.dispose();
-    expect(donor.get(key)).toEqual({ source: "live-gateway" });
-    expect(secondary.get(key)).toEqual({ source: "live-gateway" });
+    activeOverlay = scoped;
+    expect(root.get(key)).toEqual({ source: "scoped-workspace" });
+    expect(root.get(rootOnlyKey)).toEqual({ source: "root-transport" });
+    expect(scoped.get(key)).toEqual({ source: "scoped-workspace" });
+    expect(scoped.get(rootOnlyKey)).toEqual({ source: "root-transport" });
 
-    donorLease.dispose();
-    expect(secondary.get(key)).toBeUndefined();
-    localLease.dispose();
+    scopedLease.dispose();
+    expect(root.get(key)).toEqual({ source: "root-gateway" });
+    expect(scoped.get(key)).toEqual({ source: "root-gateway" });
+
+    rootLease.dispose();
+    rootOnlyLease.dispose();
+    expect(scoped.get(key)).toBeUndefined();
+    expect(root.get(rootOnlyKey)).toBeUndefined();
+  });
+
+  it("overlays adopted generation registry runtimeContexts via its resource owner", () => {
+    const rootRegistry = createEmptyPluginRegistry();
+    const scopedRegistry = createEmptyPluginRegistry();
+    let rootRuntime!: PluginRuntime;
+    let scopedRuntime!: PluginRuntime;
+
+    const rootOpts = createBorrowedGatewayRuntimeOptions({
+      shouldActivate: true,
+      usesProcessEnv: true,
+      getSelfRuntime: () => rootRuntime,
+      defaultModelAuth: {} as PluginRuntime["modelAuth"],
+      defaultModelConfig: {} as PluginRuntime["modelConfig"],
+    });
+    rootRuntime = {
+      channel: createRuntimeChannel({
+        runtimeContextsOverlay: rootOpts.channelRuntimeContextsOverlay,
+        runtimeContextsDonor: rootOpts.channelRuntimeContextsDonor,
+      }),
+    } as PluginRuntime;
+    bindPluginRegistryRuntime(rootRegistry, rootRuntime);
+
+    const scopedOpts = createBorrowedGatewayRuntimeOptions({
+      shouldActivate: false,
+      borrowedGatewayRuntime: rootRuntime,
+      usesProcessEnv: true,
+      getSelfRuntime: () => scopedRuntime,
+      defaultModelAuth: {} as PluginRuntime["modelAuth"],
+      defaultModelConfig: {} as PluginRuntime["modelConfig"],
+    });
+    scopedRuntime = {
+      channel: createRuntimeChannel({
+        runtimeContextsOverlay: scopedOpts.channelRuntimeContextsOverlay,
+        runtimeContextsDonor: scopedOpts.channelRuntimeContextsDonor,
+      }),
+    } as PluginRuntime;
+    bindPluginRegistryRuntime(scopedRegistry, scopedRuntime);
+
+    // Mirror adoptRuntimeChannelRegistrations returning a shallow view bound to scopedRegistry.
+    const adoptedView = { ...scopedRegistry, channels: [...scopedRegistry.channels] };
+    bindPluginRegistryResourceOwner(adoptedView, scopedRegistry);
+
+    const key = { channelId: "matrix", capability: "requester-slack-identity" };
+    const rootOnlyKey = { channelId: "matrix", capability: "root-only" };
+    const rootLease = rootRuntime.channel.runtimeContexts.register({
+      ...key,
+      context: { source: "root-empty-turns" },
+    });
+    const rootOnlyLease = rootRuntime.channel.runtimeContexts.register({
+      ...rootOnlyKey,
+      context: { source: "root-channel" },
+    });
+    const scopedLease = scopedRuntime.channel.runtimeContexts.register({
+      ...key,
+      context: { source: "scoped-live-turn" },
+    });
+
+    expect(rootRuntime.channel.runtimeContexts.get(key)).toEqual({ source: "root-empty-turns" });
+
+    withPluginRuntimeGenerationRegistryScope(adoptedView, () => {
+      expect(rootRuntime.channel.runtimeContexts.get(key)).toEqual({
+        source: "scoped-live-turn",
+      });
+      expect(rootRuntime.channel.runtimeContexts.get(rootOnlyKey)).toEqual({
+        source: "root-channel",
+      });
+      expect(scopedRuntime.channel.runtimeContexts.get(key)).toEqual({
+        source: "scoped-live-turn",
+      });
+      expect(scopedRuntime.channel.runtimeContexts.get(rootOnlyKey)).toEqual({
+        source: "root-channel",
+      });
+    });
+
+    expect(rootRuntime.channel.runtimeContexts.get(key)).toEqual({ source: "root-empty-turns" });
+    scopedLease.dispose();
+    rootLease.dispose();
+    rootOnlyLease.dispose();
   });
 });

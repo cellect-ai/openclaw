@@ -357,10 +357,15 @@ export const createPluginRuntime: PluginRuntimeFactory = (
       search: runWebSearch,
     },
     channel: createRuntimeChannel(
-      _options.dispatchReplyFromConfig || _options.channelRuntimeContextsDonor
+      _options.dispatchReplyFromConfig ||
+        _options.channelRuntimeContextsOverlay ||
+        _options.channelRuntimeContextsDonor
         ? {
             ...(_options.dispatchReplyFromConfig
               ? { dispatchReplyFromConfig: _options.dispatchReplyFromConfig }
+              : {}),
+            ...(_options.channelRuntimeContextsOverlay
+              ? { runtimeContextsOverlay: _options.channelRuntimeContextsOverlay }
               : {}),
             ...(_options.channelRuntimeContextsDonor
               ? { runtimeContextsDonor: _options.channelRuntimeContextsDonor }

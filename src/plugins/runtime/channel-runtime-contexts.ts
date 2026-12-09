@@ -40,10 +40,11 @@ function normalizeRuntimeContextKey(params: ChannelRuntimeContextKey): {
 }
 
 export function createChannelRuntimeContextRegistry(options?: {
+  overlay?: () => ChannelRuntimeContextRegistry | undefined;
   donor?: () => ChannelRuntimeContextRegistry | undefined;
 }): ChannelRuntimeContextRegistry {
   const runtimeContexts = new Map<string, StoredRuntimeContext>();
-  let readingDonor = false;
+  let resolving = false;
   const runtimeContextWatchers = new Set<{
     filter: {
       channelId?: string;
@@ -117,18 +118,31 @@ export function createChannelRuntimeContextRegistry(options?: {
       if (!normalized) {
         return undefined;
       }
-      if (!readingDonor && options?.donor) {
-        readingDonor = true;
+      if (!resolving) {
+        resolving = true;
         try {
-          const donor = options.donor();
-          if (donor && donor !== registry) {
-            const inherited = donor.get(params);
-            if (inherited !== undefined) {
-              return inherited as never;
+          if (options?.overlay) {
+            const overlay = options.overlay();
+            if (overlay && overlay !== registry) {
+              const scoped = overlay.get(params);
+              if (scoped !== undefined) {
+                return scoped as never;
+              }
             }
           }
+          const local = runtimeContexts.get(normalized.mapKey)?.context;
+          if (local !== undefined) {
+            return local as never;
+          }
+          if (options?.donor) {
+            const donor = options.donor();
+            if (donor && donor !== registry) {
+              return donor.get(params);
+            }
+          }
+          return undefined;
         } finally {
-          readingDonor = false;
+          resolving = false;
         }
       }
       return runtimeContexts.get(normalized.mapKey)?.context as never;

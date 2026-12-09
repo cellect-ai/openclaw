@@ -20,7 +20,7 @@ import {
   getPluginRegistryInspectionResources,
   type PluginRegistryInspectionResources,
 } from "./registry-inspection-resources.js";
-import { isPluginRegistryRetired } from "./registry-lifecycle.js";
+import { getPluginRegistryResourceOwner, isPluginRegistryRetired } from "./registry-lifecycle.js";
 import { getPluginRegistryRuntime } from "./registry-runtime-binding.js";
 import type { PluginRecord, PluginRegistry } from "./registry-types.js";
 import { getActivePluginRegistry, withPluginRegistrationContext } from "./runtime.js";
@@ -28,7 +28,9 @@ import { prepareGatewayContextBindingOwner } from "./runtime/gateway-context-bin
 import {
   bindGatewayContextResolver,
   getGatewayContextResolver,
+  getPluginRuntimeGatewayRequestScope,
 } from "./runtime/gateway-request-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "./runtime/generation-scope.js";
 import { createRuntimeBase } from "./runtime/runtime-base.js";
 import type {
   CreatePluginRuntimeOptions,
@@ -158,6 +160,35 @@ export function createBorrowedGatewayRuntimeOptions(params: {
   const nodes = params.borrowedGatewayRuntime
     ? createDeferredGatewayNodesRuntime(params.borrowedGatewayRuntime)
     : undefined;
+  const resolveRuntimeContextsFromRegistry = (
+    registry: PluginRegistry | null | undefined,
+    self: PluginRuntime | undefined,
+  ) => {
+    if (!registry || isPluginRegistryRetired(registry)) {
+      return undefined;
+    }
+    const candidate = getPluginRegistryRuntime(getPluginRegistryResourceOwner(registry));
+    if (!candidate || candidate === self) {
+      return undefined;
+    }
+    try {
+      return candidate.channel.runtimeContexts;
+    } catch {
+      return undefined;
+    }
+  };
+  const channelRuntimeContextsOverlay = params.usesProcessEnv
+    ? () => {
+        const self = params.getSelfRuntime();
+        return (
+          resolveRuntimeContextsFromRegistry(getPluginRuntimeGenerationRegistry(), self) ??
+          resolveRuntimeContextsFromRegistry(
+            getPluginRuntimeGatewayRequestScope()?.pluginRegistry,
+            self,
+          )
+        );
+      }
+    : undefined;
   const channelRuntimeContextsDonor =
     !params.shouldActivate && params.usesProcessEnv
       ? () => {
@@ -167,7 +198,7 @@ export function createBorrowedGatewayRuntimeOptions(params: {
             (() => {
               const active = getActivePluginRegistry();
               return active && !isPluginRegistryRetired(active)
-                ? getPluginRegistryRuntime(active)
+                ? getPluginRegistryRuntime(getPluginRegistryResourceOwner(active))
                 : undefined;
             })();
           return donor && donor !== self ? donor.channel.runtimeContexts : undefined;
@@ -179,6 +210,8 @@ export function createBorrowedGatewayRuntimeOptions(params: {
     modelConfig: params.runtimeOptions?.modelConfig ?? { ...params.defaultModelConfig },
     subagent: params.runtimeOptions?.subagent ?? subagent,
     nodes: params.runtimeOptions?.nodes ?? nodes,
+    channelRuntimeContextsOverlay:
+      params.runtimeOptions?.channelRuntimeContextsOverlay ?? channelRuntimeContextsOverlay,
     channelRuntimeContextsDonor:
       params.runtimeOptions?.channelRuntimeContextsDonor ?? channelRuntimeContextsDonor,
   };

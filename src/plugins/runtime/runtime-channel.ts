@@ -260,6 +260,7 @@ const runChannelTurn = ((params: Parameters<typeof runChannelTurnCore>[0]) =>
 
 export function createRuntimeChannel(options?: {
   dispatchReplyFromConfig?: typeof dispatchLowLevelChannelReplyFromConfig;
+  runtimeContextsOverlay?: () => PluginRuntime["channel"]["runtimeContexts"] | undefined;
   runtimeContextsDonor?: () => PluginRuntime["channel"]["runtimeContexts"] | undefined;
 }): PluginRuntime["channel"] {
   const runInbound = <TRaw, TResult>(
@@ -404,7 +405,12 @@ export function createRuntimeChannel(options?: {
       setMaxAgeBySessionKey: setChannelConversationBindingMaxAgeBySessionKey,
     },
     runtimeContexts: createChannelRuntimeContextRegistry(
-      options?.runtimeContextsDonor ? { donor: options.runtimeContextsDonor } : undefined,
+      options?.runtimeContextsOverlay || options?.runtimeContextsDonor
+        ? {
+            ...(options.runtimeContextsOverlay ? { overlay: options.runtimeContextsOverlay } : {}),
+            ...(options.runtimeContextsDonor ? { donor: options.runtimeContextsDonor } : {}),
+          }
+        : undefined,
     ),
   } satisfies PluginRuntime["channel"];
 
