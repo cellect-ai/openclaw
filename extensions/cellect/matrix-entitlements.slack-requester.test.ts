@@ -12,6 +12,8 @@ const senderId = "@speaker:matrix.example";
 const sessionKey = "agent:cellect-main:matrix:channel:!room:matrix.example:thread:$root";
 const requester = { sessionKey, accountId: "mainprod", senderId, workspaceId: "T12345678" };
 
+const liveFixtures: Array<() => void> = [];
+
 function fixture() {
   const hooks = new Map<string, (event: never, context: never) => unknown>();
   const subscriptions: PluginAgentEventSubscriptionRegistration[] = [];
@@ -51,6 +53,7 @@ function fixture() {
       registerAgentEventSubscription: (subscription) => subscriptions.push(subscription),
     }),
   );
+  liveFixtures.push(() => disposeRuntime?.());
   const resolver = contexts.get("matrix/requester-slack-identity");
   if (!resolver) {
     throw new Error("Matrix requester resolver was not registered");
@@ -113,6 +116,10 @@ describe("Matrix requester Slack identity capability", () => {
     fetchMock.mockReset();
   });
   afterEach(() => {
+    // Live instances share one process-wide turn view; never leak one into the next test.
+    for (const dispose of liveFixtures.splice(0)) {
+      dispose();
+    }
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
   });
@@ -236,5 +243,65 @@ describe("Matrix requester Slack identity capability", () => {
     expect(subject.hasRequesterContext()).toBe(true);
     subject.disposeRuntime();
     expect(subject.hasRequesterContext()).toBe(false);
+  });
+
+  describe("across plugin instances (separate runtime-context registries)", () => {
+    it("resolves through the instance that admitted the turn when another instance is registered for Slack", async () => {
+      // The hook-owning instance admits the Matrix turn; the Slack plugin's
+      // registry holds a second instance whose own turns map is empty.
+      const hookOwner = fixture();
+      const slackFacing = fixture();
+      fetchMock.mockImplementation(async () => response(admitted()));
+      await hookOwner.admit();
+      await expect(slackFacing.resolveSender(requester)).resolves.toBe("U12345678");
+      expect(requestBody(1)).toMatchObject({ slackRequesterWorkspace: true, recheck: true });
+    });
+
+    it("still requires the exact admitted tuple across instances", async () => {
+      const hookOwner = fixture();
+      const slackFacing = fixture();
+      fetchMock.mockImplementation(async () => response(admitted()));
+      await hookOwner.admit();
+      for (const overrides of [
+        { sessionKey: sessionKey + "-other" },
+        { accountId: "other" },
+        { senderId: "@other:matrix.example" },
+      ]) {
+        await expect(
+          slackFacing.resolveSender({ ...requester, ...overrides }),
+        ).resolves.toBeUndefined();
+      }
+      // Only the admission request reached Fi; no identity lookup without a matching turn.
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("refuses when two instances both hold a matching admitted turn", async () => {
+      const first = fixture();
+      const second = fixture();
+      fetchMock.mockImplementation(async () => response(admitted()));
+      await first.admit("text", "run-1");
+      await second.admit("text", "run-2");
+      await expect(first.resolveSender(requester)).resolves.toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("stops resolving through an instance once it is disposed", async () => {
+      const hookOwner = fixture();
+      const slackFacing = fixture();
+      fetchMock.mockImplementation(async () => response(admitted()));
+      await hookOwner.admit();
+      hookOwner.disposeRuntime();
+      await expect(slackFacing.resolveSender(requester)).resolves.toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("refuses when Fi denies the mapping for a peer instance's turn", async () => {
+      const hookOwner = fixture();
+      const slackFacing = fixture();
+      fetchMock.mockResolvedValueOnce(response(admitted()));
+      await hookOwner.admit();
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 403 }));
+      await expect(slackFacing.resolveSender(requester)).resolves.toBeUndefined();
+    });
   });
 });

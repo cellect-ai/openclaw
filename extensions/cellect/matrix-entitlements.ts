@@ -18,6 +18,7 @@ import {
   isBrief,
   briefAllowed,
 } from "./matrix-entitlements.policy.js";
+import { registerMatrixRequesterSlackIdentity } from "./matrix-entitlements.slack-requester.js";
 import { createMatrixEntitlementToolGate } from "./matrix-entitlements.tool-gate.js";
 import { createMatrixEntitlementTurnCustody } from "./matrix-entitlements.turns.js";
 import {
@@ -173,89 +174,9 @@ export function registerMatrixEntitlements(api: OpenClawPluginApi) {
     context: { protocol: "fi-matrix-turn-v1", capture },
   });
 
-  const slackRequesterRuntime = api.runtime.channel?.runtimeContexts?.register({
-    channelId: "matrix",
-    capability: "requester-slack-identity",
-    context: {
-      resolveSender: async (requester: {
-        sessionKey: string;
-        accountId: string;
-        senderId: string;
-        workspaceId: string;
-      }) => {
-        if (!/^T[A-Z0-9]+$/.test(requester.workspaceId)) {
-          logEntitlements({
-            phase: "slack_requester",
-            accountId: requester.accountId,
-            outcome: "denied",
-            reason: "invalid_workspace",
-          });
-          return undefined;
-        }
-        let selected: [string, Turn] | undefined;
-        for (const entry of turns) {
-          const [, turn] = entry;
-          if (
-            turn.admitted &&
-            !turn.parentRunId &&
-            !turn.settled &&
-            turn.sessionKey === requester.sessionKey &&
-            turn.accountId === requester.accountId &&
-            turn.senderId === requester.senderId
-          ) {
-            if (selected) {
-              logEntitlements({
-                phase: "slack_requester",
-                accountId: requester.accountId,
-                outcome: "denied",
-                reason: "ambiguous_turn",
-              });
-              return undefined;
-            }
-            selected = entry;
-          }
-        }
-        if (!selected) {
-          logEntitlements({
-            phase: "slack_requester",
-            accountId: requester.accountId,
-            outcome: "denied",
-            reason: "no_matching_turn",
-            activeTurns: turns.size,
-          });
-          return undefined;
-        }
-        const [runId, turn] = selected;
-        const wasPrivateSoleHuman = turn.privateSoleHuman;
-        let senderId: string | undefined;
-        // Fi's existing requester mapping rechecks the actual sender's current
-        // private-conversation grants; the mapping is never retained on a turn.
-        const failure = await authorize(turn, {
-          workspaceId: requester.workspaceId,
-          resolve: (resolved) => {
-            senderId = resolved;
-          },
-        });
-        const allowed =
-          !failure &&
-          turns.get(runId) === turn &&
-          turn.admitted &&
-          !(wasPrivateSoleHuman && !turn.privateSoleHuman);
-        if (!allowed) {
-          logEntitlements({
-            phase: "slack_requester",
-            roomId: turn.roomId,
-            agentId: turn.agentId,
-            accountId: turn.accountId,
-            outcome: "denied",
-            reason: failure ? "authorize_failed" : "turn_state_changed",
-          });
-          return undefined;
-        }
-        return senderId;
-      },
-    },
-  });
+  // Slack reads from a Fi chat resolve the requester through any live instance's
+  // admitted turn, never through model params; see the module for why.
+  const slackRequesterRuntime = registerMatrixRequesterSlackIdentity(api, { turns, authorize });
 
   /**
    * A child descends from a Matrix turn when the host recorded its parent's
