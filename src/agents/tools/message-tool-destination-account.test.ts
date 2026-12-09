@@ -137,4 +137,66 @@ describe("message tool destination account selection", () => {
       }),
     );
   });
+
+  it.each(["read", "download-file"] as const)(
+    "selects the agent's bound Slack account for Matrix-to-Slack %s actions before secret redemption",
+    async (action) => {
+      const plugin: ChannelPlugin = {
+        ...createChannelTestPluginBase({
+          id: "slack",
+          config: { listAccountIds: () => ["fi-admin", "fi-user"] },
+        }),
+        actions: { describeMessageTool: () => ({ actions: ["read", "download-file"] }) },
+      };
+      registerMessageChannel(plugin);
+      const getScoped = vi.mocked(commandSecretTargets.getScopedChannelsCommandSecretTargets);
+      const runAction = vi
+        .spyOn(messageActionRunner, "runMessageAction")
+        .mockImplementation(async (): Promise<MessageActionResult> => ({
+          kind: "action",
+          channel: "slack",
+          action,
+          handledBy: "plugin",
+          payload: { ok: true },
+          dryRun: false,
+        }));
+      const tool = createMessageTool({
+        config: {
+          bindings: [
+            {
+              agentId: "cellect-fi-admin",
+              match: { channel: "slack", accountId: "fi-admin", teamId: "T_EXPECTED" },
+            },
+            {
+              agentId: "cellect-fi-user",
+              match: { channel: "slack", accountId: "fi-user", teamId: "T_EXPECTED" },
+            },
+          ],
+        },
+        agentId: "cellect-fi-admin",
+        agentAccountId: "shapeadminprod",
+        currentChannelProvider: "matrix",
+        currentChannelId: "!room:example.test",
+        preparedMessageToolCatalog: EMPTY_CATALOG,
+      });
+      await tool.execute(`matrix-slack-${action}`, {
+        action,
+        channel: "slack",
+        ...(action === "download-file"
+          ? { channelId: "C0BJLAWS49H", fileId: "F0CPHML4KGD" }
+          : { channelId: "C0BJLAWS49H" }),
+      });
+      expect(getScoped).toHaveBeenCalledWith(
+        expect.objectContaining({
+          channel: "slack",
+          accountId: "fi-admin",
+        }),
+      );
+      expect(runAction).toHaveBeenCalledWith(
+        expect.objectContaining({
+          defaultAccountId: "fi-admin",
+        }),
+      );
+    },
+  );
 });

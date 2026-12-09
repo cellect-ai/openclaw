@@ -16,6 +16,7 @@ function fixture() {
   const hooks = new Map<string, (event: never, context: never) => unknown>();
   const subscriptions: PluginAgentEventSubscriptionRegistration[] = [];
   const contexts = new Map<string, Resolver>();
+  let disposeRuntime: (() => void) | undefined;
   const owner = registerMatrixEntitlements(
     createTestPluginApi({
       config: {
@@ -31,6 +32,11 @@ function fixture() {
           },
         },
       },
+      lifecycle: {
+        registerRuntimeLifecycle: (entry: { dispose?: () => void }) => {
+          disposeRuntime = entry.dispose;
+        },
+      } as unknown as OpenClawPluginApi["lifecycle"],
       runtime: {
         channel: {
           runtimeContexts: {
@@ -52,6 +58,8 @@ function fixture() {
   return {
     ...resolver,
     owner,
+    hasRequesterContext: () => contexts.has("matrix/requester-slack-identity"),
+    disposeRuntime: () => disposeRuntime?.(),
     admit: async (mode: "text" | "voice" = "text", runId = "run-1") =>
       hooks.get("before_agent_reply")?.(
         {} as never,
@@ -221,5 +229,12 @@ describe("Matrix requester Slack identity capability", () => {
     await expect(pending).resolves.toBeUndefined();
     await expect(subject.resolveSender(requester)).resolves.toBeUndefined();
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("disposes the requester-slack-identity runtime context when lifecycle disposes", () => {
+    const subject = fixture();
+    expect(subject.hasRequesterContext()).toBe(true);
+    subject.disposeRuntime();
+    expect(subject.hasRequesterContext()).toBe(false);
   });
 });

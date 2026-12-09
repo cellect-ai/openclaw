@@ -54,6 +54,38 @@ async function resolveSlackReadWorkspace(
   return { workspaceId, enterprise: installation.kind === "enterprise" };
 }
 
+/**
+ * Selects this agent's single explicitly bound Slack account for a Matrix-origin
+ * read/download action. Workspace, route, and requester membership are still
+ * verified before any Slack data is returned.
+ */
+export function resolveMatrixReadAccountId(
+  cfg: OpenClawConfig,
+  context: SlackActionContext | undefined,
+): string | undefined {
+  const agentId = context?.agentId?.trim().toLowerCase();
+  if (
+    !agentId ||
+    context?.currentChannelProvider?.trim().toLowerCase() !== "matrix" ||
+    context.conversationReadOrigin === "direct-operator"
+  ) {
+    return undefined;
+  }
+  const candidates = new Set(
+    (cfg.bindings ?? [])
+      .filter(
+        (binding) =>
+          ((binding as { type?: string }).type ?? "route") === "route" &&
+          binding.agentId?.trim().toLowerCase() === agentId &&
+          binding.match?.channel?.trim().toLowerCase() === "slack",
+      )
+      .map((binding) => binding.match.accountId?.trim())
+      .filter((id): id is string => Boolean(id) && id !== "*")
+      .map((id) => normalizeAccountId(id)),
+  );
+  return candidates.size === 1 ? [...candidates][0] : undefined;
+}
+
 /** A candidate account becomes authorized only after its read token proves the bound workspace. */
 export async function prepareMatrixSlackRead(params: {
   cfg: OpenClawConfig;
@@ -156,22 +188,44 @@ export async function resolveSlackReadRequester(
   if (normalizeOptionalLowercaseString(context?.currentChannelProvider) === "slack") {
     return resolveTrustedSlackRequesterId(accountId, context);
   }
-  if (
-    normalizeOptionalLowercaseString(context?.currentChannelProvider) !== "matrix" ||
-    !context?.sessionKey ||
-    !context.requesterAccountId ||
-    !context.requesterSenderId
-  ) {
+  if (normalizeOptionalLowercaseString(context?.currentChannelProvider) !== "matrix") {
+    return undefined;
+  }
+  const logMatrixRequesterMiss = (reason: string, extra?: Record<string, unknown>) => {
+    console.warn(
+      JSON.stringify({
+        evt: "slack.matrix_read_requester",
+        outcome: "denied",
+        reason,
+        accountId,
+        agentId: context?.agentId ?? null,
+        requesterAccountId: context?.requesterAccountId ?? null,
+        ...extra,
+      }),
+    );
+  };
+  if (!context?.sessionKey || !context.requesterAccountId || !context.requesterSenderId) {
+    logMatrixRequesterMiss("missing_context", {
+      hasSessionKey: Boolean(context?.sessionKey),
+      hasRequesterAccountId: Boolean(context?.requesterAccountId),
+      hasRequesterSenderId: Boolean(context?.requesterSenderId),
+    });
     return undefined;
   }
   const workspaceId =
     preparedWorkspaceId ?? (await resolveSlackReadWorkspace(context, readOpts))?.workspaceId;
   if (!workspaceId) {
+    logMatrixRequesterMiss("unresolved_workspace");
     return undefined;
   }
   // Fi revalidates the admitted Matrix turn and its unique linked Slack actor.
   // Never use model params, MXID localparts, or display names.
-  const resolver = getOptionalSlackRuntime()?.channel.runtimeContexts.get<{
+  const slackRuntime = getOptionalSlackRuntime();
+  if (!slackRuntime) {
+    logMatrixRequesterMiss("no_slack_runtime", { workspaceId });
+    return undefined;
+  }
+  const resolver = slackRuntime.channel.runtimeContexts.get<{
     resolveSender: (requester: {
       sessionKey: string;
       accountId: string;
@@ -179,14 +233,24 @@ export async function resolveSlackReadRequester(
       workspaceId: string;
     }) => Promise<string | undefined>;
   }>({ channelId: "matrix", capability: "requester-slack-identity" });
-  const senderId = await resolver?.resolveSender({
+  if (!resolver) {
+    logMatrixRequesterMiss("no_resolver", { workspaceId });
+    return undefined;
+  }
+  const senderId = await resolver.resolveSender({
     sessionKey: context.sessionKey,
     accountId: context.requesterAccountId,
     senderId: context.requesterSenderId,
     workspaceId,
   });
   context.assertDirectAdapterHandoff?.();
-  return senderId && /^[UW][A-Z0-9]+$/i.test(senderId) ? senderId.toUpperCase() : undefined;
+  if (!senderId || !/^[UW][A-Z0-9]+$/i.test(senderId)) {
+    logMatrixRequesterMiss(senderId ? "invalid_sender_id" : "resolver_returned_empty", {
+      workspaceId,
+    });
+    return undefined;
+  }
+  return senderId.toUpperCase();
 }
 export function readSlackPlatformErrorCode(error: unknown): string | undefined {
   const data = (error as { data?: { error?: unknown } } | undefined)?.data;

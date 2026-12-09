@@ -198,6 +198,10 @@ export function createSlackActions(
         aliases: SLACK_PERMALINK_PARAM_KEYS,
         resolveDeliveryTarget: ({ args }) => resolveSlackPermalinkReadTarget(args),
       },
+      "download-file": {
+        aliases: SLACK_PERMALINK_PARAM_KEYS,
+        resolveDeliveryTarget: ({ args }) => resolveSlackPermalinkReadTarget(args),
+      },
     },
     describeMessageTool: describeSlackMessageTool,
     extractToolSend: ({ args }) => extractSlackToolSend(args),

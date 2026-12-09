@@ -17,6 +17,8 @@ vi.mock("./runtime.js", () => ({
 const original = { ...slackActionRuntime };
 const readSlackMessages = vi.fn();
 const isSlackConversationMember = vi.fn();
+const downloadSlackFile = vi.fn();
+const listSlackFileShareChannelIds = vi.fn();
 function slackConfig(overrides: Record<string, unknown> = {}): OpenClawConfig {
   return {
     agents: { entries: { "cellect-main": {}, "other-agent": {} } },
@@ -35,9 +37,13 @@ beforeEach(() => {
   getClient.mockReset().mockResolvedValue({ auth: { test: authTest } });
   readSlackMessages.mockReset().mockResolvedValue({ messages: [], hasMore: false });
   isSlackConversationMember.mockReset().mockResolvedValue(false);
+  downloadSlackFile.mockReset().mockResolvedValue(null);
+  listSlackFileShareChannelIds.mockReset().mockResolvedValue([]);
   Object.assign(slackActionRuntime, {
     readSlackMessages,
     isSlackConversationMember,
+    downloadSlackFile,
+    listSlackFileShareChannelIds,
     resolveSlackConversationInfo: async ({ channelId }: { channelId: string }) =>
       channelId.startsWith("D") ? { type: "dm", user: "U123" } : { type: "channel" },
   });
@@ -533,5 +539,74 @@ describe("Slack permalinks read from a Fi chat turn", () => {
     );
     expect(isSlackConversationMember).not.toHaveBeenCalled();
     expect(readSlackMessages).toHaveBeenCalledTimes(1);
+  });
+
+  it("downloads a Slack file from a Matrix turn using the agent's bound Slack account", async () => {
+    isSlackConversationMember.mockResolvedValueOnce(true);
+    await handleSlackAction(
+      { action: "downloadFile", channelId: "C0BJLAWS49H", fileId: "F0CPHML4KGD" },
+      tenantConfig(),
+      fiAdmin,
+    );
+    expect(getClient).toHaveBeenCalledWith(expect.objectContaining({ accountId: "fi-admin" }));
+    expect(isSlackConversationMember).toHaveBeenCalledWith(
+      "C0BJLAWS49H",
+      "U123",
+      expect.objectContaining({ accountId: "fi-admin" }),
+    );
+    expect(downloadSlackFile).toHaveBeenCalledWith(
+      "F0CPHML4KGD",
+      expect.objectContaining({ accountId: "fi-admin" }),
+    );
+  });
+
+  it("resolves a file-only download from a Matrix turn without treating the Matrix room as a Slack channel", async () => {
+    listSlackFileShareChannelIds.mockResolvedValueOnce(["C0PRIVATE01", "C0BJLAWS49H"]);
+    isSlackConversationMember.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await handleSlackAction(
+      { action: "downloadFile", fileId: "F0CPHML4KGD" },
+      tenantConfig(),
+      fiAdmin,
+    );
+    expect(listSlackFileShareChannelIds).toHaveBeenCalledWith(
+      "F0CPHML4KGD",
+      expect.objectContaining({ accountId: "fi-admin" }),
+    );
+    expect(downloadSlackFile).toHaveBeenCalledWith(
+      "F0CPHML4KGD",
+      expect.objectContaining({ accountId: "fi-admin" }),
+    );
+  });
+
+  it("denies a Matrix download-file when the requester is not a member or the workspace is unbound", async () => {
+    isSlackConversationMember.mockResolvedValueOnce(false);
+    await expect(
+      handleSlackAction(
+        { action: "downloadFile", channelId: "C0PRIVATE01", fileId: "F0CPHML4KGD" },
+        tenantConfig(),
+        fiAdmin,
+      ),
+    ).rejects.toThrow("the requester is not a member");
+
+    authTest.mockResolvedValueOnce({ ok: true, team_id: "T99999999" });
+    await expect(
+      handleSlackAction(
+        { action: "downloadFile", channelId: "C0BJLAWS49H", fileId: "F0CPHML4KGD" },
+        tenantConfig(),
+        fiAdmin,
+      ),
+    ).rejects.toThrow("Slack read target channel is not allowed");
+    expect(downloadSlackFile).not.toHaveBeenCalled();
+  });
+
+  it("rejects allThreadFiles download from Matrix when no Slack channel is specified", async () => {
+    await expect(
+      handleSlackAction(
+        { action: "downloadFile", allThreadFiles: true, threadId: "1796408404.558659" },
+        tenantConfig(),
+        fiAdmin,
+      ),
+    ).rejects.toThrow("Slack file download requires channelId or to");
+    expect(downloadSlackFile).not.toHaveBeenCalled();
   });
 });

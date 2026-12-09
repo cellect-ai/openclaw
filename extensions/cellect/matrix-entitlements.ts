@@ -139,6 +139,7 @@ export function registerMatrixEntitlements(api: OpenClawPluginApi) {
       deskTaskRooms.clear();
       briefSessions.clear();
       turnRuntime?.dispose();
+      slackRequesterRuntime?.dispose();
     },
     cleanup: ({ runId, sessionKey }) => {
       if (runId) {
@@ -172,7 +173,7 @@ export function registerMatrixEntitlements(api: OpenClawPluginApi) {
     context: { protocol: "fi-matrix-turn-v1", capture },
   });
 
-  api.runtime.channel?.runtimeContexts?.register({
+  const slackRequesterRuntime = api.runtime.channel?.runtimeContexts?.register({
     channelId: "matrix",
     capability: "requester-slack-identity",
     context: {
@@ -183,6 +184,12 @@ export function registerMatrixEntitlements(api: OpenClawPluginApi) {
         workspaceId: string;
       }) => {
         if (!/^T[A-Z0-9]+$/.test(requester.workspaceId)) {
+          logEntitlements({
+            phase: "slack_requester",
+            accountId: requester.accountId,
+            outcome: "denied",
+            reason: "invalid_workspace",
+          });
           return undefined;
         }
         let selected: [string, Turn] | undefined;
@@ -197,12 +204,25 @@ export function registerMatrixEntitlements(api: OpenClawPluginApi) {
             turn.senderId === requester.senderId
           ) {
             if (selected) {
+              logEntitlements({
+                phase: "slack_requester",
+                accountId: requester.accountId,
+                outcome: "denied",
+                reason: "ambiguous_turn",
+              });
               return undefined;
             }
             selected = entry;
           }
         }
         if (!selected) {
+          logEntitlements({
+            phase: "slack_requester",
+            accountId: requester.accountId,
+            outcome: "denied",
+            reason: "no_matching_turn",
+            activeTurns: turns.size,
+          });
           return undefined;
         }
         const [runId, turn] = selected;
@@ -216,12 +236,23 @@ export function registerMatrixEntitlements(api: OpenClawPluginApi) {
             senderId = resolved;
           },
         });
-        return !failure &&
+        const allowed =
+          !failure &&
           turns.get(runId) === turn &&
           turn.admitted &&
-          !(wasPrivateSoleHuman && !turn.privateSoleHuman)
-          ? senderId
-          : undefined;
+          !(wasPrivateSoleHuman && !turn.privateSoleHuman);
+        if (!allowed) {
+          logEntitlements({
+            phase: "slack_requester",
+            roomId: turn.roomId,
+            agentId: turn.agentId,
+            accountId: turn.accountId,
+            outcome: "denied",
+            reason: failure ? "authorize_failed" : "turn_state_changed",
+          });
+          return undefined;
+        }
+        return senderId;
       },
     },
   });

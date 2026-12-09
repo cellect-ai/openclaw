@@ -55,6 +55,8 @@ const SOURCE_REPLY_ONLY_ARG_NAMES = new Set([
   "final",
 ]);
 
+const MATRIX_SLACK_READ_ACTIONS = new Set<ChannelMessageActionName>(["read", "download-file"]);
+
 /** Select credentials before secret redemption; Slack still owns workspace and target admission. */
 export function resolveMatrixSlackReadAccount(params: {
   cfg: OpenClawConfig;
@@ -67,7 +69,7 @@ export function resolveMatrixSlackReadAccount(params: {
 }): string | undefined {
   if (
     params.directOperator ||
-    params.action !== "read" ||
+    !MATRIX_SLACK_READ_ACTIONS.has(params.action) ||
     normalizeMessageChannel(params.currentChannel) !== "matrix" ||
     params.channel !== "slack"
   ) {

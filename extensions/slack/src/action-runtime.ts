@@ -35,7 +35,8 @@ import {
 import { hasSlackNativeDataBlock } from "./blocks-fallback.js";
 import { assertSlackDetachedTargetAllowed } from "./detached-target-admission.js";
 import { resolveSlackMediaMaxBytes, SLACK_TEXT_LIMIT } from "./limits.js";
-import { prepareMatrixSlackRead } from "./read-requester.js";
+import { prepareMatrixSlackRead, resolveMatrixReadAccountId } from "./read-requester.js";
+export { resolveMatrixReadAccountId };
 import { mergeSlackSendResults } from "./send-results.js";
 import type { SlackSendResult } from "./send.js";
 import { formatSlackTarget } from "./target-parsing.js";
@@ -138,38 +139,6 @@ function resolveSlackActionChannelTarget(
   };
 }
 
-/**
- * The one Slack account explicitly bound to the acting agent, for a read a
- * Matrix (Fi chat) turn makes without naming an account. Wildcard bindings and
- * several candidates select nothing, so the default account's checks apply.
- */
-export function resolveMatrixReadAccountId(
-  cfg: OpenClawConfig,
-  context: SlackActionContext | undefined,
-): string | undefined {
-  const agentId = context?.agentId?.trim().toLowerCase();
-  if (
-    !agentId ||
-    context?.currentChannelProvider?.trim().toLowerCase() !== "matrix" ||
-    context.conversationReadOrigin === "direct-operator"
-  ) {
-    return undefined;
-  }
-  const candidates = new Set(
-    (cfg.bindings ?? [])
-      .filter(
-        (binding) =>
-          ((binding as { type?: string }).type ?? "route") === "route" &&
-          binding.agentId?.trim().toLowerCase() === agentId &&
-          binding.match?.channel?.trim().toLowerCase() === "slack",
-      )
-      .map((binding) => binding.match.accountId?.trim())
-      .filter((id): id is string => Boolean(id) && id !== "*")
-      .map((id) => normalizeAccountId(id)),
-  );
-  return candidates.size === 1 ? [...candidates][0] : undefined;
-}
-
 export async function handleSlackAction(
   params: Record<string, unknown>,
   cfg: OpenClawConfig,
@@ -182,7 +151,9 @@ export async function handleSlackAction(
   // requester's own membership through their linked Slack identity.
   const accountId =
     readStringParam(params, "accountId") ??
-    (action === "readMessages" ? resolveMatrixReadAccountId(cfg, context) : undefined);
+    (action === "readMessages" || action === "downloadFile"
+      ? resolveMatrixReadAccountId(cfg, context)
+      : undefined);
   const { resolveSlackAccount, resolveSlackOperationToken } = await loadSlackAccountsRuntime();
   const account = resolveSlackAccount({ cfg, accountId });
   const resolveChannelTarget = () =>
@@ -252,6 +223,45 @@ export async function handleSlackAction(
           }
         : {}),
     });
+  };
+  const assertMemberReadTargetAllowed = async (
+    target: SlackActionChannelTarget,
+    readToken?: string,
+  ): Promise<SlackActionChannelTarget> => {
+    const readOpts = buildActionOpts("read", target.teamId, readToken);
+    const policyTeamId = await resolveSlackReadPolicyTeamId({
+      account,
+      targetTeamId: target.teamId,
+      selectedToken: readToken ?? resolveSlackOperationToken(account, "read"),
+      lookup: () =>
+        slackActionRuntime.resolveSlackTokenWorkspace(
+          buildActionOpts("read", undefined, readToken),
+        ),
+    });
+    const preparedWorkspaceId = await prepareMatrixSlackRead({
+      cfg,
+      accountId: account.accountId,
+      channelId: target.channelId,
+      context,
+      readOpts,
+      resolveConversation: () =>
+        slackActionRuntime.resolveSlackConversationInfo({
+          cfg,
+          accountId: account.accountId,
+          channelId: target.channelId,
+          teamId: target.teamId,
+          operation: "read",
+          ...(readToken ? { token: readToken } : {}),
+          assertDirectAdapterHandoff: context?.assertDirectAdapterHandoff,
+        }),
+    });
+    const resolvedTarget = { ...target, policyTeamId };
+    await assertReadTargetAllowed(resolvedTarget, {
+      allowRequesterMembership: true,
+      preparedWorkspaceId,
+      token: readToken,
+    });
+    return resolvedTarget;
   };
 
   if (action === "createChannel") {
@@ -531,40 +541,7 @@ export async function handleSlackAction(
         const { channelId } = target;
         const readToken = resolveSlackReadAsToken(account, params);
         const readOpts = buildActionOpts("read", target.teamId, readToken);
-        const policyTeamId = await resolveSlackReadPolicyTeamId({
-          account,
-          targetTeamId: target.teamId,
-          selectedToken: readToken ?? resolveSlackOperationToken(account, "read"),
-          lookup: () =>
-            slackActionRuntime.resolveSlackTokenWorkspace(
-              buildActionOpts("read", undefined, readToken),
-            ),
-        });
-        const preparedWorkspaceId = await prepareMatrixSlackRead({
-          cfg,
-          accountId: account.accountId,
-          channelId,
-          context,
-          readOpts,
-          resolveConversation: () =>
-            slackActionRuntime.resolveSlackConversationInfo({
-              cfg,
-              accountId: account.accountId,
-              channelId,
-              teamId: target.teamId,
-              operation: "read",
-              ...(readToken ? { token: readToken } : {}),
-              assertDirectAdapterHandoff: context?.assertDirectAdapterHandoff,
-            }),
-        });
-        await assertReadTargetAllowed(
-          { ...target, policyTeamId },
-          {
-            allowRequesterMembership: true,
-            preparedWorkspaceId,
-            token: readToken,
-          },
-        );
+        await assertMemberReadTargetAllowed(target, readToken);
         const limit = readPositiveIntegerParam(params, "limit", {
           message: "limit must be a positive integer.",
         });
@@ -644,6 +621,10 @@ export async function handleSlackAction(
             maxBytes,
           };
         };
+        const currentSlackChannelId =
+          normalizeOptionalLowercaseString(context?.currentChannelProvider) === "slack"
+            ? context?.currentChannelId
+            : undefined;
         const resolveFileShareTarget = async (
           sharedFileId: string,
         ): Promise<SlackActionChannelTarget> => {
@@ -655,8 +636,8 @@ export async function handleSlackAction(
             sharedFileId,
             buildActionOpts("read", teamId),
           );
-          const currentId = context?.currentChannelId
-            ? resolveSlackActionChannelTarget(account, context.currentChannelId, context).channelId
+          const currentId = currentSlackChannelId
+            ? resolveSlackActionChannelTarget(account, currentSlackChannelId, context).channelId
             : undefined;
           const ordered = [
             ...shareIds.filter((id) => id === currentId),
@@ -670,8 +651,7 @@ export async function handleSlackAction(
               context,
             );
             try {
-              await assertReadTargetAllowed(candidateTarget, { allowRequesterMembership: true });
-              return candidateTarget;
+              return await assertMemberReadTargetAllowed(candidateTarget);
             } catch (error) {
               lastError = error;
             }
@@ -681,9 +661,13 @@ export async function handleSlackAction(
               (lastError instanceof Error ? ` Last check: ${lastError.message}` : ""),
           );
         };
-        const channelTarget = explicitChannelTarget ?? context?.currentChannelId;
+        const channelTarget = explicitChannelTarget ?? currentSlackChannelId;
         let target: SlackActionChannelTarget;
-        if (fileId && !explicitChannelTarget && readBooleanParam(params, "fromPermalink")) {
+        if (
+          fileId &&
+          !explicitChannelTarget &&
+          (readBooleanParam(params, "fromPermalink") || personScoped)
+        ) {
           target = await resolveFileShareTarget(fileId);
         } else {
           if (!channelTarget) {
@@ -691,8 +675,9 @@ export async function handleSlackAction(
               "Slack file download requires channelId or to so the read target can be authorized.",
             );
           }
-          target = resolveSlackActionChannelTarget(account, channelTarget, context);
-          await assertReadTargetAllowed(target, { allowRequesterMembership: true });
+          target = await assertMemberReadTargetAllowed(
+            resolveSlackActionChannelTarget(account, channelTarget, context),
+          );
         }
         const { channelId } = target;
         const readOpts = buildActionOpts("read", target.teamId);
