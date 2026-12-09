@@ -382,3 +382,96 @@ it("rechecks the live reply operation at the final commit boundary", async () =>
   expect(beforeCommit).toHaveBeenCalledOnce();
   expect(fixture.read()).toEqual(before);
 });
+
+it("promotes an already-closed, fully-delivered pendingFinalDelivery with projection custody before persisting the next turn", async () => {
+  const fixture = await createFixture(true);
+  const priorIntentId = "a1fa7772-55dc-4932-a1bf-d21489425f8c";
+  const consumerId = "de5cc79274e8b0c74ddbc57ef1547408c7f2850aa38acc5ef6a7f8c3cc5dced6";
+  await runOutsideStoreWriterContext(() =>
+    fixture.replace({
+      ...fixture.context.activeSessionEntry!,
+      pendingFinalDelivery: {
+        kind: "transport-only",
+        createdAt: Date.now() - 60_000,
+        intentId: priorIntentId,
+        sourceRunId: "prior-run",
+        sourceGeneration: "prior-gen",
+        dispatchState: "closed",
+        dispatchClosure: "completed",
+        context: {
+          channel: "slack",
+          to: "channel:C0BJLAWS49H",
+          accountId: "fi-admin",
+          threadId: "1796672920.645759",
+        },
+        deliveries: [
+          {
+            id: "0f3b1349-c8a0-4b5d-a74a-83b186bac2fc",
+            state: "delivered",
+            receipt: {
+              platformMessageId: "F0CR6MW7Q6L",
+              resultCount: 8,
+              finalPlatformMessageId: "F0CR6MW7Q6L",
+            },
+          },
+        ],
+        projectionConsumers: [consumerId],
+      },
+    }),
+  );
+  fixture.context.activeSessionEntry = fixture.read();
+  fixture.context.execution.result.payloads = [{ text: "Astra is selected for this thread." }];
+
+  await expect(finalizeReplyAgentRun(fixture.context)).resolves.toMatchObject({
+    text: "Astra is selected for this thread.",
+  });
+
+  const stored = fixture.read();
+  expect(stored?.pendingFinalDelivery?.intentId).toBeDefined();
+  expect(stored?.pendingFinalDelivery?.intentId).not.toBe(priorIntentId);
+  expect(stored?.completedFinalDeliveries).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        intentId: priorIntentId,
+        sourceRunId: "prior-run",
+        sourceGeneration: "prior-gen",
+        projectionConsumers: [consumerId],
+      }),
+    ]),
+  );
+});
+
+it("still refuses replacement when a prior pendingFinalDelivery with projection custody is not closed and settled", async () => {
+  const fixture = await createFixture(true);
+  const priorIntentId = "b2fb8883-66ed-4043-b2cf-e32590536a9d";
+  const consumerId = "de5cc79274e8b0c74ddbc57ef1547408c7f2850aa38acc5ef6a7f8c3cc5dced6";
+  await runOutsideStoreWriterContext(() =>
+    fixture.replace({
+      ...fixture.context.activeSessionEntry!,
+      pendingFinalDelivery: {
+        kind: "transport-only",
+        createdAt: Date.now() - 60_000,
+        intentId: priorIntentId,
+        sourceRunId: "prior-run",
+        sourceGeneration: "prior-gen",
+        dispatchState: "closed",
+        dispatchClosure: "completed",
+        context: {
+          channel: "slack",
+          to: "channel:C0BJLAWS49H",
+          accountId: "fi-admin",
+          threadId: "1796672920.645759",
+        },
+        deliveries: [{ id: "unsettled-delivery", state: "queued" }],
+        projectionConsumers: [consumerId],
+      },
+    }),
+  );
+  fixture.context.activeSessionEntry = fixture.read();
+  fixture.context.execution.result.payloads = [{ text: "should not overwrite unsettled custody" }];
+
+  await expect(finalizeReplyAgentRun(fixture.context)).rejects.toThrow(
+    "Session replacement refused: native final projection custody is still outstanding",
+  );
+  expect(fixture.read()?.pendingFinalDelivery?.intentId).toBe(priorIntentId);
+});

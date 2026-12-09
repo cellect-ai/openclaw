@@ -20,6 +20,7 @@ import { markPostCompactionModelFailurePayload } from "./agent-runner-failure-re
 import { accountAgentTurnCompaction } from "./agent-runner-result-accounting.js";
 import { finalizeReplyAgentRun } from "./agent-runner-result.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
+import { promoteSettledClosedPendingFinalDelivery } from "./dispatch-from-config.pending-final.js";
 import { createFollowupRunner } from "./followup-runner.js";
 import { createGoalContinuationReturn } from "./goal-continuation.js";
 import {
@@ -289,6 +290,12 @@ async function executePreparedReplyAgentRunWithCompletion(
                 sessionKey,
                 storePath,
               },
+            });
+            await promoteSettledClosedPendingFinalDelivery({
+              agentId: followupRun.run.agentId,
+              storePath,
+              sessionKey,
+              sessionEntry: activeSessionEntry,
             });
             await recordPendingDelivery({
               text: hookFinalDeliveryText ?? "",

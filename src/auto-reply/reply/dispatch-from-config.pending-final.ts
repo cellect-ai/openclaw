@@ -1,4 +1,5 @@
 import { applySessionEntryOperation } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import type { InternalSessionEntry as SessionEntry } from "../../config/sessions/types.js";
 import { settlePendingFinalDelivery } from "../../infra/outbound/delivery-completion.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import {
@@ -99,4 +100,40 @@ export async function clearPendingFinalDeliveryAfterSuccess(
       workerGuard: {},
     },
   );
+}
+
+/**
+ * Promote an already-closed, fully-settled prior pendingFinalDelivery into
+ * completedFinalDeliveries (preserving projectionConsumers custody) before
+ * persisting a new turn's pendingFinalDelivery. Open or unsettled rows are
+ * left untouched so custody checks still fail closed.
+ */
+export async function promoteSettledClosedPendingFinalDelivery(params: {
+  agentId?: string;
+  storePath: string;
+  sessionKey: string;
+  sessionEntry?: Pick<SessionEntry, "sessionId" | "pendingFinalDelivery">;
+}): Promise<boolean> {
+  const entry = params.sessionEntry;
+  const pending = entry?.pendingFinalDelivery;
+  if (
+    !entry?.sessionId ||
+    !pending?.intentId ||
+    pending.dispatchState !== "closed" ||
+    !pending.deliveries?.length ||
+    !pending.deliveries.every(({ state }) => state === "delivered" || state === "suppressed")
+  ) {
+    return false;
+  }
+  await clearPendingFinalDeliveryAfterSuccess(
+    {
+      agentId: params.agentId,
+      storePath: params.storePath,
+      sessionKey: params.sessionKey,
+      sessionId: entry.sessionId,
+      intentId: pending.intentId,
+    },
+    { preserveActivity: true },
+  );
+  return true;
 }
