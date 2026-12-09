@@ -65,6 +65,8 @@ const STORAGE_FAILURE_COPY: Record<GatewayStorageFailure, string> = {
     "This conversation changed while OpenClaw was working. Check its latest messages before continuing.",
   session_actor_reconciliation:
     "OpenClaw couldn't confirm the last update to this conversation. Some work may have been saved. Wait for current work to finish, then reopen the conversation and check its history before trying again. If it still fails, restart OpenClaw.",
+  final_projection_custody:
+    "OpenClaw is waiting for an earlier reply's delivery receipt to finish settling before updating this thread. Ask the operator to inspect pending deliveries with `openclaw deliveries` before retrying.",
   "57014":
     "PostgreSQL canceled a database operation or its statement timed out. Check the conversation for completed work before trying again. If it happens again, ask the operator to check PostgreSQL timeouts and server activity.",
 };

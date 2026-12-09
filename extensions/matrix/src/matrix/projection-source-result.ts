@@ -134,7 +134,14 @@ export async function prepareMatrixSourceResult(event: unknown): Promise<void> {
       ),
     ),
   ].toSorted();
-  if (client.status === "ready") {
+  const nativeFinal = host.nativeFinal;
+  const hasValidNativeFinal = Boolean(
+    nativeFinal &&
+    nativeFinal.sourceRunId === host.runId &&
+    nativeFinal.sourceGeneration === owner.generation &&
+    nativeFinal.sessionKey === host.sessionKey,
+  );
+  if (client.status === "ready" && hasValidNativeFinal) {
     requireReplyPublicationReceipt(event);
   }
   if (actorIds.length > 32) {
@@ -174,17 +181,11 @@ export async function prepareMatrixSourceResult(event: unknown): Promise<void> {
     if (!publication) {
       continue;
     }
+    if (!hasValidNativeFinal || !nativeFinal)
+      throw new Error("Matrix source final has no exact native delivery plan");
     // Hook failures cannot relinquish source custody: require the durable receipt
     // before attempting the owning reference write, so missing storage blocks ACK.
     requireReplyPublicationReceipt(event);
-    const nativeFinal = host.nativeFinal;
-    if (
-      !nativeFinal ||
-      nativeFinal.sourceRunId !== host.runId ||
-      nativeFinal.sourceGeneration !== owner.generation ||
-      nativeFinal.sessionKey !== host.sessionKey
-    )
-      throw new Error("Matrix source final has no exact native delivery plan");
     const reference: Reference = {
       version: 2,
       publicationId: host.publicationId,

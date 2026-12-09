@@ -271,3 +271,15 @@ it("gives compacted-history recovery guidance for structured and terminal item c
   }
   expect(renderRecordedAssistantFailureCopy({ errorMessage: expected })).toBe(expected);
 });
+
+it("reports pending final projection custody distinctly from a database disconnect", () => {
+  const custody = {
+    errorCode: "unavailable",
+    errorType: "SqliteWorkerError",
+    errorMessage:
+      "Session replacement refused: native final projection custody is still outstanding",
+  };
+  const copy = renderRecordedAssistantFailureCopy(custody);
+  expect(copy).toContain("delivery receipt to finish settling");
+  expect(copy).not.toContain("database connection was lost");
+});

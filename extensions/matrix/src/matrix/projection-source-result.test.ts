@@ -605,4 +605,11 @@ describe("durable exact source-result rendezvous", () => {
       assertRetired,
     );
   });
+  it("does not mark receiptRequired when nativeFinal is missing", async () => {
+    m.host.mockReturnValue({ ...host, nativeFinal: undefined });
+    await expect(prepareMatrixSourceResult({})).rejects.toThrow(
+      "Matrix source final has no exact native delivery plan",
+    );
+    expect(m.requireReceipt).not.toHaveBeenCalled();
+  });
 });
