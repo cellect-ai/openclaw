@@ -295,6 +295,42 @@ describe("Matrix requester Slack identity capability", () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
+    it("refuses when the owning instance is disposed during the Fi request", async () => {
+      const hookOwner = fixture();
+      const slackFacing = fixture();
+      fetchMock.mockResolvedValueOnce(response(admitted()));
+      await hookOwner.admit();
+      let complete!: (reply: Response) => void;
+      fetchMock.mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            complete = resolve;
+          }),
+      );
+      const pending = slackFacing.resolveSender(requester);
+      hookOwner.disposeRuntime();
+      complete(response(admitted()));
+      await expect(pending).resolves.toBeUndefined();
+    });
+
+    it("refuses when the owning instance's turn settles during the Fi request", async () => {
+      const hookOwner = fixture();
+      const slackFacing = fixture();
+      fetchMock.mockResolvedValueOnce(response(admitted()));
+      await hookOwner.admit();
+      let complete!: (reply: Response) => void;
+      fetchMock.mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            complete = resolve;
+          }),
+      );
+      const pending = slackFacing.resolveSender(requester);
+      await hookOwner.retire();
+      complete(response(admitted()));
+      await expect(pending).resolves.toBeUndefined();
+    });
+
     it("refuses when Fi denies the mapping for a peer instance's turn", async () => {
       const hookOwner = fixture();
       const slackFacing = fixture();

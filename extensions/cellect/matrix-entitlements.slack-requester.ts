@@ -18,18 +18,34 @@ export type MatrixRequesterTurnSource = {
   ) => Promise<AuthorizationFailure | undefined>;
 };
 
-const SOURCES_KEY = Symbol.for("openclaw.cellect.matrix-requester-turn-sources");
+// Versioned: a reloaded build must not call an older build's authorize contract.
+const SOURCES_KEY = Symbol.for("openclaw.cellect.matrix-requester-turn-sources.v1");
 
 /**
  * Every live cellect instance in this process. The gateway can hold more than
  * one plugin load: the instance whose hooks admitted a Matrix turn is not
  * always the one registered in the Slack plugin's runtime-context registry.
  * Looking only at the registering instance's own turns made every Fi-chat
- * Slack read fail with no_matching_turn (activeTurns: 0).
+ * Slack read fail with no_matching_turn (activeTurns: 0). Weak references let
+ * a plugin load that is dropped without disposal be collected.
  */
-function liveSources(): Set<MatrixRequesterTurnSource> {
-  const holder = globalThis as { [SOURCES_KEY]?: Set<MatrixRequesterTurnSource> };
+function liveSourceRefs(): Set<WeakRef<MatrixRequesterTurnSource>> {
+  const holder = globalThis as { [SOURCES_KEY]?: Set<WeakRef<MatrixRequesterTurnSource>> };
   return (holder[SOURCES_KEY] ??= new Set());
+}
+
+function liveSources(): MatrixRequesterTurnSource[] {
+  const refs = liveSourceRefs();
+  const live: MatrixRequesterTurnSource[] = [];
+  for (const ref of refs) {
+    const source = ref.deref();
+    if (source) {
+      live.push(source);
+    } else {
+      refs.delete(ref);
+    }
+  }
+  return live;
 }
 
 /**
@@ -69,6 +85,7 @@ export function createMatrixRequesterSlackIdentity(own: MatrixRequesterTurnSourc
               accountId: requester.accountId,
               outcome: "denied",
               reason: "ambiguous_turn",
+              instances: sources.length,
             });
             return undefined;
           }
@@ -83,7 +100,7 @@ export function createMatrixRequesterSlackIdentity(own: MatrixRequesterTurnSourc
         outcome: "denied",
         reason: "no_matching_turn",
         activeTurns,
-        instances: sources.size,
+        instances: sources.length,
         ownTurns: own.turns.size,
       });
       return undefined;
@@ -101,7 +118,7 @@ export function createMatrixRequesterSlackIdentity(own: MatrixRequesterTurnSourc
     });
     const allowed =
       !failure &&
-      sources.has(source) &&
+      liveSources().includes(source) &&
       source.turns.get(runId) === turn &&
       turn.admitted &&
       !turn.settled &&
@@ -135,6 +152,7 @@ export function createMatrixRequesterSlackIdentity(own: MatrixRequesterTurnSourc
       accountId: turn.accountId,
       outcome: "resolved",
       turnOwner: source === own ? "self" : "peer_instance",
+      instances: sources.length,
     });
     return senderId;
   };
@@ -146,16 +164,17 @@ export function registerMatrixRequesterSlackIdentity(
   api: OpenClawPluginApi,
   own: MatrixRequesterTurnSource,
 ): { dispose: () => void } {
-  const sources = liveSources();
-  sources.add(own);
   const lease = api.runtime.channel?.runtimeContexts?.register({
     channelId: "matrix",
     capability: "requester-slack-identity",
     context: createMatrixRequesterSlackIdentity(own),
   });
+  // Join only after registration succeeded, so every member has a dispose path.
+  const ref = new WeakRef(own);
+  liveSourceRefs().add(ref);
   return {
     dispose: () => {
-      sources.delete(own);
+      liveSourceRefs().delete(ref);
       lease?.dispose();
     },
   };
