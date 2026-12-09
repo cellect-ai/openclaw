@@ -450,4 +450,28 @@ describe("runtimeContexts", () => {
     expectWatcherEvents(goodWatcher, "registered", "unregistered");
     unsubscribe();
   });
+
+  it("prefers live donor runtime contexts over local shadow registrations without mutating the donor on dispose", () => {
+    const donor = createRuntimeChannel().runtimeContexts;
+    const secondary = createRuntimeChannel({
+      runtimeContextsDonor: () => donor,
+    }).runtimeContexts;
+    const key = { channelId: "matrix", capability: "requester-slack-identity" };
+    const localOnlyKey = { channelId: "matrix", capability: "local-only" };
+
+    const donorLease = donor.register({ ...key, context: { source: "live-gateway" } });
+    const shadowLease = secondary.register({ ...key, context: { source: "empty-shadow" } });
+    const localLease = secondary.register({ ...localOnlyKey, context: { source: "local" } });
+
+    expect(secondary.get(key)).toEqual({ source: "live-gateway" });
+    expect(secondary.get(localOnlyKey)).toEqual({ source: "local" });
+
+    shadowLease.dispose();
+    expect(donor.get(key)).toEqual({ source: "live-gateway" });
+    expect(secondary.get(key)).toEqual({ source: "live-gateway" });
+
+    donorLease.dispose();
+    expect(secondary.get(key)).toBeUndefined();
+    localLease.dispose();
+  });
 });

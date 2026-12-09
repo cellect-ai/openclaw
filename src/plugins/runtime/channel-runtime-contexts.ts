@@ -39,8 +39,11 @@ function normalizeRuntimeContextKey(params: ChannelRuntimeContextKey): {
   };
 }
 
-export function createChannelRuntimeContextRegistry(): ChannelRuntimeContextRegistry {
+export function createChannelRuntimeContextRegistry(options?: {
+  donor?: () => ChannelRuntimeContextRegistry | undefined;
+}): ChannelRuntimeContextRegistry {
   const runtimeContexts = new Map<string, StoredRuntimeContext>();
+  let readingDonor = false;
   const runtimeContextWatchers = new Set<{
     filter: {
       channelId?: string;
@@ -72,7 +75,7 @@ export function createChannelRuntimeContextRegistry(): ChannelRuntimeContextRegi
       }
     }
   };
-  return {
+  const registry: ChannelRuntimeContextRegistry = {
     register: (params) => {
       const normalized = normalizeRuntimeContextKey(params);
       if (!normalized || params.abortSignal?.aborted) {
@@ -114,6 +117,20 @@ export function createChannelRuntimeContextRegistry(): ChannelRuntimeContextRegi
       if (!normalized) {
         return undefined;
       }
+      if (!readingDonor && options?.donor) {
+        readingDonor = true;
+        try {
+          const donor = options.donor();
+          if (donor && donor !== registry) {
+            const inherited = donor.get(params);
+            if (inherited !== undefined) {
+              return inherited as never;
+            }
+          }
+        } finally {
+          readingDonor = false;
+        }
+      }
       return runtimeContexts.get(normalized.mapKey)?.context as never;
     },
     watch: (params) => {
@@ -133,4 +150,5 @@ export function createChannelRuntimeContextRegistry(): ChannelRuntimeContextRegi
       };
     },
   };
+  return registry;
 }

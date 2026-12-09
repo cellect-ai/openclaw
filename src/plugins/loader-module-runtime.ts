@@ -21,8 +21,9 @@ import {
   type PluginRegistryInspectionResources,
 } from "./registry-inspection-resources.js";
 import { isPluginRegistryRetired } from "./registry-lifecycle.js";
+import { getPluginRegistryRuntime } from "./registry-runtime-binding.js";
 import type { PluginRecord, PluginRegistry } from "./registry-types.js";
-import { withPluginRegistrationContext } from "./runtime.js";
+import { getActivePluginRegistry, withPluginRegistrationContext } from "./runtime.js";
 import { prepareGatewayContextBindingOwner } from "./runtime/gateway-context-binding-owner.js";
 import {
   bindGatewayContextResolver,
@@ -139,6 +140,47 @@ export function createDeferredGatewayNodesRuntime(runtime: PluginRuntime): Plugi
     list: (...args) => runtime.nodes.list(...args),
     invoke: (...args) => runtime.nodes.invoke(...args),
     openDuplex: (...args) => runtime.nodes.openDuplex(...args),
+  };
+}
+
+export function createBorrowedGatewayRuntimeOptions(params: {
+  shouldActivate: boolean;
+  borrowedGatewayRuntime?: PluginRuntime;
+  usesProcessEnv: boolean;
+  getSelfRuntime: () => PluginRuntime | undefined;
+  runtimeOptions?: CreatePluginRuntimeOptions;
+  defaultModelAuth: PluginRuntime["modelAuth"];
+  defaultModelConfig: PluginRuntime["modelConfig"];
+}): CreatePluginRuntimeOptions {
+  const subagent = params.borrowedGatewayRuntime
+    ? createDeferredGatewaySubagentRuntime(params.borrowedGatewayRuntime)
+    : undefined;
+  const nodes = params.borrowedGatewayRuntime
+    ? createDeferredGatewayNodesRuntime(params.borrowedGatewayRuntime)
+    : undefined;
+  const channelRuntimeContextsDonor =
+    !params.shouldActivate && params.usesProcessEnv
+      ? () => {
+          const self = params.getSelfRuntime();
+          const donor =
+            params.borrowedGatewayRuntime ??
+            (() => {
+              const active = getActivePluginRegistry();
+              return active && !isPluginRegistryRetired(active)
+                ? getPluginRegistryRuntime(active)
+                : undefined;
+            })();
+          return donor && donor !== self ? donor.channel.runtimeContexts : undefined;
+        }
+      : undefined;
+  return {
+    ...params.runtimeOptions,
+    modelAuth: params.runtimeOptions?.modelAuth ?? { ...params.defaultModelAuth },
+    modelConfig: params.runtimeOptions?.modelConfig ?? { ...params.defaultModelConfig },
+    subagent: params.runtimeOptions?.subagent ?? subagent,
+    nodes: params.runtimeOptions?.nodes ?? nodes,
+    channelRuntimeContextsDonor:
+      params.runtimeOptions?.channelRuntimeContextsDonor ?? channelRuntimeContextsDonor,
   };
 }
 

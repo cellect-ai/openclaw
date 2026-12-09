@@ -386,6 +386,7 @@ export type CreatePluginRuntimeOptions = {
   /** Native policy facades avoid re-evaluating SDK dependencies during registration. */
   modelAuth?: PluginRuntime["modelAuth"];
   modelConfig?: PluginRuntime["modelConfig"];
+  channelRuntimeContextsDonor?: () => PluginRuntime["channel"]["runtimeContexts"] | undefined;
   allowGatewaySubagentBinding?: boolean;
 };
 

@@ -260,6 +260,7 @@ const runChannelTurn = ((params: Parameters<typeof runChannelTurnCore>[0]) =>
 
 export function createRuntimeChannel(options?: {
   dispatchReplyFromConfig?: typeof dispatchLowLevelChannelReplyFromConfig;
+  runtimeContextsDonor?: () => PluginRuntime["channel"]["runtimeContexts"] | undefined;
 }): PluginRuntime["channel"] {
   const runInbound = <TRaw, TResult>(
     params: PublicChannelTurnParams<TRaw, TResult, ChannelTurnDeliveryAdapter>,
@@ -402,7 +403,9 @@ export function createRuntimeChannel(options?: {
       setIdleTimeoutBySessionKey: setChannelConversationBindingIdleTimeoutBySessionKey,
       setMaxAgeBySessionKey: setChannelConversationBindingMaxAgeBySessionKey,
     },
-    runtimeContexts: createChannelRuntimeContextRegistry(),
+    runtimeContexts: createChannelRuntimeContextRegistry(
+      options?.runtimeContextsDonor ? { donor: options.runtimeContextsDonor } : undefined,
+    ),
   } satisfies PluginRuntime["channel"];
 
   return channelRuntime;
