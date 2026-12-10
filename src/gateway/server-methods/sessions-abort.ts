@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   hasNonEmptyString,
@@ -316,309 +317,88 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       stopActorAdmission?.assertCurrent,
     ]);
     const stopActor = stopActorAdmission?.actor;
-    try {
-      assertAbortCurrent();
-      if (stopActor && p.clearQueued) {
-        respondError(
-          respond,
-          ErrorCodes.INVALID_REQUEST,
-          "Conversation Stop preserves queued input; remove input through its owner.",
-        );
-        return;
-      }
-      const preservePendingInputs = stopActor ? (true as const) : undefined;
-      const persistSessionAbort = createSessionAbortPersistence({
-        stopActor,
-        assertCurrent: assertAbortCurrent,
-        sessionKey: canonicalKey,
-        agentId: targetAgentId,
-        lifecycleRevision,
-        lifecycleGeneration,
-        startedAt: sessionEntry?.startedAt,
-      });
-      const stopHookContext = {
-        sessionKey: canonicalKey,
-        sessionEntry,
-        sessionId: sessionEntry?.sessionId,
-        commandSource: "gateway:sessions.abort",
-        senderId: requester.deviceId ?? requester.connId,
-      };
-      // Controller-backed runs must keep the requester checks and lifecycle cleanup below.
-      if (
-        embeddedRun &&
-        !activeRun &&
-        (!requestedRunId || !getRpcSourceForGateway(requestedRunId, context.resolveGatewayContext))
-      ) {
-        let parentStatus: ReturnType<ActiveEmbeddedRunOwner["stop"]> = "unchanged";
-        let descendants: Awaited<ReturnType<typeof abortControlledSubagents>> | undefined;
-        const { aborted } = await stopSession({
-          preservePendingInputs,
-          source: "client-run",
-          capture: captureSessionControllerStop({}),
-          assertCurrent: assertAbortCurrent,
-          reason: "rpc",
-          hookContext: stopHookContext,
-          externalParent: {
-            stop: () => {
-              assertAbortCurrent();
-              parentStatus = embeddedRun.stop(stopActor);
-              return parentStatus;
-            },
-            settled: embeddedRun.waitForSettlement(),
-          },
-          stopChildren: async (applyParentStop) => {
-            descendants = await abortControlledSubagents({
-              preservePendingInputs,
-              cfg,
-              sessionKey: embeddedRun.sessionKey ?? canonicalKey,
-              agentId: targetAgentId,
-              requesterTurnRunId: embeddedRun.runId,
-              sessionId: embeddedRun.sessionId,
-              lifecycleRevision:
-                sessionEntry?.sessionId === embeddedRun.sessionId ? lifecycleRevision : undefined,
-              assertCurrent: assertAbortCurrent,
-              beforeKill: applyParentStop,
-              stopSource: "client-run",
-            });
-            return {
-              stopped: descendants?.killed ?? 0,
-              failed: descendants?.status === "error" ? descendants.failed : 0,
-            };
-          },
-          continueChildStop: () => parentStatus === "aborted",
-        }).completed;
-        if (aborted) {
-          await persistSessionAbort(embeddedRun);
-        }
-        const error = descendantAbortError(descendants, "Parent run");
-        if (error) {
-          respond(false, undefined, error);
-        } else {
-          respond(true, sessionAbortResult(aborted ? embeddedRun.runId : null, aborted));
-        }
-        if (aborted) {
-          emitSessionsChanged(context, {
-            sessionKey: canonicalKey,
-            agentId: targetAgentId,
-            reason: "abort",
-          });
-        }
-        return;
-      }
-      // Snapshot before abort can remove controllers. Agent run IDs are idempotency
-      // keys, so preserve their dedupe namespace instead of colliding with chat.send.
-      const persistedSessionId = sessionEntry?.sessionId;
-      const abortTarget = loadedSession
-        ? captureSessionTarget({
-            storeScope: loadedSession.storePath,
-            sessionKey: canonicalKey,
-            aliases: [key, abortSessionKey, ...(requestedKeyAliases ?? [])],
-            agentId: targetAgentId,
-            incarnation: persistedSessionId,
-          })
-        : activeRun?.input.target;
-      const preAbortRuns = new Map(
-        abortTarget
-          ? listRpcSourceEntriesForTarget(abortTarget).filter(([, ref]) =>
-              matchesGateway(ref.input),
-            )
-          : [],
+    if (stopActorAdmission) {
+      stopActorDisposers.getStore()?.push(() => stopActorAdmission.dispose());
+    }
+    assertAbortCurrent();
+    if (stopActor && p.clearQueued) {
+      respondError(
+        respond,
+        ErrorCodes.INVALID_REQUEST,
+        "Conversation Stop preserves queued input; remove input through its owner.",
       );
-      const preAbortDedupe = new Map(context.dedupe);
-      const preAbortSessions = new Map(
-        [...preAbortRuns].map(([runId, entry]) => [
-          runId,
-          captureAgentJobSession({
-            ...getRpcSourceIdentity(entry),
-            lifecycleGeneration: getRpcSourceLifecycleGeneration(entry),
-          }),
-        ]),
-      );
-      let abortedRunIds: string[] = [];
-      let aborted = false;
-      let chatAbortSucceeded = false;
-      let failedResponse: Parameters<typeof respond> | undefined;
-      let responseMeta: Record<string, unknown> | undefined;
-      const capturedSessionEmbeddedRun = persistedSessionId
-        ? resolveActiveEmbeddedRunOwner(persistedSessionId)
-        : undefined;
-      const sessionEmbeddedRun =
-        !narrow ||
-        (capturedSessionEmbeddedRun &&
-          capturedSessionEmbeddedRun.sessionId === requiredSessionId &&
-          (capturedSessionEmbeddedRun.sessionKey === key ||
-            capturedSessionEmbeddedRun.sessionKey === canonicalKey))
-          ? capturedSessionEmbeddedRun
-          : undefined;
-      const yieldedRunId =
-        typeof sessionEntry?.lifecycleRunId === "string" ? sessionEntry.lifecycleRunId : undefined;
-      const nativeYieldedCandidate =
-        !requestedRunId &&
-        yieldedRunId &&
-        !preAbortRuns.has(yieldedRunId) &&
-        sessionEntry?.status === undefined &&
-        Number.isFinite(sessionEntry?.endedAt) &&
-        sessionEntry?.pendingFinalDelivery === undefined &&
-        sessionEntry
-          ? {
-              runId: yieldedRunId,
-              sessionId: sessionEntry.sessionId,
-              startedAtMs: sessionEntry.startedAt,
-            }
-          : undefined;
-      let nativeYieldedParent: typeof nativeYieldedCandidate;
-      const settleAbortPersistence = async (runIds: readonly string[], stopSucceeded: boolean) => {
-        await Promise.all(
-          runIds.flatMap((runId) => {
-            const entry = preAbortRuns.get(runId);
-            return entry ? [waitForChatAbortTerminalPersistence(entry)] : [];
-          }),
-        );
-        if (aborted && sessionEmbeddedRun && !preAbortRuns.has(sessionEmbeddedRun.runId)) {
-          await persistSessionAbort(sessionEmbeddedRun);
-        }
-        if (
-          stopSucceeded &&
-          !requestedRunId &&
-          persistedSessionId &&
-          (p.clearQueued === true || canonicalKey === "global") &&
-          !preservePendingInputs
-        ) {
-          assertAbortCurrent();
-          await retireSessionMcpRuntime({
-            sessionId: persistedSessionId,
-            reason: "session-stop",
-          });
-        }
-        if (nativeYieldedParent) {
-          await persistSessionAbort(nativeYieldedParent, true);
-        }
-      };
-      const dormantAbort = abortDormantSubagentSession({
-        stopActor,
+      return;
+    }
+    const preservePendingInputs = stopActor ? (true as const) : undefined;
+    const persistSessionAbort = createSessionAbortPersistence({
+      stopActor,
+      assertCurrent: assertAbortCurrent,
+      sessionKey: canonicalKey,
+      agentId: targetAgentId,
+      lifecycleRevision,
+      lifecycleGeneration,
+      startedAt: sessionEntry?.startedAt,
+    });
+    const stopHookContext = {
+      sessionKey: canonicalKey,
+      sessionEntry,
+      sessionId: sessionEntry?.sessionId,
+      commandSource: "gateway:sessions.abort",
+      senderId: requester.deviceId ?? requester.connId,
+    };
+    // Controller-backed runs must keep the requester checks and lifecycle cleanup below.
+    if (
+      embeddedRun &&
+      !activeRun &&
+      (!requestedRunId || !getRpcSourceForGateway(requestedRunId, context.resolveGatewayContext))
+    ) {
+      let parentStatus: ReturnType<ActiveEmbeddedRunOwner["stop"]> = "unchanged";
+      let descendants: Awaited<ReturnType<typeof abortControlledSubagents>> | undefined;
+      const { aborted } = await stopSession({
         preservePendingInputs,
-        context,
-        sessionKey: canonicalKey,
-        sessionKeyAliases: [key, ...(requestedKeyAliases ?? [])],
-        agentId: targetAgentId,
-        sessionId: persistedSessionId,
-        requiredSessionId,
-        session: loadedSession ? { ok: true, value: loadedSession } : undefined,
-        defaultAgentId: stableTargetOwner,
-        runId: requestedRunId,
-        stopReason: "rpc",
-        userInitiated: p.userInitiated,
-        requester,
-        stopSource: requestedRunId ? "client-run" : "client-session",
-        hookContext: stopHookContext,
+        source: "client-run",
+        capture: captureSessionControllerStop({}),
         assertCurrent: assertAbortCurrent,
-      });
-      if (dormantAbort) {
-        const result = await dormantAbort;
-        await settleAbortPersistence(result.ok ? result.value.runIds : [], result.ok);
-        if (!result.ok) {
-          respond(false, undefined, result.error);
-        } else {
-          respond(
-            true,
-            sessionAbortResult(result.value.runIds[0] ?? null, result.value.aborted),
-            undefined,
-            undefined,
-          );
-        }
-        return;
-      }
-      await handleChatAbortRequestWithLifecycle(
-        bindGatewayRequestHandlerMutationAuthority(
-          options,
-          {
-            ...options,
-            params: {
-              sessionKey: abortSessionKey,
-              runId: requestedRunId,
-              agentId: targetAgentId,
-              ...(p.userInitiated ? { userInitiated: true } : {}),
-            },
-            respond: (ok, payload, error, meta) => {
-              if (!ok) {
-                failedResponse = [ok, payload, error, meta];
-                return;
-              }
-              chatAbortSucceeded = true;
-              responseMeta = meta;
-              const result = asOptionalObjectRecord(payload);
-              const runIds = Array.isArray(result?.runIds)
-                ? result.runIds.filter(hasNonEmptyString)
-                : [];
-              const firstAbortedRunId = runIds[0] ?? null;
-              abortedRunIds = runIds;
-              aborted = firstAbortedRunId !== null || result?.aborted === true;
-              const workerOnly = Boolean(workerRunTarget && !activeRun);
-              const embeddedOnly =
-                firstAbortedRunId !== null && !preAbortRuns.has(firstAbortedRunId);
-              if (firstAbortedRunId && !workerOnly && !embeddedOnly) {
-                const endedAt = Date.now();
-                const runKind = preAbortRuns.get(firstAbortedRunId)?.adapter.kind;
-                const dedupePrefix = runKind === "agent" ? "agent" : "chat";
-                const dedupeKey = `${dedupePrefix}:${firstAbortedRunId}`;
-                // Nested cancellation can yield after the old controller ends. A new
-                // receipt owns its outcome; this supplemental timeout must not replace it.
-                if (context.dedupe.get(dedupeKey) !== preAbortDedupe.get(dedupeKey)) {
-                  return;
-                }
-                setGatewayDedupeEntry({
-                  dedupe: context.dedupe,
-                  key: dedupeKey,
-                  session: preAbortSessions.get(firstAbortedRunId),
-                  entry: {
-                    ts: endedAt,
-                    ok: true,
-                    payload: {
-                      status: "timeout",
-                      runId: firstAbortedRunId,
-                      agentId: targetAgentId,
-                      stopReason: "rpc",
-                      ...(stopActor ? { stopActor } : {}),
-                      endedAt,
-                    },
-                  },
-                });
-              }
-            },
+        reason: "rpc",
+        hookContext: stopHookContext,
+        externalParent: {
+          stop: () => {
+            assertAbortCurrent();
+            parentStatus = embeddedRun.stop(stopActor);
+            return parentStatus;
           },
-          undefined,
-        ),
-        {
-          ...(!requestedRunId ? { cascadeDescendants: true as const } : {}),
-          stopActor,
-          preservePendingInputs,
-          yieldedRequesterRunId: nativeYieldedCandidate?.runId,
-          hookContext: stopHookContext,
-          onDescendantsCancelled: (result) => {
-            if (
-              nativeYieldedCandidate &&
-              result.cancelledRequesters.some(
-                (fact) =>
-                  fact.agentId === targetAgentId &&
-                  fact.sessionKey === canonicalKey &&
-                  fact.sessionId === nativeYieldedCandidate.sessionId &&
-                  fact.lifecycleRevision === lifecycleRevision &&
-                  fact.requesterTurnRunId === nativeYieldedCandidate.runId,
-              )
-            ) {
-              nativeYieldedParent = nativeYieldedCandidate;
-            }
-          },
+          settled: embeddedRun.waitForSettlement(),
         },
-      );
-      await settleAbortPersistence(abortedRunIds, chatAbortSucceeded);
-      if (!chatAbortSucceeded) {
-        if (failedResponse) {
-          respond(...failedResponse);
-        }
-        return;
+        stopChildren: async (applyParentStop) => {
+          descendants = await abortControlledSubagents({
+            preservePendingInputs,
+            cfg,
+            sessionKey: embeddedRun.sessionKey ?? canonicalKey,
+            agentId: targetAgentId,
+            requesterTurnRunId: embeddedRun.runId,
+            sessionId: embeddedRun.sessionId,
+            lifecycleRevision:
+              sessionEntry?.sessionId === embeddedRun.sessionId ? lifecycleRevision : undefined,
+            assertCurrent: assertAbortCurrent,
+            beforeKill: applyParentStop,
+            stopSource: "client-run",
+          });
+          return {
+            stopped: descendants?.killed ?? 0,
+            failed: descendants?.status === "error" ? descendants.failed : 0,
+          };
+        },
+        continueChildStop: () => parentStatus === "aborted",
+      }).completed;
+      if (aborted) {
+        await persistSessionAbort(embeddedRun);
       }
-      respond(true, sessionAbortResult(abortedRunIds[0] ?? null, aborted), undefined, responseMeta);
+      const error = descendantAbortError(descendants, "Parent run");
+      if (error) {
+        respond(false, undefined, error);
+      } else {
+        respond(true, sessionAbortResult(aborted ? embeddedRun.runId : null, aborted));
+      }
       if (aborted) {
         emitSessionsChanged(context, {
           sessionKey: canonicalKey,
@@ -626,8 +406,243 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
           reason: "abort",
         });
       }
-    } finally {
-      stopActorAdmission?.dispose();
+      return;
+    }
+    // Snapshot before abort can remove controllers. Agent run IDs are idempotency
+    // keys, so preserve their dedupe namespace instead of colliding with chat.send.
+    const persistedSessionId = sessionEntry?.sessionId;
+    const abortTarget = loadedSession
+      ? captureSessionTarget({
+          storeScope: loadedSession.storePath,
+          sessionKey: canonicalKey,
+          aliases: [key, abortSessionKey, ...(requestedKeyAliases ?? [])],
+          agentId: targetAgentId,
+          incarnation: persistedSessionId,
+        })
+      : activeRun?.input.target;
+    const preAbortRuns = new Map(
+      abortTarget
+        ? listRpcSourceEntriesForTarget(abortTarget).filter(([, ref]) =>
+            matchesGateway(ref.input),
+          )
+        : [],
+    );
+    const preAbortDedupe = new Map(context.dedupe);
+    const preAbortSessions = new Map(
+      [...preAbortRuns].map(([runId, entry]) => [
+        runId,
+        captureAgentJobSession({
+          ...getRpcSourceIdentity(entry),
+          lifecycleGeneration: getRpcSourceLifecycleGeneration(entry),
+        }),
+      ]),
+    );
+    let abortedRunIds: string[] = [];
+    let aborted = false;
+    let chatAbortSucceeded = false;
+    let failedResponse: Parameters<typeof respond> | undefined;
+    let responseMeta: Record<string, unknown> | undefined;
+    const capturedSessionEmbeddedRun = persistedSessionId
+      ? resolveActiveEmbeddedRunOwner(persistedSessionId)
+      : undefined;
+    const sessionEmbeddedRun =
+      !narrow ||
+      (capturedSessionEmbeddedRun &&
+        capturedSessionEmbeddedRun.sessionId === requiredSessionId &&
+        (capturedSessionEmbeddedRun.sessionKey === key ||
+          capturedSessionEmbeddedRun.sessionKey === canonicalKey))
+        ? capturedSessionEmbeddedRun
+        : undefined;
+    const yieldedRunId =
+      typeof sessionEntry?.lifecycleRunId === "string" ? sessionEntry.lifecycleRunId : undefined;
+    const nativeYieldedCandidate =
+      !requestedRunId &&
+      yieldedRunId &&
+      !preAbortRuns.has(yieldedRunId) &&
+      sessionEntry?.status === undefined &&
+      Number.isFinite(sessionEntry?.endedAt) &&
+      sessionEntry?.pendingFinalDelivery === undefined &&
+      sessionEntry
+        ? {
+            runId: yieldedRunId,
+            sessionId: sessionEntry.sessionId,
+            startedAtMs: sessionEntry.startedAt,
+          }
+        : undefined;
+    let nativeYieldedParent: typeof nativeYieldedCandidate;
+    const settleAbortPersistence = async (runIds: readonly string[], stopSucceeded: boolean) => {
+      await Promise.all(
+        runIds.flatMap((runId) => {
+          const entry = preAbortRuns.get(runId);
+          return entry ? [waitForChatAbortTerminalPersistence(entry)] : [];
+        }),
+      );
+      if (aborted && sessionEmbeddedRun && !preAbortRuns.has(sessionEmbeddedRun.runId)) {
+        await persistSessionAbort(sessionEmbeddedRun);
+      }
+      if (
+        stopSucceeded &&
+        !requestedRunId &&
+        persistedSessionId &&
+        (p.clearQueued === true || canonicalKey === "global") &&
+        !preservePendingInputs
+      ) {
+        assertAbortCurrent();
+        await retireSessionMcpRuntime({
+          sessionId: persistedSessionId,
+          reason: "session-stop",
+        });
+      }
+      if (nativeYieldedParent) {
+        await persistSessionAbort(nativeYieldedParent, true);
+      }
+    };
+    const dormantAbort = abortDormantSubagentSession({
+      stopActor,
+      preservePendingInputs,
+      context,
+      sessionKey: canonicalKey,
+      sessionKeyAliases: [key, ...(requestedKeyAliases ?? [])],
+      agentId: targetAgentId,
+      sessionId: persistedSessionId,
+      requiredSessionId,
+      session: loadedSession ? { ok: true, value: loadedSession } : undefined,
+      defaultAgentId: stableTargetOwner,
+      runId: requestedRunId,
+      stopReason: "rpc",
+      userInitiated: p.userInitiated,
+      requester,
+      stopSource: requestedRunId ? "client-run" : "client-session",
+      hookContext: stopHookContext,
+      assertCurrent: assertAbortCurrent,
+    });
+    if (dormantAbort) {
+      const result = await dormantAbort;
+      await settleAbortPersistence(result.ok ? result.value.runIds : [], result.ok);
+      if (!result.ok) {
+        respond(false, undefined, result.error);
+      } else {
+        respond(
+          true,
+          sessionAbortResult(result.value.runIds[0] ?? null, result.value.aborted),
+          undefined,
+          undefined,
+        );
+      }
+      return;
+    }
+    await handleChatAbortRequestWithLifecycle(
+      bindGatewayRequestHandlerMutationAuthority(
+        options,
+        {
+          ...options,
+          params: {
+            sessionKey: abortSessionKey,
+            runId: requestedRunId,
+            agentId: targetAgentId,
+            ...(p.userInitiated ? { userInitiated: true } : {}),
+          },
+          respond: (ok, payload, error, meta) => {
+            if (!ok) {
+              failedResponse = [ok, payload, error, meta];
+              return;
+            }
+            chatAbortSucceeded = true;
+            responseMeta = meta;
+            const result = asOptionalObjectRecord(payload);
+            const runIds = Array.isArray(result?.runIds)
+              ? result.runIds.filter(hasNonEmptyString)
+              : [];
+            const firstAbortedRunId = runIds[0] ?? null;
+            abortedRunIds = runIds;
+            aborted = firstAbortedRunId !== null || result?.aborted === true;
+            const workerOnly = Boolean(workerRunTarget && !activeRun);
+            const embeddedOnly =
+              firstAbortedRunId !== null && !preAbortRuns.has(firstAbortedRunId);
+            if (firstAbortedRunId && !workerOnly && !embeddedOnly) {
+              const endedAt = Date.now();
+              const runKind = preAbortRuns.get(firstAbortedRunId)?.adapter.kind;
+              const dedupePrefix = runKind === "agent" ? "agent" : "chat";
+              const dedupeKey = `${dedupePrefix}:${firstAbortedRunId}`;
+              // Nested cancellation can yield after the old controller ends. A new
+              // receipt owns its outcome; this supplemental timeout must not replace it.
+              if (context.dedupe.get(dedupeKey) !== preAbortDedupe.get(dedupeKey)) {
+                return;
+              }
+              setGatewayDedupeEntry({
+                dedupe: context.dedupe,
+                key: dedupeKey,
+                session: preAbortSessions.get(firstAbortedRunId),
+                entry: {
+                  ts: endedAt,
+                  ok: true,
+                  payload: {
+                    status: "timeout",
+                    runId: firstAbortedRunId,
+                    agentId: targetAgentId,
+                    stopReason: "rpc",
+                    ...(stopActor ? { stopActor } : {}),
+                    endedAt,
+                  },
+                },
+              });
+            }
+          },
+        },
+        undefined,
+      ),
+      {
+        ...(!requestedRunId ? { cascadeDescendants: true as const } : {}),
+        stopActor,
+        preservePendingInputs,
+        yieldedRequesterRunId: nativeYieldedCandidate?.runId,
+        hookContext: stopHookContext,
+        onDescendantsCancelled: (result) => {
+          if (
+            nativeYieldedCandidate &&
+            result.cancelledRequesters.some(
+              (fact) =>
+                fact.agentId === targetAgentId &&
+                fact.sessionKey === canonicalKey &&
+                fact.sessionId === nativeYieldedCandidate.sessionId &&
+                fact.lifecycleRevision === lifecycleRevision &&
+                fact.requesterTurnRunId === nativeYieldedCandidate.runId,
+            )
+          ) {
+            nativeYieldedParent = nativeYieldedCandidate;
+          }
+        },
+      },
+    );
+    await settleAbortPersistence(abortedRunIds, chatAbortSucceeded);
+    if (!chatAbortSucceeded) {
+      if (failedResponse) {
+        respond(...failedResponse);
+      }
+      return;
+    }
+    respond(true, sessionAbortResult(abortedRunIds[0] ?? null, aborted), undefined, responseMeta);
+    if (aborted) {
+      emitSessionsChanged(context, {
+        sessionKey: canonicalKey,
+        agentId: targetAgentId,
+        reason: "abort",
+      });
     }
   },
+};
+
+const stopActorDisposers = new AsyncLocalStorage<Array<() => void>>();
+const baseSessionsAbortHandler = sessionAbortHandlers["sessions.abort"];
+sessionAbortHandlers["sessions.abort"] = (opts) => {
+  const disposers: Array<() => void> = [];
+  return stopActorDisposers.run(disposers, async () => {
+    try {
+      return await baseSessionsAbortHandler(opts);
+    } finally {
+      for (const dispose of disposers) {
+        dispose();
+      }
+    }
+  });
 };

@@ -48,14 +48,6 @@ import { MODEL_HOOK_METADATA, type ModelRequestHooks } from "./hook-model.types.
 import type { PluginHookReplyDispatchEvent } from "./hook-reply-dispatch-event.types.js";
 import type { PluginHookRunStoppedHandler } from "./hook-run-stopped.types.js";
 import type { PluginHookSkillChangedEvent, PluginHookSkillContext } from "./hook-skill.types.js";
-import {
-  type PluginHookSubagentContext,
-  type PluginHookSubagentDeliveryTargetEvent,
-  type PluginHookSubagentDeliveryTargetResult,
-  type PluginHookSubagentSpawnedEvent,
-  type PluginHookSubagentProgressEvent,
-  type PluginHookSubagentEndedEvent,
-} from "./hook-subagent.types.js";
 import type {
   PluginHookToolKind,
   PluginHookToolInputKind,
@@ -631,6 +623,98 @@ export type PluginHookSessionEndEvent = {
   nextSessionKey?: string;
 };
 
+type PluginHookSubagentContext = {
+  runId?: string;
+  childSessionKey?: string;
+  requesterSessionKey?: string;
+};
+
+type PluginHookSubagentTargetKind = "subagent" | "acp";
+
+type PluginHookSubagentRequester = {
+  channel?: string;
+  accountId?: string;
+  to?: string;
+  threadId?: string | number;
+  /** Native source channel/conversation id, when distinct from the routable target. */
+  channelId?: string | number;
+  /** Native source message that initiated the parent run, when available. */
+  messageId?: string | number;
+};
+
+type PluginHookSubagentSpawnBase = {
+  childSessionKey: string;
+  agentId: string;
+  label?: string;
+  mode: "run" | "session";
+  requester?: PluginHookSubagentRequester;
+  threadRequested: boolean;
+};
+
+type PluginHookSubagentDeliveryTargetEvent = {
+  childSessionKey: string;
+  requesterSessionKey: string;
+  requesterOrigin?: {
+    channel?: string;
+    accountId?: string;
+    to?: string;
+    threadId?: string | number;
+  };
+  childRunId?: string;
+  spawnMode?: "run" | "session";
+  expectsCompletionMessage: boolean;
+};
+
+/**
+ * @deprecated Core route projection resolves subagent delivery targets from
+ * `SessionBindingRecord` and channel `resolveDeliveryTarget`. This hook result
+ * remains for plugin compatibility during the transition.
+ */
+export type PluginHookSubagentDeliveryTargetResult = {
+  origin?: {
+    channel?: string;
+    accountId?: string;
+    to?: string;
+    threadId?: string | number;
+  };
+};
+
+type PluginHookSubagentSpawnedEvent = PluginHookSubagentSpawnBase & {
+  runId: string;
+  /** Fully resolved provider/model ref applied to the spawned child session. */
+  resolvedModel?: string;
+  /** Provider prefix parsed from resolvedModel when the ref includes one. */
+  resolvedProvider?: string;
+};
+
+/** Portable channel presentation signal for one background child run. */
+type PluginHookSubagentProgressEvent =
+  | {
+      phase: "started";
+      runId: string;
+      childSessionKey: string;
+      requester?: PluginHookSubagentRequester;
+    }
+  | {
+      phase: "ended";
+      runId: string;
+      childSessionKey: string;
+      outcome: "ok" | "error" | "timeout" | "killed" | "unknown";
+      requester?: PluginHookSubagentRequester;
+    };
+
+type PluginHookSubagentEndedEvent = {
+  targetSessionKey: string;
+  targetKind: PluginHookSubagentTargetKind;
+  reason: string;
+  sendFarewell?: boolean;
+  accountId?: string;
+  runId?: string;
+  endedAt?: number;
+  outcome?: "ok" | "error" | "timeout" | "killed" | "reset" | "deleted";
+  error?: string;
+};
+
 export type PluginInstallTargetType = "skill" | "plugin";
 export type PluginInstallSourcePathKind = "file" | "directory";
 
@@ -837,5 +921,3 @@ export type PluginHookRegistration<K extends PluginHookName = PluginHookName> = 
   source: string;
 };
 /* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
-
-export { type PluginHookSubagentDeliveryTargetResult } from "./hook-subagent.types.js";
