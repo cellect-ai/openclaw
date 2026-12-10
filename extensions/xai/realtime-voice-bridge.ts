@@ -742,7 +742,9 @@ export class XaiRealtimeVoiceBridge
       this.config.providerLabel ?? "xAI realtime voice",
     );
     if (detail.startsWith(XAI_REALTIME_ACTIVE_RESPONSE_ERROR_PREFIX)) {
-      this.outputResponse = undefined;
+      if (this.outputResponse?.ended) {
+        this.outputResponse = undefined;
+      }
       this.responseActive = true;
       this.responseCreateInFlight = false;
       this.deferRejectedResponseCreate();

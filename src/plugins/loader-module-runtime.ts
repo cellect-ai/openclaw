@@ -23,7 +23,7 @@ import {
 import { getPluginRegistryResourceOwner, isPluginRegistryRetired } from "./registry-lifecycle.js";
 import { getPluginRegistryRuntime } from "./registry-runtime-binding.js";
 import type { PluginRecord, PluginRegistry } from "./registry-types.js";
-import { getActivePluginRegistry, withPluginRegistrationContext } from "./runtime.js";
+import { withPluginRegistrationContext } from "./runtime.js";
 import { prepareGatewayContextBindingOwner } from "./runtime/gateway-context-binding-owner.js";
 import {
   bindGatewayContextResolver,
@@ -190,18 +190,18 @@ export function createBorrowedGatewayRuntimeOptions(params: {
       }
     : undefined;
   const channelRuntimeContextsDonor =
-    !params.shouldActivate && params.usesProcessEnv
+    !params.shouldActivate && params.usesProcessEnv && params.borrowedGatewayRuntime
       ? () => {
           const self = params.getSelfRuntime();
-          const donor =
-            params.borrowedGatewayRuntime ??
-            (() => {
-              const active = getActivePluginRegistry();
-              return active && !isPluginRegistryRetired(active)
-                ? getPluginRegistryRuntime(getPluginRegistryResourceOwner(active))
-                : undefined;
-            })();
-          return donor && donor !== self ? donor.channel.runtimeContexts : undefined;
+          const donor = params.borrowedGatewayRuntime;
+          if (!donor || donor === self) {
+            return undefined;
+          }
+          try {
+            return donor.channel.runtimeContexts;
+          } catch {
+            return undefined;
+          }
         }
       : undefined;
   return {
