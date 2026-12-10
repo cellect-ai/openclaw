@@ -12,6 +12,8 @@ type PendingFinalDeliveryIdentity = NonNullable<
   ReplyPayloadMetadata["pendingFinalDeliveryCompletion"]
 >;
 
+type PendingFinalDeliveryClearIdentity = Omit<PendingFinalDeliveryIdentity, "deliveryId">;
+
 type PendingFinalDeliveryOptions = { preserveActivity?: boolean };
 
 const terminalReceipts = resolveGlobalSingleton(
@@ -78,7 +80,7 @@ export async function suppressPendingFinalDelivery(
 }
 
 export async function clearPendingFinalDeliveryAfterSuccess(
-  identity?: PendingFinalDeliveryIdentity,
+  identity?: PendingFinalDeliveryClearIdentity,
   options: PendingFinalDeliveryOptions = {},
 ): Promise<void> {
   if (!identity) {
