@@ -9,6 +9,23 @@ import { readSessionEventTargetRequesterContinuation } from "./session-event-tar
 
 type DispatchParams = Parameters<typeof dispatchInboundMessageWithRoutedChannelDispatcher>[0];
 
+type ContinuationOptions = {
+  source: SessionEventOptions["source"];
+  target: SessionEventTarget;
+  assertCurrent: () => void;
+  signal?: AbortSignal;
+};
+
+/**
+ * Create a drop-in dispatcher wrapper for `session-event-handoff.ts` so the
+ * call site keeps its original shape without re-indenting upstream options.
+ */
+export function createSessionEventDispatcher(
+  continuation: ContinuationOptions,
+): (params: DispatchParams) => ReturnType<typeof dispatchInboundMessageWithRoutedChannelDispatcher> {
+  return (params) => dispatchSessionEventWithContinuation(continuation, params);
+}
+
 /**
  * Dispatch a session event, re-attaching the live in-memory original requester
  * continuation for a same-session async exec completion so downstream channel
@@ -16,12 +33,7 @@ type DispatchParams = Parameters<typeof dispatchInboundMessageWithRoutedChannelD
  * from session history.
  */
 export async function dispatchSessionEventWithContinuation(
-  continuation: {
-    source: SessionEventOptions["source"];
-    target: SessionEventTarget;
-    assertCurrent: () => void;
-    signal?: AbortSignal;
-  },
+  continuation: ContinuationOptions,
   params: DispatchParams,
 ) {
   const captured =
