@@ -50,39 +50,38 @@ export function buildInboundReplyPayloadSendingBeforeDeliver(
   const finalized = finalizeInboundContext(ctx);
   const hookCtx = deriveInboundMessageHookContext(finalized);
   const inboundPluginFrame = getPluginExecutionFrame();
-  const beforeDeliver: ReplyDispatchBeforeDeliver = (payload, info) => {
-    const run = async () => {
-      const group = getGroupThreadDispatchContext();
-      const deliveryContext = group?.ctx ?? finalized;
-      const deliveryHookContext = group ? deriveInboundMessageHookContext(group.ctx) : hookCtx;
-      const runId = group ? group.runState.runId : runState.runId;
-      const hookedPayload = await runReplyPayloadSendingHook({
-        payload,
-        kind: info.kind,
-        channel: deliveryContext.Surface ?? deliveryContext.Provider,
-        sessionKey: deliveryContext.SessionKey,
-        runId,
-        usageState: consumeReplyUsageState(runId),
-        context: { ...toPluginMessageContext(deliveryHookContext), runId },
-      });
-      if (!hookedPayload) {
-        await onSuppressed?.(payload, info, "cancelled_by_reply_payload_sending_hook");
-        return null;
-      }
-      if (!hasOutboundReplyContent(hookedPayload)) {
-        await onSuppressed?.(hookedPayload, info, "empty_after_reply_payload_sending_hook");
-        return null;
-      }
-      return hookedPayload;
-    };
-    // Runtime callbacks can emit blocks from a model-only plugin generation.
-    // Restore only the inbound plugin execution frame so delivery-time
-    // participant scopes (such as group-thread dispatch) stay intact.
-    return inboundPluginFrame
-      ? runWithPluginExecutionFrame(inboundPluginFrame, run)
-      : runOutsidePluginRuntimeGenerationScope(run);
+  const runBeforeDeliver: ReplyDispatchBeforeDeliver = async (payload, info) => {
+    const group = getGroupThreadDispatchContext();
+    const deliveryContext = group?.ctx ?? finalized;
+    const deliveryHookContext = group ? deriveInboundMessageHookContext(group.ctx) : hookCtx;
+    const runId = group ? group.runState.runId : runState.runId;
+    const hookedPayload = await runReplyPayloadSendingHook({
+      payload,
+      kind: info.kind,
+      channel: deliveryContext.Surface ?? deliveryContext.Provider,
+      sessionKey: deliveryContext.SessionKey,
+      runId,
+      usageState: consumeReplyUsageState(runId),
+      context: { ...toPluginMessageContext(deliveryHookContext), runId },
+    });
+    if (!hookedPayload) {
+      await onSuppressed?.(payload, info, "cancelled_by_reply_payload_sending_hook");
+      return null;
+    }
+    if (!hasOutboundReplyContent(hookedPayload)) {
+      await onSuppressed?.(hookedPayload, info, "empty_after_reply_payload_sending_hook");
+      return null;
+    }
+    return hookedPayload;
   };
-  return markReplyDispatchBeforeDeliverDeadlineOwned(beforeDeliver);
+  // Runtime callbacks can emit blocks from a model-only plugin generation.
+  // Restore only the inbound plugin execution frame so delivery-time
+  // participant scopes (such as group-thread dispatch) stay intact.
+  return markReplyDispatchBeforeDeliverDeadlineOwned((payload, info) =>
+    inboundPluginFrame
+      ? runWithPluginExecutionFrame(inboundPluginFrame, () => runBeforeDeliver(payload, info))
+      : runOutsidePluginRuntimeGenerationScope(() => runBeforeDeliver(payload, info)),
+  );
 }
 
 /** Legacy dispatcher-owned `message_sending` stage retained for low-level SDK compatibility. */
