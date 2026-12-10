@@ -422,9 +422,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       : activeRun?.input.target;
     const preAbortRuns = new Map(
       abortTarget
-        ? listRpcSourceEntriesForTarget(abortTarget).filter(([, ref]) =>
-            matchesGateway(ref.input),
-          )
+        ? listRpcSourceEntriesForTarget(abortTarget).filter(([, ref]) => matchesGateway(ref.input))
         : [],
     );
     const preAbortDedupe = new Map(context.dedupe);
@@ -557,8 +555,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
             abortedRunIds = runIds;
             aborted = firstAbortedRunId !== null || result?.aborted === true;
             const workerOnly = Boolean(workerRunTarget && !activeRun);
-            const embeddedOnly =
-              firstAbortedRunId !== null && !preAbortRuns.has(firstAbortedRunId);
+            const embeddedOnly = firstAbortedRunId !== null && !preAbortRuns.has(firstAbortedRunId);
             if (firstAbortedRunId && !workerOnly && !embeddedOnly) {
               const endedAt = Date.now();
               const runKind = preAbortRuns.get(firstAbortedRunId)?.adapter.kind;
@@ -634,15 +631,17 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
 
 const stopActorDisposers = new AsyncLocalStorage<Array<() => void>>();
 const baseSessionsAbortHandler = sessionAbortHandlers["sessions.abort"];
-sessionAbortHandlers["sessions.abort"] = (opts) => {
-  const disposers: Array<() => void> = [];
-  return stopActorDisposers.run(disposers, async () => {
-    try {
-      return await baseSessionsAbortHandler(opts);
-    } finally {
-      for (const dispose of disposers) {
-        dispose();
+if (baseSessionsAbortHandler) {
+  sessionAbortHandlers["sessions.abort"] = (opts) => {
+    const disposers: Array<() => void> = [];
+    return stopActorDisposers.run(disposers, async () => {
+      try {
+        return await baseSessionsAbortHandler(opts);
+      } finally {
+        for (const dispose of disposers) {
+          dispose();
+        }
       }
-    }
-  });
-};
+    });
+  };
+}

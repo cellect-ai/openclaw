@@ -14,8 +14,8 @@ import {
   requiresDeliveryPublicationOwner,
 } from "./delivery-queue-publication-owner.js";
 import { DeliveryPublicationPendingError } from "./delivery-queue-publication.js";
-import { settleQueuedFailure } from "./delivery-queue-recovery.js";
 import { recoveryPlatformAttemptId } from "./delivery-queue-recovery-policy.js";
+import { settleQueuedFailure } from "./delivery-queue-recovery.js";
 import { loadUnfinishedDelivery, type QueuedDelivery } from "./delivery-queue-storage.js";
 import { commitRecoveredVisibleMessages } from "./delivery-queue-transcript.js";
 
