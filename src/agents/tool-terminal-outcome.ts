@@ -59,6 +59,17 @@ function resolveDispatchedCoreToolName(
   return undefined;
 }
 
+function resolveCoreToolNameFromSelector(value: string): string | undefined {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  const coreName = trimmed.startsWith("openclaw:core:")
+    ? trimmed.slice("openclaw:core:".length)
+    : trimmed;
+  return resolveCoreToolFacts(normalizeLowercaseStringOrEmpty(coreName)) ? coreName : undefined;
+}
+
 function isBlindReplayCoreTool(toolName: string): boolean {
   return resolveCoreToolFacts(normalizeLowercaseStringOrEmpty(toolName))?.replay === "blind";
 }
@@ -67,9 +78,12 @@ function isCatalogReadOnlyFailureRecoverable(toolName: string, args: unknown): b
   return isReplaySafeToolCall(toolName, args) || isBlindReplayCoreTool(toolName);
 }
 
-function readDispatchedInput(args: unknown): { ok: true; input: unknown } | { ok: false } {
+function readDispatchedCall(
+  args: unknown,
+): { ok: true; id: string; input: unknown } | { ok: false } {
   try {
-    return { ok: true, input: readToolSearchCallArgs(args).input };
+    const call = readToolSearchCallArgs(args);
+    return { ok: true, id: call.id, input: call.input };
   } catch {
     return { ok: false };
   }
@@ -120,11 +134,15 @@ export function createToolTerminalObserver(
     const dispatchedTool = isDispatch ? asRecord(details?.tool) : undefined;
     const dispatchedToolId = dispatchedTool?.id;
     if (!preservesFailure && observation.outcome === "failure") {
-      const dispatchedCoreToolName = isDispatch
+      const dispatchedFromDetails = isDispatch
         ? resolveDispatchedCoreToolName(dispatchedTool)
         : undefined;
-      const dispatchedCall =
-        isDispatch && dispatchedCoreToolName ? readDispatchedInput(executedArguments) : undefined;
+      const dispatchedCall = isDispatch ? readDispatchedCall(executedArguments) : undefined;
+      const dispatchedCoreToolName =
+        dispatchedFromDetails ??
+        (!dispatchedTool && dispatchedCall?.ok
+          ? resolveCoreToolNameFromSelector(dispatchedCall.id)
+          : undefined);
       const hasDispatchedInput = dispatchedCall?.ok === true;
       const dispatchedInput = hasDispatchedInput ? dispatchedCall.input : undefined;
       const dispatchedTargetMutating =

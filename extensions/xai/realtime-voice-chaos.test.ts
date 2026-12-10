@@ -369,9 +369,16 @@ describe("xAI / LiteLLM realtime voice chaos monkey and fuzzer", () => {
 
       // Quiesce: finish any active response, settle all pending tool calls, drain marks.
       if (activeRespId || createInFlight) {
+        const quiesceId = activeRespId ?? `quiesce-${seed}`;
+        if (!activeRespId) {
+          socket.emitServer({
+            type: "response.created",
+            response: { id: quiesceId },
+          });
+        }
         socket.emitServer({
           type: "response.done",
-          response: { id: activeRespId ?? "quiesce", status: "completed", output: [] },
+          response: { id: quiesceId, status: "completed", output: [] },
         });
       }
       // Also clear any response.cancel in flight via no-active-response or response.done.
@@ -388,9 +395,14 @@ describe("xAI / LiteLLM realtime voice chaos monkey and fuzzer", () => {
       }
       // If a deferred response.create flushed during quiesce, drain up to 3 response rounds until idle.
       for (let round = 0; round < 3; round += 1) {
+        const finalId = `quiesce-final-${seed}-${round}`;
+        socket.emitServer({
+          type: "response.created",
+          response: { id: finalId },
+        });
         socket.emitServer({
           type: "response.done",
-          response: { id: `quiesce-final-${seed}-${round}`, status: "completed", output: [] },
+          response: { id: finalId, status: "completed", output: [] },
         });
       }
 

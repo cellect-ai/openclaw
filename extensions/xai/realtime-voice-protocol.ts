@@ -364,9 +364,7 @@ export abstract class XaiRealtimeVoiceProtocol {
       return false;
     }
     if (outputResponse.ended) {
-      const responseBusy =
-        this.responseActive || this.responseCreateInFlight || this.responseCancelInFlight;
-      return !responseBusy || (responseId !== undefined && responseId === outputResponse.id);
+      return true;
     }
     return (
       responseId !== undefined &&
