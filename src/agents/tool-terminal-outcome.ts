@@ -1,6 +1,7 @@
 import { asOptionalRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
+  consumeDispatchedTargetForToolCall,
   consumeTrackedToolExecutionStarted,
   peekAdjustedParamsForToolCall,
   peekPreExecutionBlockedToolCall,
@@ -46,8 +47,10 @@ function resolveDispatchedCoreToolName(
     return undefined;
   }
   const id = typeof dispatchedTool.id === "string" ? dispatchedTool.id.trim() : "";
-  if (id.startsWith("openclaw:core:")) {
-    return id.slice("openclaw:core:".length) || undefined;
+  if (id) {
+    return id.startsWith("openclaw:core:")
+      ? id.slice("openclaw:core:".length) || undefined
+      : undefined;
   }
   if (
     source === "openclaw" &&
@@ -57,17 +60,6 @@ function resolveDispatchedCoreToolName(
     return dispatchedTool.name.trim();
   }
   return undefined;
-}
-
-function resolveCoreToolNameFromSelector(value: string): string | undefined {
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return undefined;
-  }
-  const coreName = trimmed.startsWith("openclaw:core:")
-    ? trimmed.slice("openclaw:core:".length)
-    : trimmed;
-  return resolveCoreToolFacts(normalizeLowercaseStringOrEmpty(coreName)) ? coreName : undefined;
 }
 
 function isBlindReplayCoreTool(toolName: string): boolean {
@@ -131,23 +123,35 @@ export function createToolTerminalObserver(
     // The dispatcher reports the catalog tool its argument reader resolved, so recovery keys
     // on the target the dispatcher ran, not on its own reading of the arguments.
     const isDispatch = isToolCallDispatcherName(observation.toolName);
-    const dispatchedTool = isDispatch ? asRecord(details?.tool) : undefined;
+    const trackedDispatchedTarget =
+      isDispatch && observation.toolCallId
+        ? consumeDispatchedTargetForToolCall(observation.toolCallId, runId)
+        : undefined;
+    const dispatchedTool = isDispatch
+      ? (asRecord(details?.tool) ?? trackedDispatchedTarget)
+      : undefined;
     const dispatchedToolId = dispatchedTool?.id;
+    const dispatchedSideEffectPluginId =
+      details?.sideEffectPluginId ?? trackedDispatchedTarget?.sideEffectPluginId;
     if (!preservesFailure && observation.outcome === "failure") {
-      const dispatchedFromDetails = isDispatch
+      const dispatchedCoreToolName = isDispatch
         ? resolveDispatchedCoreToolName(dispatchedTool)
         : undefined;
-      const dispatchedCall = isDispatch ? readDispatchedCall(executedArguments) : undefined;
-      const dispatchedCoreToolName =
-        dispatchedFromDetails ??
-        (!dispatchedTool && dispatchedCall?.ok
-          ? resolveCoreToolNameFromSelector(dispatchedCall.id)
-          : undefined);
-      const hasDispatchedInput = dispatchedCall?.ok === true;
-      const dispatchedInput = hasDispatchedInput ? dispatchedCall.input : undefined;
+      const dispatchedCall =
+        isDispatch && dispatchedCoreToolName && trackedDispatchedTarget === undefined
+          ? readDispatchedCall(executedArguments)
+          : undefined;
+      const hasDispatchedInput =
+        trackedDispatchedTarget !== undefined || dispatchedCall?.ok === true;
+      const dispatchedInput =
+        trackedDispatchedTarget !== undefined
+          ? trackedDispatchedTarget.input
+          : dispatchedCall?.ok === true
+            ? dispatchedCall.input
+            : undefined;
       const dispatchedTargetMutating =
         isDispatch && dispatchedCoreToolName
-          ? Boolean(details?.sideEffectPluginId) ||
+          ? Boolean(dispatchedSideEffectPluginId) ||
             (hasDispatchedInput &&
               buildToolMutationState(dispatchedCoreToolName, dispatchedInput).mutatingAction)
           : false;
@@ -155,13 +159,13 @@ export function createToolTerminalObserver(
         executionStarted && (mutation.mutatingAction || dispatchedTargetMutating);
       const dispatchedRecoverable =
         Boolean(dispatchedCoreToolName) &&
-        !details?.sideEffectPluginId &&
+        !dispatchedSideEffectPluginId &&
         (hasDispatchedInput
           ? isCatalogReadOnlyFailureRecoverable(dispatchedCoreToolName!, dispatchedInput)
           : isBlindReplayCoreTool(dispatchedCoreToolName!));
       failedReadOnlyRecoverable = isDispatch
         ? dispatchedRecoverable
-        : !details?.sideEffectPluginId &&
+        : !dispatchedSideEffectPluginId &&
           isCatalogReadOnlyFailureRecoverable(observation.toolName, executedArguments);
       const terminalDiagnostic =
         observation.failure?.terminalDiagnostic ??

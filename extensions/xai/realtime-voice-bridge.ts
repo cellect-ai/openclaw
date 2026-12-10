@@ -306,7 +306,10 @@ export class XaiRealtimeVoiceBridge
       ...(responseId ? { responseId } : {}),
     } as const;
     const emitBridgeEvent = () => this.config.onEvent?.(bridgeEvent);
-    if (event.type !== "response.done" || !this.acceptsEvent(connection)) {
+    if (
+      (event.type !== "response.done" && event.type !== "response.cancelled") ||
+      !this.acceptsEvent(connection)
+    ) {
       emitBridgeEvent();
     }
     if (!this.acceptsEvent(connection)) {
@@ -568,12 +571,28 @@ export class XaiRealtimeVoiceBridge
         return;
       }
       case "response.cancelled": {
-        if (this.outputResponse) {
-          this.outputResponse.ended = true;
+        if (this.isCurrentInputResponse(event)) {
+          this.flushPendingInputTranscript();
+          if (!this.acceptsEvent(connection)) {
+            return;
+          }
         }
-        this.clearActiveResponseTurn();
-        this.finalizedToolCallItems.clear();
-        this.flushPendingResponseCreate();
+        try {
+          if (this.acceptsEvent(connection)) {
+            this.flushAssistantTranscript();
+            if (!this.acceptsEvent(connection)) {
+              return;
+            }
+          }
+          if (this.outputResponse) {
+            this.outputResponse.ended = true;
+          }
+          emitBridgeEvent();
+        } finally {
+          this.clearActiveResponseTurn();
+          this.finalizedToolCallItems.clear();
+          this.flushPendingResponseCreate();
+        }
         return;
       }
       case "response.function_call_arguments.delta": {

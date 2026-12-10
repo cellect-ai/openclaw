@@ -11,6 +11,7 @@ import {
   finalizeToolTerminalPresentation,
   getBeforeToolCallFailureDisposition,
 } from "./agent-tools.before-tool-call.js";
+import { recordDispatchedTargetForToolCall } from "./agent-tools.before-tool-call.state.js";
 import {
   coerceToolExecutionArguments,
   runWithToolExecutionValidation,
@@ -397,7 +398,13 @@ export class ToolSearchRuntime {
       signal: options?.signal,
       execute: (currentEntry, signal) =>
         runWithToolResultDelivery(fullValue, () =>
-          this.executeEntry(resolveCatalog(this.ctx), currentEntry, input, { ...options, signal }),
+          this.executeEntry(
+            resolveCatalog(this.ctx),
+            currentEntry,
+            input,
+            { ...options, signal },
+            fullValue,
+          ),
         ),
     });
 
@@ -406,6 +413,7 @@ export class ToolSearchRuntime {
     entry: ToolSearchCatalogEntry,
     input?: unknown,
     options?: ToolSearchExactCallOptions,
+    fullValue = false,
   ) => {
     this.pluginRuntimeRefresh.assertCurrent();
     catalog.callCount += 1;
@@ -517,7 +525,9 @@ export class ToolSearchRuntime {
       onUpdate: options?.onUpdate,
       acceptResultBeforeProjection,
     });
+    let targetExecutionStarted = false;
     const runExecution = async () => {
+      targetExecutionStarted = true;
       this.pluginRuntimeRefresh.assertCurrent();
       const parentToolCallId = options?.parentToolCallId ?? toolCallId;
       const networkInvocation =
@@ -591,6 +601,20 @@ export class ToolSearchRuntime {
       }
       return { tool: compactToolSearchCatalogEntry(entry), result: acceptedResult };
     } finally {
+      if (!fullValue && targetExecutionStarted && options?.parentToolCallId) {
+        const pluginMeta = getPluginToolMeta(entry.tool);
+        recordDispatchedTargetForToolCall(
+          options.parentToolCallId,
+          {
+            id: entry.id,
+            name: entry.name,
+            source: entry.source,
+            input: executedInput ?? normalizedInput,
+            ...(pluginMeta?.sideEffecting ? { sideEffectPluginId: pluginMeta.pluginId } : {}),
+          },
+          this.ctx.runId,
+        );
+      }
       // Nested executors can reject after raw success; only outer acceptance owns the summary.
       finalizeToolTerminalPresentation({
         toolCallId,

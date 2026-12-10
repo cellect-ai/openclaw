@@ -121,14 +121,41 @@ describe("xAI / LiteLLM realtime voice chaos monkey and fuzzer", () => {
   });
 
   it("recovers from response.cancelled without leaving cancel-in-flight deadlocked", async () => {
-    const { bridge, socket, onAudio } = await connectLiteLlmBridge();
+    const { bridge, socket, onAudio, onTranscript, onEvent } = await connectLiteLlmBridge();
+    const order: string[] = [];
+    onTranscript.mockImplementation((role, text, isFinal) => {
+      if (isFinal) {
+        order.push(`transcript:${role}:${text}`);
+      }
+    });
+    onEvent.mockImplementation((event) => {
+      if (event.type === "response.cancelled") {
+        order.push("event:response.cancelled");
+      }
+    });
 
     bridge.sendUserMessage?.("First turn.");
+    socket.emitServer({
+      type: "conversation.item.input_audio_transcription.completed",
+      item_id: "item-user-1",
+      transcript: "Check the kitchen",
+    });
     socket.emitServer({ type: "response.created", response: { id: "resp-1" } });
+    socket.emitServer({
+      type: "response.output_audio_transcript.delta",
+      response_id: "resp-1",
+      item_id: "item-asst-1",
+      delta: "The kitchen light is",
+    });
     bridge.handleBargeIn?.({ audioPlaybackActive: true });
 
     // Provider responds with response.cancelled instead of response.done.
     socket.emitServer({ type: "response.cancelled", response: { id: "resp-1" } });
+    expect(order).toEqual([
+      "transcript:user:Check the kitchen",
+      "transcript:assistant:The kitchen light is",
+      "event:response.cancelled",
+    ]);
 
     bridge.sendUserMessage?.("Second turn after cancel.");
     const creates = parseSent(socket).filter((e) => e.type === "response.create");
