@@ -259,13 +259,7 @@ export class XaiRealtimeVoiceBridge
     const responseId = event.response_id ?? event.response?.id;
     // A terminal retires all output from that response. Fence late deltas and
     // duplicate terminals before they reach the relay or mutate the next response.
-    if (
-      event.type.startsWith("response.") &&
-      event.type !== "response.created" &&
-      this.outputResponse &&
-      (this.outputResponse.ended ||
-        (responseId && this.outputResponse.id && responseId !== this.outputResponse.id))
-    ) {
+    if (this.shouldFenceResponseEvent(event.type, responseId, this.outputResponse)) {
       return;
     }
     if (event.type === "response.created" && this.acceptsEvent(connection)) {
@@ -573,6 +567,15 @@ export class XaiRealtimeVoiceBridge
         }
         return;
       }
+      case "response.cancelled": {
+        if (this.outputResponse) {
+          this.outputResponse.ended = true;
+        }
+        this.clearActiveResponseTurn();
+        this.finalizedToolCallItems.clear();
+        this.flushPendingResponseCreate();
+        return;
+      }
       case "response.function_call_arguments.delta": {
         const key = event.item_id ?? "unknown";
         const existing = this.toolCallBuffers.get(key);
@@ -739,6 +742,7 @@ export class XaiRealtimeVoiceBridge
       this.config.providerLabel ?? "xAI realtime voice",
     );
     if (detail.startsWith(XAI_REALTIME_ACTIVE_RESPONSE_ERROR_PREFIX)) {
+      this.outputResponse = undefined;
       this.responseActive = true;
       this.responseCreateInFlight = false;
       this.deferRejectedResponseCreate();
@@ -753,6 +757,7 @@ export class XaiRealtimeVoiceBridge
         return;
       }
       this.responseActive = false;
+      this.responseCreateInFlight = false;
       this.responseCancelInFlight = false;
       this.flushPendingResponseCreate();
       return;
