@@ -33,8 +33,8 @@ import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { resolveMissingAgentHarnessSessionError } from "../../sessions/agent-harness-session-key.js";
 import { assertPreparedSkillLibrarySelection } from "../../skills/library/selection.js";
-import { prepareRawMatrixBrowserSessionAuthorization } from "../matrix-browser-session-authorization.js";
 import { waitForAgentInputAdmission } from "../../state/agent-database-preparation-context.js";
+import { prepareRawMatrixBrowserSessionAuthorization } from "../matrix-browser-session-authorization.js";
 import { authorizeGatewaySessionCreation, resolveCreatorSandbox } from "../operator-role-policy.js";
 import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { pendingChatSendDedupeKey } from "../server-shared.js";

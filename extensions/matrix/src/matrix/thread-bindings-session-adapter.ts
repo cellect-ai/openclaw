@@ -43,7 +43,8 @@ function buildMatrixBindingIntroText(params: {
     return "";
   }
   const introText =
-    normalizeOptionalString(params.introText) ?? normalizeOptionalString(params.metadata?.introText);
+    normalizeOptionalString(params.introText) ??
+    normalizeOptionalString(params.metadata?.introText);
   if (introText) {
     return introText;
   }

@@ -360,27 +360,27 @@ export async function prepareAgentRunDispatch(
       runtimeLease.run(() =>
         // The selected run retains its own generation beyond this short dispatch lease.
         pluginInvocationContext.exit(() =>
-        acquireAgentRunPreparedModelRuntime(
-          {
-            config: replyDispatchRuntime.config,
-            agentId: replyDispatchRuntime.agentId,
-            agentDir: replyDispatchRuntime.agentDir,
-            allowGatewaySubagentBinding: true,
-            workspaceDir: workspaceDir ?? replyDispatchRuntime.workspaceDir,
-            runtimePluginSelections: [
-              {
-                provider: resolvedRuntime.provider,
-                modelId: resolvedRuntime.model,
-                runtime: resolvedRuntime.harness,
-              },
-            ],
-          },
-          {
-            catalogMode: "static",
-            pluginGeneration: replyDispatchRuntime.pluginGeneration,
-            abortSignal: activeRunAbort.controller.signal,
-          },
-        ),
+          acquireAgentRunPreparedModelRuntime(
+            {
+              config: replyDispatchRuntime.config,
+              agentId: replyDispatchRuntime.agentId,
+              agentDir: replyDispatchRuntime.agentDir,
+              allowGatewaySubagentBinding: true,
+              workspaceDir: workspaceDir ?? replyDispatchRuntime.workspaceDir,
+              runtimePluginSelections: [
+                {
+                  provider: resolvedRuntime.provider,
+                  modelId: resolvedRuntime.model,
+                  runtime: resolvedRuntime.harness,
+                },
+              ],
+            },
+            {
+              catalogMode: "static",
+              pluginGeneration: replyDispatchRuntime.pluginGeneration,
+              abortSignal: activeRunAbort.controller.signal,
+            },
+          ),
         ),
       );
     if (canPrepareAgentSessionWorktree(params.resolvedSessionKey, params.sessionEntry)) {

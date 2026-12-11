@@ -482,8 +482,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   // A Stop can reach only the run's own operation, or only the native run,
   // leaving dispatch's signal live. The reader asked for no reply; silence is
   // not a delivery failure.
-  const agentTurnStoppedByUser =
-    state.replyOperationRunState.agentTurnAbortReason === "user";
+  const agentTurnStoppedByUser = state.replyOperationRunState.agentTurnAbortReason === "user";
   const noVisibleReplyFallbackAllowed = () =>
     !agentTurnStoppedByUser &&
     replyCompletion().outcome === "missing" &&

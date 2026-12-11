@@ -574,10 +574,7 @@ export function captureRequesterFollowupContinuationCaller(
 
 export type PreparedRequesterFollowupAuthority = {
   assertCurrent(): void;
-  bind(params: {
-    entry: SubagentRunRecord;
-    runs: ReadonlyMap<string, SubagentRunRecord>;
-  }): void;
+  bind(params: { entry: SubagentRunRecord; runs: ReadonlyMap<string, SubagentRunRecord> }): void;
   release(): void;
 };
 

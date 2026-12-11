@@ -1,13 +1,12 @@
 import { performance } from "node:perf_hooks";
+import {
+  resolveNonNegativeIntegerOption,
+  resolveOptionalIntegerOption,
+} from "@openclaw/normalization-core/number-coercion";
 import pMap from "p-map";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
-import {
-  listAgentIds,
-  withAgentRosterFactsBatch,
-} from "../agents/agent-scope-config.js";
-import {
-  tryResolveLegacyCompatibilityAgentId,
-} from "../config/legacy.default-agent-owner.js";
+import { listAgentIds, withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
+import { tryResolveLegacyCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { recordSessionRowPartitionCache } from "../infra/gateway-work-metrics.js";
 import { getMainThreadTaskName, runWithMainThreadTask } from "../infra/main-thread-stall.js";
@@ -22,21 +21,15 @@ import { resolveAssistantIdentityName } from "./assistant-identity.js";
 import { isBrowserSessionReadAllowed } from "./matrix-browser-session-authorization.js";
 import { prepareOperatorModelPresentation } from "./operator-model-presentation.js";
 import { gatewayClientSessionCreator } from "./server-methods/gateway-client-identity.js";
-import {
-  createVisibleActiveSessionRunProjector,
-} from "./server-methods/session-active-runs.js";
-import {
-  resolveGatewayModelSelectionPolicy,
-} from "./server-methods/session-model-selection-policy.js";
-import type {
-  GatewayClient,
-  GatewayRequestContext,
-} from "./server-methods/types.js";
+import { createVisibleActiveSessionRunProjector } from "./server-methods/session-active-runs.js";
+import { resolveGatewayModelSelectionPolicy } from "./server-methods/session-model-selection-policy.js";
+import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
 import { readPreparedGatewayModelMetadata } from "./server-model-catalog-view.js";
 import {
-  getSessionListBaseMiss,
-  retainSessionListBaseMiss,
-} from "./session-list-diagnostics.js";
+  addSessionOwnerFacetIdentity,
+  sortSessionOwnerFacet,
+} from "./session-identity-projection.js";
+import { getSessionListBaseMiss, retainSessionListBaseMiss } from "./session-list-diagnostics.js";
 import type { SessionListDiagnostics } from "./session-list-diagnostics.types.js";
 import {
   type SessionEntrySelection,
@@ -70,24 +63,13 @@ import type { SessionRowProjection } from "./session-row-projection.js";
 import { createSessionRowSelection, sessionRowSelectionScopes } from "./session-row-selection.js";
 import { createSessionRuntimeResolution } from "./session-runtime-resolution.js";
 import type { SessionListRowContext } from "./session-utils-contracts.js";
+import { matchesSessionArchiveFilter } from "./session-utils-core.js";
 import {
   projectGatewaySessionActiveRun,
   projectGatewaySessionRunState,
 } from "./session-utils-display.js";
 import { getSessionDefaults } from "./session-utils-model.js";
-import type {
-  GatewaySessionRow,
-  SessionsListResult,
-} from "./session-utils.types.js";
-import {
-  resolveNonNegativeIntegerOption,
-  resolveOptionalIntegerOption,
-} from "@openclaw/normalization-core/number-coercion";
-import {
-  addSessionOwnerFacetIdentity,
-  sortSessionOwnerFacet,
-} from "./session-identity-projection.js";
-import { matchesSessionArchiveFilter } from "./session-utils-core.js";
+import type { GatewaySessionRow, SessionsListResult } from "./session-utils.types.js";
 
 export function selectSessionEntries(
   params: SessionListFilterParams & {

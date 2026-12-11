@@ -47,10 +47,13 @@ async function connectLiteLlmBridge(
     callbacks.onToolCall ?? vi.fn<NonNullable<RealtimeVoiceBridgeCallbacks["onToolCall"]>>();
   const onTranscript =
     callbacks.onTranscript ?? vi.fn<NonNullable<RealtimeVoiceBridgeCallbacks["onTranscript"]>>();
-  const onError = callbacks.onError ?? vi.fn<NonNullable<RealtimeVoiceBridgeCallbacks["onError"]>>();
+  const onError =
+    callbacks.onError ?? vi.fn<NonNullable<RealtimeVoiceBridgeCallbacks["onError"]>>();
   const onResponseDone =
-    callbacks.onResponseDone ?? vi.fn<NonNullable<RealtimeVoiceBridgeCallbacks["onResponseDone"]>>();
-  const onEvent = callbacks.onEvent ?? vi.fn<NonNullable<RealtimeVoiceBridgeCallbacks["onEvent"]>>();
+    callbacks.onResponseDone ??
+    vi.fn<NonNullable<RealtimeVoiceBridgeCallbacks["onResponseDone"]>>();
+  const onEvent =
+    callbacks.onEvent ?? vi.fn<NonNullable<RealtimeVoiceBridgeCallbacks["onEvent"]>>();
   const bridge: RealtimeVoiceBridge = buildLiteLlmRealtimeVoiceProvider().createBridge({
     providerConfig: {
       apiKey: "litellm-chaos-test", // pragma: allowlist secret

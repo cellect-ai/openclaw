@@ -49,10 +49,7 @@ export function parseSent(socket: FakeWebSocketInstance): SentRealtimeEvent[] {
   return socket.sent.map((payload: string) => JSON.parse(payload) as SentRealtimeEvent);
 }
 
-export function requireSession(
-  socket: FakeWebSocketInstance,
-  index = 0,
-): Record<string, unknown> {
+export function requireSession(socket: FakeWebSocketInstance, index = 0): Record<string, unknown> {
   const session = parseSent(socket)[index]?.session;
   if (!session || typeof session !== "object") {
     throw new Error("expected session.update payload");

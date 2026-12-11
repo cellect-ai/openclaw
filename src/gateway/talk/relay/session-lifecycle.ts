@@ -6,10 +6,7 @@ import { withClientVoiceSessionSettlement } from "../../../talk/client-voice-ses
 import type { RealtimeVoiceCloseOptions } from "../../../talk/provider-types.js";
 import { closeTalkRelaySessionsForConnection } from "../relay-session-lifecycle.js";
 import { forgetUnifiedTalkSession, registerTalkConnectionCleanup } from "../session-registry.js";
-import {
-  registerTalkVoiceSession,
-  unregisterTalkVoiceSession,
-} from "../voice-selection.js";
+import { registerTalkVoiceSession, unregisterTalkVoiceSession } from "../voice-selection.js";
 import {
   broadcastRelaySessionClosed,
   drainingRelaySessions,

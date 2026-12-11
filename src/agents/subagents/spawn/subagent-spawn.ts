@@ -40,10 +40,7 @@ import type {
   SpawnSubagentResult,
 } from "./subagent-spawn-contract.js";
 import { dispatchPreparedSubagentChild } from "./subagent-spawn-dispatch.js";
-import {
-  bindSubagentSpawnOperatorAuthority,
-  readGatewayRunId,
-} from "./subagent-spawn-gateway.js";
+import { bindSubagentSpawnOperatorAuthority, readGatewayRunId } from "./subagent-spawn-gateway.js";
 import { buildSubagentLaunchRequest } from "./subagent-spawn-launch-request.js";
 import {
   createSubagentSpawnLifecycleEmitter,

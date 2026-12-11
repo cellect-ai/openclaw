@@ -10,7 +10,6 @@ import {
   validateTalkConfigParams,
   validateTalkSpeakParams,
 } from "../../../../packages/gateway-protocol/src/index.js";
-
 import { projectConfigOntoRuntimeSourceSnapshot } from "../../../config/config.js";
 import { redactConfigObject } from "../../../config/redact-snapshot.js";
 import {
@@ -61,8 +60,8 @@ import {
   withTalkBaseTtsSpeakerSelectionCompat,
   type TalkSpeakReason,
 } from "./speech-config.js";
-import { talkVoiceHandlers } from "./voice.js";
 import { talkVoicePreviewHandlers } from "./voice-preview.js";
+import { talkVoiceHandlers } from "./voice.js";
 
 type TalkSpeakReasonWithFallback = TalkSpeakReason | "method_unavailable";
 function canReadTalkSecrets(client: { connect?: { scopes?: string[] } } | null): boolean {

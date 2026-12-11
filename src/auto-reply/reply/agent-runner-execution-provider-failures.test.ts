@@ -7,10 +7,10 @@ import { FailoverError } from "../../agents/failover-error.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
 import { ProviderAuthError } from "../../agents/model-auth.js";
-import { toSandboxProvisioningError } from "../../agents/sandbox/provisioning-error.js";
 import * as profileSelection from "../../agents/model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "../../agents/model-profile-thinking.test-support.js";
 import { resolveThinkingDefault } from "../../agents/model-thinking-default.js";
+import { toSandboxProvisioningError } from "../../agents/sandbox/provisioning-error.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import {

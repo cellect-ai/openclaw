@@ -18,14 +18,8 @@ import {
   markDiagnosticEmbeddedRunStarted,
   markDiagnosticRunProgress,
 } from "../../logging/diagnostic-run-activity.js";
-import {
-  diagnosticLogger as diag,
-  logSessionStateChange,
-} from "../../logging/diagnostic.js";
-import {
-  normalizeAgentId,
-  parseAgentSessionKey,
-} from "../../routing/session-key.js";
+import { diagnosticLogger as diag, logSessionStateChange } from "../../logging/diagnostic.js";
+import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import type {
   ReplyBackendHandle,
   SessionControllerEntry,
@@ -36,9 +30,7 @@ import {
   type ReplyOperation,
   waitForReplyOperationOwnerSettlement,
 } from "../../sessions/session-controller.js";
-import {
-  waitForCapturedSessionNativeAttemptEnd,
-} from "../../sessions/session-controller.native-runtime.js";
+import { waitForCapturedSessionNativeAttemptEnd } from "../../sessions/session-controller.native-runtime.js";
 import {
   assertSessionControllerOperation,
   getAttachedBackend,
@@ -87,13 +79,9 @@ import {
   ABANDONED_EMBEDDED_RUNS,
   type AbandonedEmbeddedRun,
 } from "./run-state.js";
-import {
-  isEmbeddedRunHandleAbortable,
-  isEmbeddedRunHandleInProgress,
-} from "./runs.probes.js";
+import { isEmbeddedRunHandleAbortable, isEmbeddedRunHandleInProgress } from "./runs.probes.js";
 import { normalizeSessionFileRegistryKey } from "./runs.session-index.js";
 import { createEmbeddedRunsTestApi } from "./runs.test-cleanup.js";
-
 
 export type { EmbeddedAgentQueueHandle, EmbeddedAgentQueueMessageOptions } from "./run-state.js";
 export { claimPendingEmbeddedAgentQuestionAnswer } from "./runs.question-answer.js";
@@ -131,10 +119,7 @@ function matchesAbandonment(
   );
 }
 
-function clearEmbeddedRunAbandonment(
-  owner: AbandonmentOwner,
-  params: AbandonmentQuery,
-): void {
+function clearEmbeddedRunAbandonment(owner: AbandonmentOwner, params: AbandonmentQuery): void {
   const query = { ...params, sessionFile: normalizeSessionFileRegistryKey(params.sessionFile) };
   for (const [previousOwner, abandoned] of ABANDONED_EMBEDDED_RUNS) {
     // Idle entries are pruned. A successor may have a new entry and session ID,

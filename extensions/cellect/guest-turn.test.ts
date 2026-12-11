@@ -231,7 +231,10 @@ describe("guest_api paths", () => {
               config: {
                 tenantOrgId: "org_1",
                 matrixEnvironments: {
-                  prod: { baseUrl: "https://fi.test/fi", brokerTokenEnv: "GUEST_TEST_BROKER_TOKEN" },
+                  prod: {
+                    baseUrl: "https://fi.test/fi",
+                    brokerTokenEnv: "GUEST_TEST_BROKER_TOKEN",
+                  },
                 },
               },
             },
@@ -241,7 +244,11 @@ describe("guest_api paths", () => {
     } as unknown as OpenClawPluginApi;
     const execTool = createGuestApiTool(
       api,
-      { sessionKey: SESSION, agentId: "cellect-fi-guest", fiEnvironment: "prod" } as OpenClawPluginToolContext,
+      {
+        sessionKey: SESSION,
+        agentId: "cellect-fi-guest",
+        fiEnvironment: "prod",
+      } as OpenClawPluginToolContext,
       `fga:gt_exec:${"D".repeat(43)}`,
     );
     const res = await execTool.execute("call-pos", {

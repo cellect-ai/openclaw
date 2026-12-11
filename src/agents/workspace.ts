@@ -792,7 +792,6 @@ async function ensureAgentWorkspaceOwned(
   };
 }
 
-
 async function* walkWorkspaceFiles(
   workspaceDir: string,
   initialRelativeDir: string,

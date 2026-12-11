@@ -24,8 +24,8 @@ import {
   talkSchemaHasKey,
   talkProviderRejectsTransport,
 } from "./talk-schema.ts";
-import { TalkVoicePreview } from "./talk-voice-preview.ts";
 import { TalkTranscriptionSection } from "./talk-transcription.tsx";
+import { TalkVoicePreview } from "./talk-voice-preview.ts";
 import {
   effectiveTalkValues,
   Talk,

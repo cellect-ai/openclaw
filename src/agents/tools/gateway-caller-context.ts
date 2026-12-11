@@ -4,11 +4,11 @@ import {
   narrowSessionEventSettings,
 } from "../../auto-reply/reply/session-event-policy-inheritance.js";
 import type { SessionEntriesCurrentCheck } from "../../config/sessions/session-entry-current.types.js";
-import type { SessionEntry } from "../../config/sessions/types.js";
 import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import type { AgentRuntimeIdentity } from "../../gateway/agent-runtime-identity-token.js";
 import type { TrustedAgentToolCaller } from "../../gateway/server-methods/types.js";
 import { validateAgentRunDelegatedAuthority } from "../../infra/agent-run-registry.js";

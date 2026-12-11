@@ -539,7 +539,9 @@ export function createAgentEventHandler({
             };
             const failureNotice = opts?.failureNotice;
             if (!failureNotice) {
-              if (sendLivePayload("chat", terminalSessionKey, payload, terminalDelivery) !== false) {
+              if (
+                sendLivePayload("chat", terminalSessionKey, payload, terminalDelivery) !== false
+              ) {
                 publishChatTerminal(payload);
               }
               return;
@@ -552,7 +554,9 @@ export function createAgentEventHandler({
                 payload.errorMessage = notice;
                 delete payload.errorDetail?.providerErrorMessagePreview;
               }
-              if (sendLivePayload("chat", terminalSessionKey, payload, terminalDelivery) !== false) {
+              if (
+                sendLivePayload("chat", terminalSessionKey, payload, terminalDelivery) !== false
+              ) {
                 publishChatTerminal(payload);
               }
             });
@@ -1194,7 +1198,11 @@ export function createAgentEventHandler({
       const delegate = delegateChatError(evt.runId, evt, Boolean(chatLink));
       const options = {
         publishLifecycle,
-        skipChatErrorFinal: skipOwnedChatError(evt.runId, Boolean(chatLink), () => delegate === true),
+        skipChatErrorFinal: skipOwnedChatError(
+          evt.runId,
+          Boolean(chatLink),
+          () => delegate === true,
+        ),
         failureNotice: typeof delegate === "boolean" ? undefined : delegate,
       };
       const definitiveTerminal = isDefinitiveRunLifecycle({

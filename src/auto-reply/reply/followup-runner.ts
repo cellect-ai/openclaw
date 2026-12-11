@@ -16,7 +16,10 @@ import { withoutSessionTranscriptReadFence } from "../../config/sessions/session
 import { CronDeliveryAuthorityError } from "../../cron/delivery-attempt-fence.js";
 import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import type { SessionActivitySummaryCompletion } from "../../gateway/session-activity-summary-completion.js";
-import { clearAgentRunContext, getAgentRunLifecycleGeneration } from "../../infra/agent-run-registry.js";
+import {
+  clearAgentRunContext,
+  getAgentRunLifecycleGeneration,
+} from "../../infra/agent-run-registry.js";
 import {
   collectErrorGraphCandidates,
   formatErrorMessage,

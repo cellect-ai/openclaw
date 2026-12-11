@@ -48,10 +48,7 @@ type SlackThreadStarterKey = {
 type SlackThreadStarterInvalidationKey = {
   channelId: string;
   workspaceScope: { accountId: string; teamId: string };
-} & (
-  | { messageTs: string; threadTs?: string }
-  | { threadTs: string; messageTs?: string }
-);
+} & ({ messageTs: string; threadTs?: string } | { threadTs: string; messageTs?: string });
 
 function threadStarterCacheKey(params: SlackThreadStarterKey): string {
   return JSON.stringify([

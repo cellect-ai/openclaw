@@ -97,9 +97,7 @@ describe("native thread continuation condition", () => {
           ...(kind === "unknown" ? { status: undefined } : {}),
           ...(kind === "new-input" ? { updatedAt: 110 } : {}),
           ...(kind === "missing-original" ? { lastRunId: "uncorrelated-failure" } : {}),
-          ...(kind === "recovery"
-            ? { resumeAfterRestart: { sourceRunId: "recovery-run" } }
-            : {}),
+          ...(kind === "recovery" ? { resumeAfterRestart: { sourceRunId: "recovery-run" } } : {}),
         });
         expect((await inspect()).continuation).toBeUndefined();
       }),

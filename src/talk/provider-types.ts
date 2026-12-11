@@ -238,7 +238,6 @@ export type RealtimeVoiceAgentConsultRunner = (params: {
   signal?: AbortSignal;
 }) => Promise<{ text: string }>;
 
-
 /** Narrow host/plugin seam for Gateway-owned control of a client-owned media session. */
 export type RealtimeVoiceGatewayControl = Omit<
   RealtimeVoiceBridgeCallbacks,

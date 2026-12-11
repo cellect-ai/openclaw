@@ -754,7 +754,6 @@ function projectDeliveryMirrorMarker(
   return {
     kind: marker.kind,
     ...(marker.sourceMessageId !== undefined ? { sourceMessageId: marker.sourceMessageId } : {}),
-
   };
 }
 

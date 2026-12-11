@@ -82,7 +82,13 @@ export function writeSessionEntryPatchInDatabase(
   database: OpenClawAgentDatabase,
   params: Pick<
     Parameters<typeof applySessionEntryPatchInDatabase>[1],
-    "sessionKey" | "writeBase" | "next" | "options" | keyof SessionEntryPatchWriteIntent | "projectionReleases" | "projectionTransition"
+    | "sessionKey"
+    | "writeBase"
+    | "next"
+    | "options"
+    | keyof SessionEntryPatchWriteIntent
+    | "projectionReleases"
+    | "projectionTransition"
   > & { fresh: SqliteLifecycleTargetSnapshot },
 ): SessionEntryPatchMutation {
   const { fresh } = params;

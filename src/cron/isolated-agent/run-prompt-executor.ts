@@ -37,8 +37,8 @@ import {
 } from "../../sessions/user-turn-transcript.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
-import { requiresLegacyHeartbeatExplicitReply } from "../legacy-heartbeat-reply-policy.js";
 import { resolveScheduledRunMemoryReceipt } from "../execution-context-registry.js";
+import { requiresLegacyHeartbeatExplicitReply } from "../legacy-heartbeat-reply-policy.js";
 import { prepareCronRunAdmission } from "../run-admission.js";
 import { resolveCronAuthenticatedChannelRequester } from "../tools-allow-provenance.js";
 import {

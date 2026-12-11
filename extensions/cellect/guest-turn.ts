@@ -191,7 +191,9 @@ export function createGuestApiTool(
       const input = raw as { path: string; query?: Record<string, string | number | boolean> };
       // Single relative capability slug only; Fi enforces the closed Tier-0 registry server-side.
       if (typeof input.path !== "string" || !GUEST_API_SLUG.test(input.path)) {
-        throw new Error("path must be a plain guest capability slug (lowercase letters, digits, '-' or '_')");
+        throw new Error(
+          "path must be a plain guest capability slug (lowercase letters, digits, '-' or '_')",
+        );
       }
       const entries = Object.entries(input.query ?? {});
       if (entries.length > MAX_QUERY_PARAMS) {

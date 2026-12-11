@@ -22,7 +22,9 @@ type ContinuationOptions = {
  */
 export function createSessionEventDispatcher(
   continuation: ContinuationOptions,
-): (params: DispatchParams) => ReturnType<typeof dispatchInboundMessageWithRoutedChannelDispatcher> {
+): (
+  params: DispatchParams,
+) => ReturnType<typeof dispatchInboundMessageWithRoutedChannelDispatcher> {
   return (params) => dispatchSessionEventWithContinuation(continuation, params);
 }
 
