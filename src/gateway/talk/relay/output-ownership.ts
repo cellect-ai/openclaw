@@ -199,6 +199,7 @@ export class TalkRealtimeRelayOutputOwnership {
         : undefined);
     if (activeTurnId && this.mode === "turn-bound" && claim && this.phase === "unowned") {
       this.cancelledTerminal = undefined;
+      this.terminalToolTurnId = undefined;
       Object.assign(this, { phase: "owned" as const, turnId: activeTurnId });
     }
     const turnId =
@@ -220,7 +221,7 @@ export class TalkRealtimeRelayOutputOwnership {
     if (this.phase === "owned") {
       return this.resolve(true, "tool-call");
     }
-    if (activeTurnId && this.mode === "turn-bound") {
+    if (this.mode === "turn-bound" && (activeTurnId || this.continuousOutput())) {
       return this.resolve(true, "tool-call");
     }
     if (this.terminalToolTurnId && (!activeTurnId || activeTurnId === this.terminalToolTurnId)) {

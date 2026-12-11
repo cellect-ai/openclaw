@@ -244,7 +244,10 @@ describe("voice consult registration authority", () => {
     async (revoked, { signal }) => {
       const context = consultContext();
       const params = consultParams("validation-revocation");
-      const client = { connId: "validation-revocation" };
+      const client = {
+        connId: "validation-revocation",
+        connect: { scopes: ["operator.talk"] },
+      };
       const requestAbort = new AbortController();
       const authorized = await authorizeConsult(params, context, client as never);
       const waiting = createDeferred();
