@@ -48,11 +48,13 @@ describe("renderFileAttachmentOutcome", () => {
   });
 
   it("renders too-large as a staged-file hint, not a read failure", () => {
-    const text = render({ kind: "too-large", limitBytes: 20 * 1024 * 1024 });
+    const text = renderFileAttachmentOutcome({ kind: "too-large", limitBytes: 20 * 1024 * 1024 });
     expect(text).toContain("too large to read inline (inline limit 20 MiB)");
     expect(text).toContain("staged");
     expect(text).not.toContain("[Attachment could not be read]");
-    expect(render({ kind: "too-large" })).toContain("too large to read inline.");
+    expect(renderFileAttachmentOutcome({ kind: "too-large" })).toContain(
+      "too large to read inline.",
+    );
   });
 
   it.each([

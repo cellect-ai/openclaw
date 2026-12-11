@@ -314,7 +314,6 @@ export function resolveSessionMutationTargets(params: {
   participationRequired?: true;
   hasInvitedAccessCeiling?: boolean;
   sessionScope?: string;
-  client?: GatewayClient | null;
   requestParams: unknown;
   context: GatewayRequestContext;
 }): SessionMutationTarget[] | undefined {

@@ -182,7 +182,7 @@ it.each(["admin", "bulk"] as const)(
     } finally {
       selected.release();
       pending.release();
-      clearFollowupQueue(sessionKey);
+      clearFollowupQueue(sessionKey, "reset");
       releaseSwarmRun("capacity-blocker");
     }
   },

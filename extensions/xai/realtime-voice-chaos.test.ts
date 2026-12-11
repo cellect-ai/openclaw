@@ -1,5 +1,8 @@
-import type { RealtimeVoiceBridge } from "openclaw/plugin-sdk/realtime-voice";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  RealtimeVoiceBridge,
+  RealtimeVoiceBridgeCallbacks,
+} from "openclaw/plugin-sdk/realtime-voice";
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 const { FakeWebSocket } = await vi.hoisted(() => import("./realtime-voice-socket.test-support.js"));
 
@@ -22,24 +25,32 @@ function mulberry32(seed: number) {
 
 const bridges: Array<{ close(): Promise<void> | void }> = [];
 
+type BridgeCallbackMock<K extends keyof RealtimeVoiceBridgeCallbacks> = Mock<
+  NonNullable<RealtimeVoiceBridgeCallbacks[K]>
+>;
+
 async function connectLiteLlmBridge(
   callbacks: {
-    onAudio?: ReturnType<typeof vi.fn>;
-    onClearAudio?: ReturnType<typeof vi.fn>;
-    onToolCall?: ReturnType<typeof vi.fn>;
-    onTranscript?: ReturnType<typeof vi.fn>;
-    onError?: ReturnType<typeof vi.fn>;
-    onResponseDone?: ReturnType<typeof vi.fn>;
-    onEvent?: ReturnType<typeof vi.fn>;
+    onAudio?: BridgeCallbackMock<"onAudio">;
+    onClearAudio?: BridgeCallbackMock<"onClearAudio">;
+    onToolCall?: BridgeCallbackMock<"onToolCall">;
+    onTranscript?: BridgeCallbackMock<"onTranscript">;
+    onError?: BridgeCallbackMock<"onError">;
+    onResponseDone?: BridgeCallbackMock<"onResponseDone">;
+    onEvent?: BridgeCallbackMock<"onEvent">;
   } = {},
 ) {
-  const onAudio = callbacks.onAudio ?? vi.fn();
-  const onClearAudio = callbacks.onClearAudio ?? vi.fn();
-  const onToolCall = callbacks.onToolCall ?? vi.fn();
-  const onTranscript = callbacks.onTranscript ?? vi.fn();
-  const onError = callbacks.onError ?? vi.fn();
-  const onResponseDone = callbacks.onResponseDone ?? vi.fn();
-  const onEvent = callbacks.onEvent ?? vi.fn();
+  const onAudio = callbacks.onAudio ?? vi.fn<RealtimeVoiceBridgeCallbacks["onAudio"]>();
+  const onClearAudio =
+    callbacks.onClearAudio ?? vi.fn<RealtimeVoiceBridgeCallbacks["onClearAudio"]>();
+  const onToolCall =
+    callbacks.onToolCall ?? vi.fn<NonNullable<RealtimeVoiceBridgeCallbacks["onToolCall"]>>();
+  const onTranscript =
+    callbacks.onTranscript ?? vi.fn<NonNullable<RealtimeVoiceBridgeCallbacks["onTranscript"]>>();
+  const onError = callbacks.onError ?? vi.fn<NonNullable<RealtimeVoiceBridgeCallbacks["onError"]>>();
+  const onResponseDone =
+    callbacks.onResponseDone ?? vi.fn<NonNullable<RealtimeVoiceBridgeCallbacks["onResponseDone"]>>();
+  const onEvent = callbacks.onEvent ?? vi.fn<NonNullable<RealtimeVoiceBridgeCallbacks["onEvent"]>>();
   const bridge: RealtimeVoiceBridge = buildLiteLlmRealtimeVoiceProvider().createBridge({
     providerConfig: {
       apiKey: "litellm-chaos-test", // pragma: allowlist secret
@@ -293,7 +304,7 @@ describe("xAI / LiteLLM realtime voice chaos monkey and fuzzer", () => {
       const rand = mulberry32(seed * 9973);
       const pendingCalls = new Set<string>();
       const { bridge, socket } = await connectLiteLlmBridge({
-        onToolCall: vi.fn((tc: { callId: string }) => {
+        onToolCall: vi.fn<NonNullable<RealtimeVoiceBridgeCallbacks["onToolCall"]>>((tc) => {
           pendingCalls.add(tc.callId);
         }),
       });

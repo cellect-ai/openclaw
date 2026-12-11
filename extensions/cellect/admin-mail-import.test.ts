@@ -262,6 +262,8 @@ describe("Fi-admin mail attachment import", () => {
         provider,
         host.assertInvocationCurrent,
         undefined,
+        undefined,
+        undefined,
         proof === "other registry without native binding" ? undefined : host,
       );
       if (proof === "stale" || proof === "other registry after settlement") {

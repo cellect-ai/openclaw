@@ -10,6 +10,7 @@ import {
   prepareSystemAgentRunAdmission,
 } from "../admitted-run-context.js";
 import {
+  bindRequesterOwnerIdentity,
   bindRequesterYieldCronAuthority,
   createCronCreatorAuthorityCapability,
   runWithCronCreatorAuthorityCapability,

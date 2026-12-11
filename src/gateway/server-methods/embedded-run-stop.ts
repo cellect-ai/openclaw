@@ -1,7 +1,7 @@
 import type { ActiveEmbeddedRunOwner } from "../../agents/embedded-agent-runner/runs.js";
 import { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { VerifiedRunStopActor } from "../../sessions/session-controller.rpc-sources.types.js";
+import type { VerifiedRunStopActor } from "../../infra/run-stop-actor.js";
 import {
   captureSessionControllerStop,
   stopSession,

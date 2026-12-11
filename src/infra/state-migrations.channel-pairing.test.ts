@@ -186,7 +186,7 @@ it.each(
       channel,
       {
         version: 1,
-        requests: [request],
+        requests: [{ ...request, status: "pending" }],
         allowFrom: { alerts: ["existing-alert"], reports: ["existing-report"] },
       },
       state.env,
@@ -198,7 +198,10 @@ it.each(
     expect(result.changes).toHaveLength(3);
     expect(readPairing(channel, state.env)).toEqual({
       version: 1,
-      requests: [request, legacyRequest],
+      requests: [
+        { ...request, status: "pending" },
+        { ...legacyRequest, status: "pending" },
+      ],
       allowFrom: {
         alerts: ["existing-alert", "incoming-alert"],
         reports: ["existing-report", "incoming-report"],

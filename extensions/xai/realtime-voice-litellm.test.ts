@@ -7,7 +7,20 @@ import {
 import { buildLiteLlmRealtimeVoiceProvider } from "./realtime-voice-provider.js";
 
 const { FakeWebSocket, isProviderAuthProfileConfiguredAsyncMock, resolveApiKeyForProviderMock } =
-  await vi.hoisted(() => import("./realtime-voice-socket.test-support.js"));
+  await vi.hoisted(async () => {
+    const { FakeWebSocket } = await import("./realtime-voice-socket.test-support.js");
+    return {
+      FakeWebSocket,
+      isProviderAuthProfileConfiguredAsyncMock: vi.fn(
+        async (_params: { agentDir?: string }) => false,
+      ),
+      resolveApiKeyForProviderMock: vi.fn(
+        async (_params: { agentDir?: string }): Promise<{ apiKey: string | undefined }> => ({
+          apiKey: undefined,
+        }),
+      ),
+    };
+  });
 
 vi.mock("./ws-runtime.js", () => ({
   WebSocket: FakeWebSocket,

@@ -18,5 +18,5 @@ export function resolveTalkClientLaunch(
     wantsCameraFrames,
   });
 
-  return { transport, wantsCameraFrames, wantsGatewayControl, clientControl, transportError };
+  return { brain, transport, wantsCameraFrames, wantsGatewayControl, clientControl, transportError };
 }

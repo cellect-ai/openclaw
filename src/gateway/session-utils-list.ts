@@ -51,10 +51,7 @@ import {
   sortAndLimitSessionEntries,
 } from "./session-list-order.js";
 import { bindSessionListRowRead } from "./session-list-read-result.js";
-import {
-  mergeSessionListOwnerCounts,
-  retainCurrentSessionListPartitions,
-} from "./session-list-view-cache.js";
+import { retainCurrentSessionListPartitions } from "./session-list-view-cache.js";
 import { projectSessionOwnerRunningCounts } from "./session-owner-running-counts.js";
 import { awaitSessionProjectionPreparation } from "./session-projection-work.js";
 import type { SessionRowGeneration } from "./session-row-identity.js";
@@ -97,7 +94,7 @@ export function selectSessionEntries(
     defaultLimit?: number;
     invited?: boolean;
     partitions?: ReturnType<ReturnType<typeof createSessionRowSelection>["read"]>["partitions"];
-    retained?: WeakMap<object, SessionListFilteredEntries>;
+    retained?: Map<object, SessionListFilteredEntries>;
   },
 ): SessionEntrySelection {
   const limit = resolveOptionalIntegerOption(params.opts.limit, { min: 1 }) ?? params.defaultLimit;

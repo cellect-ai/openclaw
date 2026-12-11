@@ -59,6 +59,7 @@ function fixture() {
   const handleSlackMessage = vi.fn<SlackMessageHandler>(async (_message, opts) => {
     await opts.operatorTurn?.authorize(sessionKey);
     admitted();
+    return false;
   });
   const authorize = vi.fn(async (_intent: SlackOperatorIngress, _sessionKey: string) => true);
   const lifecycle = {

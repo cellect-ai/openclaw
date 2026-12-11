@@ -107,6 +107,7 @@ describe("channel turn durable delivery runId propagation", () => {
       params.replyOptions?.onPreparedAgentRunStart?.({
         runId: "run-with-token",
         executionIdentityToken: token,
+        transcriptStart: null,
       });
       await params.dispatcherOptions.deliver({ text: "hello" }, finalInfo);
       return finalDispatch();

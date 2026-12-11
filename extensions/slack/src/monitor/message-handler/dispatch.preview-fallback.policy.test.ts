@@ -1,5 +1,5 @@
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
-import type { SlackSendResult } from "../../send.js";
+import type { SlackSendResult } from "../../send-results.js";
 import type * as SlackStreaming from "../../streaming.js";
 import type { TestReplyPayload } from "./dispatch.compact-progress.test-support.js";
 import type { SlackReplyOptionEvent } from "./dispatch.compact-progress.test-support.js";

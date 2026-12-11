@@ -313,12 +313,12 @@ async function resolveHostValidatedSandboxWorkdir(params: {
     sandbox: params.sandbox,
     includeReadOnlySkillMounts: true,
   });
-  if (mappedHostWorkdir && !resolveExistingHostWorkdir(mappedHostWorkdir.hostRoot)) {
+  if (mappedHostWorkdir && !(await resolveExistingHostWorkdir(mappedHostWorkdir.hostRoot))) {
     // A configured bind whose host source is not visible from this process (for
     // example a gateway running in its own container) cannot be proved here.
     // The path is lexically inside the configured mount, so hand it to the
     // container as-is; the container runtime rejects it if it does not exist.
-    const workspaceHostCwd = resolveExistingHostWorkdir(params.sandbox.workspaceDir);
+    const workspaceHostCwd = await resolveExistingHostWorkdir(params.sandbox.workspaceDir);
     return workspaceHostCwd && isConfiguredBindMountRoot(params.sandbox, mappedHostWorkdir)
       ? {
           hostCwd: workspaceHostCwd,

@@ -17,7 +17,7 @@ vi.mock("openclaw/plugin-sdk/system-event-runtime", () => ({
 
 function createMessageHandler() {
   const harness = createSlackSystemEventTestHarness({ channelType: "channel" });
-  const handleSlackMessage = vi.fn(async () => {});
+  const handleSlackMessage = vi.fn(async () => false);
   registerSlackMessageEvents({ ctx: harness.ctx, handleSlackMessage });
   return {
     ctx: harness.ctx,

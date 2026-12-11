@@ -322,6 +322,7 @@ describe("Matrix sync admission", () => {
       client,
       startupMs: 0,
       queue,
+      shouldAwaitDecryption: async () => true,
       dispatch,
     });
     const message = {
@@ -355,6 +356,7 @@ describe("Matrix sync admission", () => {
       client: createClient(),
       startupMs: 0,
       queue,
+      shouldAwaitDecryption: async () => true,
       dispatch,
     });
     const event = {

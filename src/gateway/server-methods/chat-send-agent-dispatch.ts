@@ -41,6 +41,7 @@ import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-int
 import { updateChatRunProvider } from "../chat-abort.js";
 import { recordSessionOperatorSource } from "../session-operator-sources.js";
 import { prepareGatewaySkillLibraryTurn } from "../skill-library-authoring.js";
+import { formatForLog } from "../ws-log.js";
 import { buildAbortedChatSendPayload } from "./chat-abort-authorization.js";
 import { armAbortedPartialFallback } from "./chat-aborted-partial.js";
 import { broadcastChatDelta } from "./chat-broadcast.js";

@@ -483,7 +483,6 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   // leaving dispatch's signal live. The reader asked for no reply; silence is
   // not a delivery failure.
   const agentTurnStoppedByUser =
-    state.replyOperationRunState.agentTurn === "cancelled" &&
     state.replyOperationRunState.agentTurnAbortReason === "user";
   const noVisibleReplyFallbackAllowed = () =>
     !agentTurnStoppedByUser &&

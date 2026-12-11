@@ -52,6 +52,12 @@ function expectCounts(lane: string, activeCount: number, queuedCount: number) {
   expect(queue.getCommandLaneSnapshot(lane)).toMatchObject({ activeCount, queuedCount });
 }
 
+function diagnosticDebugMessages(): string[] {
+  return diagnosticMocks.diag.debug.mock.calls
+    .map(([message]) => message)
+    .filter((message): message is string => typeof message === "string");
+}
+
 describe("command queue", () => {
   beforeAll(async () => {
     queue = await import("./command-queue.js");

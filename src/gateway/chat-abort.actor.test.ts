@@ -39,10 +39,16 @@ it.each(["timeout", "restart", "auth-revoked", "superseded", undefined])(
       broadcast: vi.fn(),
       nodeSendToSession: vi.fn(),
     };
+    const diagnosticReason =
+      stopReason === "timeout" || stopReason === "restart" || stopReason === "superseded"
+        ? stopReason
+        : stopReason === "auth-revoked"
+          ? "authority-revoked"
+          : "external_signal";
     expect(
       abortChatRunById(ops, {
         runId: "actor-run",
-        sessionKey: actor.sessionKey,
+        diagnosticReason,
         stopReason,
         stopActor: actor,
       }).aborted,
@@ -88,7 +94,7 @@ it.each(["matching", "foreign-session", "foreign-agent", "settled", "reentrant",
         nested(
           abortChatRunById(ops, {
             runId: "actor-run",
-            sessionKey: actor.sessionKey,
+            diagnosticReason: "rpc",
             stopReason: "rpc",
             stopActor: { ...actor, userId: "@second:matrix.test" },
           }),
@@ -113,7 +119,7 @@ it.each(["matching", "foreign-session", "foreign-agent", "settled", "reentrant",
       expect(
         abortChatRunById(ops, {
           runId: "actor-run",
-          sessionKey: actor.sessionKey,
+          diagnosticReason: "rpc",
           stopReason: "rpc",
           stopActor: supplied,
         }).aborted,
@@ -123,7 +129,7 @@ it.each(["matching", "foreign-session", "foreign-agent", "settled", "reentrant",
       expect(
         abortChatRunById(ops, {
           runId: "actor-run",
-          sessionKey: actor.sessionKey,
+          diagnosticReason: "rpc",
           stopReason: "rpc",
           stopActor: { ...actor, userId: "@late:matrix.test" },
         }).aborted,

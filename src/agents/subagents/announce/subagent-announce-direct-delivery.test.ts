@@ -779,7 +779,7 @@ it.each(["generation", "session", "cancelled", "source", "physical", "foreign"] 
       const cleanup = selectedInput;
       onTestFinished(() => {
         retireSessionControllerInput(cleanup);
-        clearSessionControllerMailbox(cleanup.mailbox, () => {});
+        clearSessionControllerMailbox(cleanup.mailbox, () => {}, "reset");
       });
     }
     const result = await sendSubagentAnnounceDirectly({

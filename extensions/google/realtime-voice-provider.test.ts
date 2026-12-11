@@ -570,9 +570,12 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
         }),
       }),
     });
-    expect(result?.initialMessage).toMatchObject({
-      setup: {
-        inputAudioTranscription: { languageCodes: ["en-US"] },
+    expect(result).toMatchObject({
+      transport: "provider-websocket",
+      initialMessage: {
+        setup: {
+          inputAudioTranscription: { languageCodes: ["en-US"] },
+        },
       },
     });
 
@@ -581,9 +584,12 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
       providerConfig: { apiKey: "gemini-key", model: "gemini-live-2.5-flash-preview" },
       language: "es_MX",
     });
-    expect(localized?.initialMessage).toMatchObject({
-      setup: {
-        inputAudioTranscription: { languageCodes: ["es-MX"] },
+    expect(localized).toMatchObject({
+      transport: "provider-websocket",
+      initialMessage: {
+        setup: {
+          inputAudioTranscription: { languageCodes: ["es-MX"] },
+        },
       },
     });
   });

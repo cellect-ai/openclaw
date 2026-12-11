@@ -138,8 +138,12 @@ describe("before_agent_reply runner boundary", () => {
   it("marks synthesized silent handled replies with silentReply metadata so NO_REPLY is never delivered", () => {
     const payloads = buildHandledBeforeAgentReplyPayloads();
     expect(payloads).toEqual([{ text: SILENT_REPLY_TOKEN }]);
-    expect(getReplyPayloadMetadata(payloads[0])?.silentReply).toBe(true);
-    expect(normalizeReplyPayloadOutcome(payloads[0])).toEqual({
+    const payload = payloads[0];
+    if (!payload) {
+      throw new Error("expected silent reply payload");
+    }
+    expect(getReplyPayloadMetadata(payload)?.silentReply).toBe(true);
+    expect(normalizeReplyPayloadOutcome(payload)).toEqual({
       kind: "suppress",
       reason: "silent",
     });

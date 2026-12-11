@@ -90,7 +90,7 @@ test.for([
       const abortRpc = () =>
         abortChatRunById(createChatAbortOps(context), {
           runId,
-          sessionKey: upload.session.sessionKey,
+          diagnosticReason: "rpc",
           stopReason: "rpc",
         });
       try {

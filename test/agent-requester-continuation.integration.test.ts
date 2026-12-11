@@ -88,7 +88,7 @@ async function nativeContinuation(
   const capability = createCronCreatorAuthorityCapability(
     overrides.wrongClaim ? "unrelated-run" : RUN,
     { kind: "unknown" },
-    { source: "channel-owner", isCurrent },
+    { source: "channel-owner" },
     isCurrent,
     undefined,
     overrides.withoutOwner

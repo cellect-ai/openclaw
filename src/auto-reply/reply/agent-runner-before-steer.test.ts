@@ -105,8 +105,8 @@ describe("before_steer: a plugin keeps a message out of the active run", () => {
     resetRecentQueuedMessageIdDedupe();
   });
   afterEach(() => {
-    clearFollowupQueue(KEY);
-    clearSessionQueues([KEY]);
+    clearFollowupQueue(KEY, "reset");
+    clearSessionQueues([KEY], "reset");
     vi.restoreAllMocks();
   });
 

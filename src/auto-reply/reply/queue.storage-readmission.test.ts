@@ -104,7 +104,7 @@ it("runs a queued followup after the incognito chat-send storage admission has e
     ]);
     expect(observedSessionId).toBe(seededSessionId);
   } finally {
-    clearFollowupQueue(sessionKey);
+    clearFollowupQueue(sessionKey, "reset");
     memorySessionActorRegistry.closeDatabase(target);
     resetGatewayWorkAdmission();
   }

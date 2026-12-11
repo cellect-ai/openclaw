@@ -473,11 +473,13 @@ it("carries requesterOwner without managementEntitlement on early partitions and
     admitted?.bindRunScope({
       runId: "early-owner",
       callerOrigin: admitted.callerOrigin,
+      grantTokens: new Set(),
       managementEntitlement: admitted.managementEntitlement,
       requesterOwner: admitted.requesterOwner,
       isCurrent: admitted.isCurrent,
       active: true,
       signal: controller.signal,
+      abort: () => controller.abort(),
     });
     expect(admitted?.isCurrent()).toBe(true);
     admitted?.release?.();
@@ -587,36 +589,42 @@ it("retains Fi Matrix requester owner across a non-yielded subagent spawn wake",
   const prepared = await inAdminRun(
     "original",
     async () => {
-      const authority = await requesterCron.prepareRequesterFollowupAuthority({
-        requesterTurnRunId: "original",
-        requesterAgentId: "main",
-        requesterSessionKey: SESSION,
-        requesterSessionId: "requester-session",
-        sourceSessionKey: child.childSessionKey,
-      });
-      expectDefined(authority);
+      const authority = expectDefined(
+        await requesterCron.prepareRequesterFollowupAuthority({
+          requesterTurnRunId: "original",
+          requesterAgentId: "main",
+          requesterSessionKey: SESSION,
+          requesterSessionId: "requester-session",
+          sourceSessionKey: child.childSessionKey,
+        }),
+        "authority",
+      );
       authority.assertCurrent();
       authority.bind({ entry: child, runs });
       return authority;
     },
     { requesterOwner, managementEntitlement: undefined },
   );
-  expectDefined(prepared);
+  expectDefined(prepared, "prepared");
   // Original turn has ended; the child completion wake must still recover requesterOwner.
-  const caller = requesterCron.captureRequesterFollowupContinuationCaller(child, "announce-run-1");
-  expectDefined(caller);
+  const caller = expectDefined(
+    requesterCron.captureRequesterFollowupContinuationCaller(child, "announce-run-1"),
+    "caller",
+  );
   await caller.run(async () => {
-    const admission = requesterCron.consumeRequesterCronAuthorityAdmission({
-      runId: "announce-run-1",
-      sessionKey: SESSION,
-      sessionId: "requester-session",
-      inputProvenance: {
-        kind: "inter_session",
-        sourceSessionKey: child.childSessionKey,
-        sourceTool: "subagent_announce",
-      },
-    });
-    expectDefined(admission);
+    const admission = expectDefined(
+      requesterCron.consumeRequesterCronAuthorityAdmission({
+        runId: "announce-run-1",
+        sessionKey: SESSION,
+        sessionId: "requester-session",
+        inputProvenance: {
+          kind: "inter_session",
+          sourceSessionKey: child.childSessionKey,
+          sourceTool: "subagent_announce",
+        },
+      }),
+      "admission",
+    );
     expect(admission.requesterOwner).toBe(requesterOwner);
     expect(admission.isCurrent()).toBe(true);
     // Resetting/archiving the requester session immediately invalidates the continuation.
@@ -646,14 +654,16 @@ it("revokes prepared non-yielded followup authority on fresh user turn or sessio
   await inAdminRun(
     "original",
     async () => {
-      const authority = await requesterCron.prepareRequesterFollowupAuthority({
-        requesterTurnRunId: "original",
-        requesterAgentId: "main",
-        requesterSessionKey: SESSION,
-        requesterSessionId: "requester-session",
-        sourceSessionKey: child.childSessionKey,
-      });
-      expectDefined(authority);
+      const authority = expectDefined(
+        await requesterCron.prepareRequesterFollowupAuthority({
+          requesterTurnRunId: "original",
+          requesterAgentId: "main",
+          requesterSessionKey: SESSION,
+          requesterSessionId: "requester-session",
+          sourceSessionKey: child.childSessionKey,
+        }),
+        "authority",
+      );
       authority.bind({ entry: child, runs });
     },
     { requesterOwner, managementEntitlement: undefined },
@@ -680,14 +690,16 @@ it("yield authority supersedes an earlier non-yielded spawn followup authority",
   await inAdminRun(
     "original",
     async () => {
-      const followup = await requesterCron.prepareRequesterFollowupAuthority({
-        requesterTurnRunId: "original",
-        requesterAgentId: "main",
-        requesterSessionKey: SESSION,
-        requesterSessionId: "requester-session",
-        sourceSessionKey: child.childSessionKey,
-      });
-      expectDefined(followup);
+      const followup = expectDefined(
+        await requesterCron.prepareRequesterFollowupAuthority({
+          requesterTurnRunId: "original",
+          requesterAgentId: "main",
+          requesterSessionKey: SESSION,
+          requesterSessionId: "requester-session",
+          sourceSessionKey: child.childSessionKey,
+        }),
+        "followup",
+      );
       followup.bind({ entry: child, runs });
       expect(await mark(batch)).toBe(1);
     },
@@ -699,8 +711,7 @@ it("yield authority supersedes an earlier non-yielded spawn followup authority",
     requesterCron.captureRequesterFollowupContinuationCaller(child, "announce-run-3"),
   ).toBeUndefined();
   await dispatch(batch, async () => {
-    const admission = consume(batch);
-    expectDefined(admission);
+    const admission = expectDefined(consume(batch), "admission");
     expect(admission.requesterOwner).toBe(requesterOwner);
   });
 });

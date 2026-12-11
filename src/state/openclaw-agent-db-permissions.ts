@@ -39,12 +39,12 @@ export function agentDatabasePermissionsNeedRepair(
     return true;
   }
   const differs = (target: string, mode: number) => (statSync(target).mode & 0o7777) !== mode;
-  if (isDefaultAgentDatabase && differs(dir, OPENCLAW_AGENT_DB_DIR_MODE)) {
+  if (isDefaultAgentDatabase && differs(dir, AGENT_DB_DIR_MODE)) {
     return true;
   }
   return resolveSqliteDatabaseFilePaths(pathname).some((candidate) => {
     try {
-      return differs(candidate, OPENCLAW_AGENT_DB_FILE_MODE);
+      return differs(candidate, AGENT_DB_FILE_MODE);
     } catch (error) {
       // SAFETY: statSync throws Node system errors, which carry an errno code.
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {

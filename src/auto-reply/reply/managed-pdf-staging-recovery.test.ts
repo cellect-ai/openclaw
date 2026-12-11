@@ -91,6 +91,7 @@ async function setup(configure?: (cfg: OpenClawConfig) => void) {
     const policy: Parameters<typeof recoverManagedPdfStagingFailure>[0]["policy"] = {
       cfg,
       ...scope,
+      runtimePolicySessionKey: scope.sessionKey,
       workspaceDir,
       stagedAttachmentCount: 0,
       sessionEntry,

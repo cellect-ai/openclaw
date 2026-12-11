@@ -9,12 +9,12 @@ describe("disableHeadlessMatrixRtc", () => {
     const startMatrixRTC = vi.fn();
     const stop = vi.fn();
     emitter.on(ClientEvent.Sync, startMatrixRTC);
-    const client = Object.assign(emitter, {
+    const client: EventEmitter & HeadlessMatrixRtcControl = Object.assign(emitter, {
       startMatrixRTC,
       matrixRTC: { stop },
-    }) as unknown as MatrixJsClient & HeadlessMatrixRtcControl;
+    });
 
-    disableHeadlessMatrixRtc(client);
+    disableHeadlessMatrixRtc(client as unknown as MatrixJsClient);
 
     expect(emitter.listenerCount(ClientEvent.Sync)).toBe(0);
     expect(stop).toHaveBeenCalledTimes(1);

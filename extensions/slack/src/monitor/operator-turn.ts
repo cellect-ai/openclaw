@@ -185,7 +185,7 @@ export function createSlackOperatorTurnRuntime(params: {
     ) {
       throw new Error("Slack operator turn channel identity is unavailable");
     }
-    lifecycle.abortSignal.throwIfAborted();
+    lifecycle.abortSignal?.throwIfAborted();
     await params.handleSlackMessage(
       {
         type: "message",
@@ -216,7 +216,7 @@ export function createSlackOperatorTurnRuntime(params: {
             }
             await params.assertAgentBinding(turn.agentId);
             await readChannel(turn);
-            lifecycle.abortSignal.throwIfAborted();
+            lifecycle.abortSignal?.throwIfAborted();
             if (!(await params.authorize(turn, sessionKey))) {
               throw new SlackOperatorTurnAuthorizationError(
                 "Fi operator turn authorization is no longer valid",

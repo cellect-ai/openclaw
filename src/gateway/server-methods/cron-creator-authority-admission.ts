@@ -23,6 +23,7 @@ export type GatewayCronCreatorAuthorityAdmission = Readonly<{
   runId: string;
   callerOrigin: { kind: "local" } | { kind: "unknown" };
   managementEntitlement?: CronCreatorAuthorityCapability["managementEntitlement"];
+  requesterOwner?: CronCreatorAuthorityCapability["requesterOwner"];
   personalProfileId?: string;
   personalEditsOnly?: true;
   /** Create under the caller’s existing restrictions, without fresh host authority. */
@@ -213,6 +214,7 @@ export function prepareGatewayCronCreatorAuthorityAdmission(
       undefined,
       authority.callerScopedCreation,
       authority,
+      authority.requesterOwner,
     );
     if (!boundRunScope) {
       throw new Error("Requester continuation run scope could not be created");

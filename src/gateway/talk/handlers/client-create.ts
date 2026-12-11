@@ -119,8 +119,14 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
       requested.provider,
       requested.model,
     );
-    const { transport, wantsCameraFrames, wantsGatewayControl, clientControl, transportError } =
-      resolveTalkClientLaunch(params, realtimeConfig);
+    const {
+      brain,
+      transport,
+      wantsCameraFrames,
+      wantsGatewayControl,
+      clientControl,
+      transportError,
+    } = resolveTalkClientLaunch(params, realtimeConfig);
     if (transportError) {
       return rejectRequest(transportError.code, transportError.message);
     }

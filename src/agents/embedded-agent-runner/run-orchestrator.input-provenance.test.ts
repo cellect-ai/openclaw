@@ -98,8 +98,12 @@ it.each([
         },
       ]);
       if (kind === "internal_system") {
-        expect(getReplyPayloadMetadata(result.payloads![0])?.silentReply).toBe(true);
-        expect(normalizeReplyPayloadOutcome(result.payloads![0])).toEqual({
+        const payload = result.payloads?.[0];
+        if (!payload) {
+          throw new Error("expected silent reply payload");
+        }
+        expect(getReplyPayloadMetadata(payload)?.silentReply).toBe(true);
+        expect(normalizeReplyPayloadOutcome(payload)).toEqual({
           kind: "suppress",
           reason: "silent",
         });
