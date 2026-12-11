@@ -40,6 +40,7 @@ import {
   resolveMatrixMsgType,
 } from "./send/formatting.js";
 import { prepareImageInfo, uploadMediaWithEncryption } from "./send/media.js";
+import { liftMatrixOpenUI, MATRIX_OPENUI_CONTENT_KEY } from "./send/openui.js";
 import { createMatrixSendReceipt, type MatrixReceiptEvent } from "./send/receipt.js";
 import { applyMatrixStreamPhase } from "./send/stream-phase.js";
 import { normalizeThreadId, resolveMatrixRoomId } from "./send/targets.js";
@@ -208,7 +209,16 @@ export async function sendMessageMatrix(
         : null;
       let plannedEvents: readonly MatrixPreparedEvent[] | undefined = storedPlan?.events;
       if (!plannedEvents) {
-        const preparedText = chunkMatrixText(messageText, {
+        // A media caption keeps its text; only a text reply carries a lifted view.
+        const openUI = opts.mediaUrl
+          ? undefined
+          : liftMatrixOpenUI({
+              text: messageText,
+              extraContent: opts.extraContent,
+              cfg,
+              accountId: opts.accountId,
+            });
+        const preparedText = chunkMatrixText(openUI?.text ?? messageText, {
           cfg,
           accountId: opts.accountId,
         });
@@ -217,7 +227,7 @@ export async function sendMessageMatrix(
         const relation = buildMatrixMessageRelation({ ...opts, threadId });
         let textChunks = chunks;
         let textRelation = relation;
-        let pendingExtraContent = opts.extraContent;
+        let pendingExtraContent = openUI?.extraContent ?? opts.extraContent;
         const events: Omit<MatrixPreparedEvent, "transactionId">[] = [];
         const prepareContent = async (
           content: MatrixOutboundContent,
@@ -630,15 +640,25 @@ export async function editMessageMatrix(
     async (client) => {
       const resolvedRoom = await resolveMatrixRoomId(client, roomId);
       const cfg = requireRuntimeConfig(opts.cfg, "Matrix message edit") as CoreConfig;
-      const { convertedText, preparedBody, tableMode } = prepareMatrixSingleText(newText, {
+      const openUI = liftMatrixOpenUI({
+        text: newText,
+        extraContent: opts.extraContent,
         cfg,
         accountId: opts.accountId,
+        replacement: true,
       });
+      const { convertedText, preparedBody, tableMode } = prepareMatrixSingleText(
+        openUI?.text ?? newText,
+        {
+          cfg,
+          accountId: opts.accountId,
+        },
+      );
       const newContent = withMatrixExtraContentFields(
         buildTextContent(convertedText, undefined, {
           msgtype: opts.msgtype,
         }),
-        opts.extraContent,
+        openUI?.extraContent ?? opts.extraContent,
       );
       if (opts.publication) {
         (newContent as Record<string, unknown>)[MATRIX_PROJECTION_CONTENT_KEY] =
@@ -682,9 +702,14 @@ export async function editMessageMatrix(
       }
 
       // Spread newContent into the outer event so clients that don't support
-      // m.new_content still see properly formatted text (with HTML).
+      // m.new_content still see properly formatted text (with HTML). A lifted
+      // view rides only the replacement, so the program is not sent twice.
+      const { [MATRIX_OPENUI_CONTENT_KEY]: _liftedView, ...fallbackContent } = newContent as Record<
+        string,
+        unknown
+      >;
       const content: Record<string, unknown> = {
-        ...newContent,
+        ...(openUI ? fallbackContent : newContent),
         body: `* ${newContent.body}`,
         ...(typeof newContent.formatted_body === "string"
           ? { formatted_body: `* ${newContent.formatted_body}` }
