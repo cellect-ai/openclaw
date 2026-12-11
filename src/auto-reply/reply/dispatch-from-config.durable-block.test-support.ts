@@ -141,6 +141,64 @@ export function registerDurableBlockRoutingTests(): void {
     expect(routeCall?.to).toBe("imessage:+15550001111");
   });
 
+  it("routes explicit delivery replies when channel-attributed Provider matches OriginatingChannel (Matrix Talk consult)", async () => {
+    setNoAbort();
+    mocks.routeReply.mockClear();
+    mocks.isRoutableChannel.mockImplementation((channel) => channel === "matrix");
+    installThreadingTestPlugin({ id: "matrix" });
+    const cfg = emptyConfig;
+    const dispatcher = createDispatcher();
+    const ctx = buildTestCtx({
+      Provider: "matrix",
+      Surface: "matrix",
+      ChatType: "group",
+      SenderId: "@speaker:matrix.example",
+      AccountId: "shapeadminprod",
+      MessageThreadId: "$thread-root",
+      OriginatingChannel: "matrix",
+      OriginatingTo: "room:!room:matrix.example",
+      ExplicitDeliverRoute: true,
+    });
+
+    const replyResolver = async () => ({ text: "Written agent answer" }) satisfies ReplyPayload;
+    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+
+    expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
+    const routeCall = firstRouteReplyCall();
+    expect(routeCall?.channel).toBe("matrix");
+    expect(routeCall?.to).toBe("room:!room:matrix.example");
+    expect(routeCall?.accountId).toBe("shapeadminprod");
+    expect(routeCall?.threadId).toBe("$thread-root");
+    expect(routeCall?.payload).toMatchObject({ text: "Written agent answer" });
+  });
+
+  it("keeps native channel dispatch on the channel dispatcher when ExplicitDeliverRoute is not set", async () => {
+    setNoAbort();
+    mocks.routeReply.mockClear();
+    mocks.isRoutableChannel.mockImplementation((channel) => channel === "matrix");
+    installThreadingTestPlugin({ id: "matrix" });
+    const cfg = emptyConfig;
+    const dispatcher = createDispatcher();
+    const ctx = buildTestCtx({
+      Provider: "matrix",
+      Surface: "matrix",
+      ChatType: "group",
+      SenderId: "@speaker:matrix.example",
+      AccountId: "shapeadminprod",
+      MessageThreadId: "$thread-root",
+      OriginatingChannel: "matrix",
+      OriginatingTo: "room:!room:matrix.example",
+    });
+
+    const replyResolver = async () => ({ text: "Native channel answer" }) satisfies ReplyPayload;
+    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+
+    expect(mocks.routeReply).not.toHaveBeenCalled();
+    expect(dispatcher.sendFinalReply).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "Native channel answer" }),
+    );
+  });
+
   it.each(["delivered", "held", "released"] as const)(
     "settles native async blocks through the adapter without suppressing an identical final (%s)",
     async (custody) => {

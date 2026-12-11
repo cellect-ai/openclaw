@@ -9,6 +9,12 @@ import {
   setReplyPayloadMetadata,
   type ReplyPayload,
 } from "../reply-payload.js";
+import {
+  bindReplyPublication,
+  detachReplyPublicationPrefix,
+  finishReplyPublicationPrefix,
+} from "../reply-publication.js";
+import { nativeFinalDeliveryReference } from "./native-final-delivery.js";
 import type { ReplyDispatchKind } from "./reply-dispatcher.types.js";
 
 export async function runReplyPayloadSendingHook(
@@ -28,31 +34,46 @@ export async function runReplyPayloadSendingHook(
   }
 
   const originalText = params.payload.text;
-  const result = await hookRunner.runReplyPayloadSending(
-    {
-      payload: params.payload,
-      kind: params.kind,
-      channel: params.channel,
-      sessionKey: params.sessionKey,
-      runId: params.runId,
-      usageState: params.usageState,
-    },
-    params.context,
-  );
+  const event = {
+    payload: params.payload,
+    kind: params.kind,
+    channel: params.channel,
+    sessionKey: params.sessionKey,
+    runId: params.runId,
+    usageState: params.usageState,
+  };
+  const publication = bindReplyPublication(event, {
+    ...params,
+    nativeFinal: nativeFinalDeliveryReference(params.payload),
+  });
+  const detached = detachReplyPublicationPrefix(params.payload);
+  event.payload = copyReplyPayloadMetadata(params.payload, detached);
+  const publishedEvent = Object.assign(event, {
+    publicationId: publication.publicationId,
+    publishedAtMs: publication.publishedAtMs,
+  });
+  const result = await hookRunner.runReplyPayloadSending(publishedEvent, params.context);
 
   if (result?.cancel) {
     return null;
   }
-  const payload = copyReplyPayloadMetadata(params.payload, result?.payload ?? params.payload);
+  const payload = (result?.payload as ReplyPayload | undefined) ?? event.payload;
+  const ownedPayload = copyReplyPayloadMetadata(params.payload, payload);
+  const finalPayload =
+    detached === params.payload
+      ? ownedPayload
+      : copyReplyPayloadMetadata(ownedPayload, finishReplyPublicationPrefix(ownedPayload));
   const metadata = getReplyPayloadMetadata(params.payload);
   if (
     params.kind === "final" &&
     params.runId &&
     (metadata?.runFailureReply || metadata?.terminalProviderError) &&
-    payload.text?.trim() &&
-    payload.text !== originalText
+    finalPayload.text?.trim() &&
+    finalPayload.text !== originalText
   ) {
-    setReplyPayloadMetadata(payload, { rewrittenFailure: { runId: params.runId, originalText } });
+    setReplyPayloadMetadata(finalPayload, {
+      rewrittenFailure: { runId: params.runId, originalText },
+    });
   }
-  return payload;
+  return finalPayload;
 }

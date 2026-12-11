@@ -34,6 +34,7 @@ import type {
   SessionPendingInputWorkerReceipt,
 } from "./session-pending-input.types.js";
 import type { SessionMentionInvitation } from "./session-sharing-authority.types.js";
+import type { SessionTranscriptQuestionAnswerWorkerFacts } from "./session-transcript-read-fence.js";
 import type {
   InitialSessionTranscriptWriter,
   SessionTranscriptWriterFence,
@@ -68,6 +69,7 @@ export type InitialSessionEntryCommit = {
 export type SessionMetadataMessageControl = {
   mentionInvitation?: SessionMentionInvitation;
   pendingInput?: { facts: SessionPendingInputWorkerFacts; relocation?: string };
+  questionAnswers?: SessionTranscriptQuestionAnswerWorkerFacts;
   freshMessageCheck?: true;
 };
 

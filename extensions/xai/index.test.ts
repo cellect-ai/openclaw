@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import type { OpenClawPluginApi, ProviderCatalogContext } from "openclaw/plugin-sdk/plugin-entry";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
-import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  registerSingleProviderPlugin,
+  registerProviderPlugin,
+  createCapturedPluginRegistration,
+  requireRegisteredProvider as requireEntry,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import {
   clearLiveCatalogCacheForTests,
   type LiveModelCatalogFetchGuard,
@@ -10,6 +15,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/provider-onboard";
 import { createNonExitingRuntime } from "openclaw/plugin-sdk/runtime-env";
 import { createProviderUsageFetch, makeResponse } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveRealtimeVoiceProviderCapabilitiesAsync } from "../../src/talk/provider-resolver.js";
 
 const providerAuthRuntimeMocks = vi.hoisted(() => ({
   resolveApiKeyForProvider: vi.fn(),
@@ -21,7 +27,7 @@ import plugin from "./index.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { buildLiveXaiProvider } from "./provider-catalog.js";
 import setupPlugin from "./setup-api.js";
-import { captureXaiRequest } from "./test-helpers.js";
+import { captureXaiRequest, xaiModel } from "./test-helpers.js";
 
 type XaiAutoEnableProbe = Parameters<OpenClawPluginApi["registerAutoEnableProbe"]>[0];
 
@@ -435,6 +441,80 @@ describe("xai provider plugin", () => {
     ).toBe(expected);
   });
 
+  it("classifies exhausted Grok credits and subscription requirements as billing", async () => {
+    const provider = await registerSingleProviderPlugin(plugin);
+
+    expect(
+      provider.classifyFailoverReason?.({
+        errorMessage: '403 {"error":"You have run out of credits"}',
+      }),
+    ).toBe("billing");
+    expect(
+      provider.classifyFailoverReason?.({
+        errorMessage: '403 {"error":"You need a Grok subscription"}',
+      }),
+    ).toBe("billing");
+    expect(
+      provider.classifyFailoverReason?.({
+        errorMessage: "403 Forbidden",
+      }),
+    ).toBeUndefined();
+    expect(
+      provider.classifyFailoverReason?.({
+        errorMessage: "429 Too Many Requests",
+      }),
+    ).toBe("rate_limit");
+  });
+
+  it("registers xAI speech providers for batch and streaming STT", async () => {
+    const { mediaProviders, realtimeTranscriptionProviders } = await registerProviderPlugin({
+      plugin,
+      id: "xai",
+      name: "xAI Provider",
+    });
+
+    const mediaProvider = requireEntry(mediaProviders, "xai");
+    expect(mediaProvider.capabilities).toEqual(["audio"]);
+    expect(mediaProvider.defaultModels).toBeUndefined();
+    const realtimeProvider = requireEntry(realtimeTranscriptionProviders, "xai");
+    expect(realtimeProvider.label).toBe("xAI Realtime Transcription");
+    expect(realtimeProvider.aliases).toContain("xai-realtime");
+  });
+
+  it("registers xAI realtime voice for Talk gateway-relay", async () => {
+    const captured = createCapturedPluginRegistration({
+      id: "xai",
+      name: "xAI Provider",
+      source: "test",
+    });
+    plugin.register(captured.api);
+    const realtimeVoiceProvider = requireEntry(captured.realtimeVoiceProviders, "xai");
+    expect(realtimeVoiceProvider.label).toBe("xAI Grok Voice");
+    expect(realtimeVoiceProvider.aliases).toContain("grok-voice");
+    expect(realtimeVoiceProvider.capabilities?.transports).toEqual(["gateway-relay"]);
+    const litellmProvider = requireEntry(captured.realtimeVoiceProviders, "litellm");
+    expect(litellmProvider.label).toBe("LiteLLM Realtime (Grok / Google)");
+    expect(litellmProvider.models).toEqual(["grok-voice-think-fast-2.0", "gemini-3.8-live"]);
+    expect(litellmProvider.capabilities?.transports).toEqual(["gateway-relay"]);
+    const voicesByModel = (
+      await resolveRealtimeVoiceProviderCapabilitiesAsync({
+        surface: "gateway-relay",
+        provider: litellmProvider,
+        providerConfig: { model: "grok-voice-think-fast-2.0" },
+      })
+    )?.voicesByModel;
+    expect(voicesByModel?.["grok-voice-think-fast-2.0"]).toEqual([
+      "eve",
+      "ara",
+      "rex",
+      "sal",
+      "leo",
+    ]);
+    expect(voicesByModel?.["gemini-3.8-live"]).toEqual(
+      expect.arrayContaining(["Kore", "Puck", "Sulafat"]),
+    );
+  });
+
   it("forwards exact caller cancellation through the registered lazy X search factory", async () => {
     const factory = billedToolFactory("x_search");
     const tool = factory(xaiToolContext("x_search", "xai", true));
@@ -599,6 +679,30 @@ describe("xai provider plugin", () => {
     expect(
       ["grok-4.20-multi-agent-experimental-beta-0304", "grok-3-mini-fast"].map(modern),
     ).toEqual([false, false]);
+  });
+
+  it.each([
+    ["https://cli-chat-proxy.grok.com/v1", true],
+    ["https://api.x.ai/v1", false],
+    ["https://cli-chat-proxy.grok.com.example/v1", false],
+  ])("routes simple-completion OAuth headers only to %s", (baseUrl, oauth) => {
+    const captured = captureXaiRequest(xaiModel({ id: "grok-4.7", baseUrl }), {
+      headers: { "X-Existing": "kept", "x-delete": null },
+      payload: { input: "utility request" },
+      wrap: (ctx) => registeredProvider.wrapSimpleCompletionStreamFn?.(ctx) ?? ctx.streamFn,
+    });
+    expect(captured.payload).toEqual({ input: "utility request" });
+    expect(captured.headers).toEqual({
+      "X-Existing": "kept",
+      "x-delete": null,
+      ...(oauth
+        ? {
+            "x-grok-client-version": "1.0.13",
+            "x-grok-model-override": "grok-4.7",
+            "X-XAI-Token-Auth": "xai-grok-cli",
+          }
+        : {}),
+    });
   });
 
   async function fetchUsage(payload: unknown, status = 200) {

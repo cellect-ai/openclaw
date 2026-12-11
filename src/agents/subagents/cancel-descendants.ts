@@ -31,6 +31,7 @@ export async function abortControlledSubagents(params: {
   parentStopAccepted?: () => boolean;
   /** Explicit Stop callers opt in; administrative cleanup does not announce a Stop. */
   stopSource?: ExplicitRunStopSource;
+  preservePendingInputs?: true;
   prepareSelection?: {
     acceptsRequest: SubagentRequestSessionOrigin["acceptsRequest"];
     prepare: () => Promise<{
@@ -237,6 +238,7 @@ export async function abortControlledSubagents(params: {
         },
         assertCurrent,
         beforeKill,
+        ...(params.preservePendingInputs ? { preservePendingInputs: true } : {}),
       });
     }
   } catch (error) {

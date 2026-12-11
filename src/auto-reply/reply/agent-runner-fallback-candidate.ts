@@ -14,6 +14,7 @@ import {
   assertCronRuntimeAuthorityCandidate,
   resolveCronSandboxPlacement,
 } from "../../cron/isolated-agent/run-admission.js";
+import { requiresLegacyHeartbeatExplicitReply } from "../../cron/legacy-heartbeat-reply-policy.js";
 import { revokeMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
@@ -268,6 +269,25 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           sessionEntry: params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry(),
           agentRuntime: runOptions.agentHarnessRuntimeOverride,
         });
+        if (candidateRun.scheduledAutomation?.job.legacyHeartbeatReplyPolicy) {
+          const explicitOnly = requiresLegacyHeartbeatExplicitReply({
+            job: candidateRun.scheduledAutomation.job,
+            config: params.runtimeConfig,
+            chatType: turn.sessionCtx.ChatType,
+            runtime: candidateAgentRuntime,
+          });
+          candidateRun.scheduledAutomation.legacyHeartbeatExplicitOnly = explicitOnly;
+          if (candidateRun.cliSessionBindingFacts) {
+            candidateRun.cliSessionBindingFacts = {
+              ...candidateRun.cliSessionBindingFacts,
+              sourceReplyDeliveryMode: explicitOnly ? "message_tool_only" : "automatic",
+            };
+          }
+          sourceReplyDeliveryRuntime.applyPreparedMode(
+            candidateRun,
+            explicitOnly ? "message_tool_only" : "automatic",
+          );
+        }
         assertCronRuntimeAuthorityCandidate({
           authority: candidateRun.scheduledAutomation?.job.runtimeAuthority,
           candidateRuntime: candidateAgentRuntime,

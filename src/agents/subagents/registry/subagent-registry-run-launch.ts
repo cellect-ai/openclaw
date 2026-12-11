@@ -16,8 +16,14 @@ import { resolveAgentIdFromSessionKey } from "../../../routing/session-key.js";
 import { emitSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { normalizeDeliveryContext } from "../../../utils/delivery-context.shared.js";
+import { bindRequesterYieldCronAuthority } from "../../cron-creator-authority-context.js";
 import { resolveSubagentRequesterAgentId } from "../../subagent-requester-owner.js";
 import { getGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
+import {
+  prepareRequesterFollowupAuthority,
+  retireRequesterFollowupAuthority,
+  type PreparedRequesterFollowupAuthority,
+} from "../requester-cron-authority.js";
 import {
   prepareTerminatedCollectorLaunch,
   prepareSwarmCollectorCompletion,
@@ -107,10 +113,12 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
       childAgentId,
     );
     let authority: Awaited<ReturnType<typeof captureOperatorToolGatewayContinuationContext>>;
+    let followupAuthority: PreparedRequesterFollowupAuthority | undefined;
     let preparedRows: (() => ReadonlyMap<string, SubagentRunRecord>) | undefined;
     let plannedEntry: SubagentRunRecord | undefined;
     let registered: SubagentRunRecord | undefined;
     let custodyTransferred = false;
+    let followupBound = false;
     let queuedScope: SubagentRegistrationScope | undefined;
     let initialOutcome: "pending" | "refused" | "uncertain" = "pending";
     let initialFailure: unknown;
@@ -228,6 +236,7 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
       const assertCurrent = () => {
         options.assertCurrent?.();
         authority?.assertCurrent();
+        followupAuthority?.assertCurrent();
         registrationOwnership.assertCurrent();
         if (!isAgentEventLifecycleGenerationCurrent(lifecycleGeneration)) {
           throw new SubagentRegistryMutationRejectedError(
@@ -236,6 +245,30 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
         }
       };
       assertCurrent();
+      const requesterTurnRunId = registerParams.requesterTurnRunId?.trim();
+      const completionRequesterSessionId = registerParams.completionRequesterSessionId?.trim();
+      if (
+        !registerParams.collect &&
+        registerParams.expectsCompletionMessage === true &&
+        !options.acceptedRunReplay &&
+        requesterTurnRunId &&
+        completionRequesterSessionId
+      ) {
+        const withRequesterAuthority =
+          options.withRequesterAuthority ?? bindRequesterYieldCronAuthority(requesterTurnRunId);
+        const prepareFollowup = () =>
+          prepareRequesterFollowupAuthority({
+            requesterTurnRunId,
+            requesterAgentId,
+            requesterSessionKey,
+            requesterSessionId: completionRequesterSessionId,
+            sourceSessionKey: childSessionKey,
+          });
+        followupAuthority = await (withRequesterAuthority
+          ? withRequesterAuthority(prepareFollowup)
+          : prepareFollowup());
+        assertCurrent();
+      }
       // Restart re-admits this source for the woken parent turn, preserving unavailable custody.
       const requesterOperatorSource = captureQueuedOperatorRecoverySource(
         authority?.operatorAuthority,
@@ -379,6 +412,10 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
                 );
                 custodyTransferred = true;
               }
+              if (followupAuthority && !registerParams.collect) {
+                followupAuthority.bind({ entry, runs: this.options.runs });
+                followupBound = true;
+              }
             } finally {
               if (!registrationOwnership.superseded) {
                 registrationOwnership.accept(entry);
@@ -473,12 +510,16 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
         error.outcome === "not-committed"
       ) {
         subagentRuns.releaseCompletionAuthority(registered);
+        retireRequesterFollowupAuthority(registered);
       }
       throw error;
     } finally {
       registrationSettled = true;
       if (!custodyTransferred) {
         authority?.release();
+      }
+      if (!followupBound) {
+        followupAuthority?.release();
       }
       registrationOwnership.release();
     }

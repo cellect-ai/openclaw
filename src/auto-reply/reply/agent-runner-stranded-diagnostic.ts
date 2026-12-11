@@ -47,6 +47,7 @@ export function buildStrandedRetryDiagnostic(state: {
     sendPolicyDenied: sourceReplyPolicy.sendPolicyDenied,
     successfulSourceReplyDelivery: state.completedSourceReplyDelivery,
     isRoomEvent: false,
+    replyOperation: state.context.replyOperation,
   });
   return recovery.kind === "diagnostic" ? recovery.payload : undefined;
 }

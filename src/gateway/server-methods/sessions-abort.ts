@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   hasNonEmptyString,
@@ -34,6 +35,7 @@ import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/age
 import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-internal.js";
 import { resolveChatRunOwnerAgentId } from "../chat-run-owner.js";
 import { formatStopRequest } from "../control-plane-audit.js";
+import { prepareConversationStopActor } from "../conversation-stop-actor.js";
 import { resolveSessionForRun } from "../server-session-key.js";
 import {
   resolveRequestedSessionAgentId as resolveRequestedGlobalAgentId,
@@ -297,14 +299,43 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
     const abortSessionKey = canonicalKey === "global" ? "global" : resolvedAbortSessionKey;
     const lifecycleGeneration = getAgentEventLifecycleGeneration();
     const lifecycleRevision = sessionEntry?.lifecycleRevision;
-    const assertAbortCurrent = composeSessionSourceAssertion([
+    const assertAbortRequestCurrent = composeSessionSourceAssertion([
       assertRequesterCurrent,
       sessionMutationAuthorization?.assertCurrent,
       requester.sessionAuthority?.assertCurrent,
       requester.personalAuthority?.assertCurrent,
       () => assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration),
     ]);
+    const stopActorAdmission = await prepareConversationStopActor({
+      cfg,
+      client,
+      assertion: p.stopActor,
+      sessionKey: canonicalKey,
+      agentId: targetAgentId,
+      assertCurrent: assertAbortRequestCurrent,
+      readCurrentConfig: context.getRuntimeConfig,
+    });
+    const assertAbortCurrent = composeSessionSourceAssertion([
+      assertAbortRequestCurrent,
+      stopActorAdmission?.assertCurrent,
+    ]);
+    const stopActor = stopActorAdmission?.actor;
+    if (stopActorAdmission) {
+      stopActorDisposers.getStore()?.push(() => stopActorAdmission.dispose());
+    }
+    assertAbortCurrent();
+    if (stopActor && p.clearQueued) {
+      respondError(
+        respond,
+        ErrorCodes.INVALID_REQUEST,
+        "Conversation Stop preserves queued input; remove input through its owner.",
+      );
+      return;
+    }
+    const preservePendingInputs = stopActor ? (true as const) : undefined;
     const persistSessionAbort = createSessionAbortPersistence({
+      stopActor,
+      assertCurrent: assertAbortCurrent,
       sessionKey: canonicalKey,
       agentId: targetAgentId,
       lifecycleRevision,
@@ -331,6 +362,8 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
         agentId: targetAgentId,
         lifecycleRevision:
           sessionEntry?.sessionId === embeddedRun.sessionId ? lifecycleRevision : undefined,
+        stopActor,
+        preservePendingInputs,
         assertCurrent: assertAbortCurrent,
         hookContext: stopHookContext,
         persist: (owner) => persistSessionAbort(owner),
@@ -424,7 +457,8 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
         stopSucceeded &&
         !requestedRunId &&
         persistedSessionId &&
-        (p.clearQueued === true || canonicalKey === "global")
+        (p.clearQueued === true || canonicalKey === "global") &&
+        !preservePendingInputs
       ) {
         assertAbortCurrent();
         await retireSessionMcpRuntime({
@@ -468,6 +502,8 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       const result = await abortDormantSubagentSession(
         {
           context,
+          stopActor,
+          preservePendingInputs,
           sessionKey: canonicalKey,
           sessionKeyAliases: [key, ...(requestedKeyAliases ?? [])],
           agentId: targetAgentId,
@@ -547,6 +583,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
                     runId: firstAbortedRunId,
                     agentId: targetAgentId,
                     stopReason: "rpc",
+                    ...(stopActor ? { stopActor } : {}),
                     endedAt,
                   },
                 },
@@ -558,6 +595,8 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       ),
       {
         ...(!requestedRunId ? { cascadeDescendants: true as const } : {}),
+        stopActor,
+        preservePendingInputs,
         // Stop keeps waiting inputs; they run next. Only clearQueued cancels them.
         ...(!requestedRunId && p.clearQueued !== true ? { keepQueued: true as const } : {}),
         yieldedRequesterRunId: nativeYieldedCandidate?.runId,
@@ -588,3 +627,20 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
     }
   },
 };
+
+const stopActorDisposers = new AsyncLocalStorage<Array<() => void>>();
+const baseSessionsAbortHandler = sessionAbortHandlers["sessions.abort"];
+if (baseSessionsAbortHandler) {
+  sessionAbortHandlers["sessions.abort"] = (opts) => {
+    const disposers: Array<() => void> = [];
+    return stopActorDisposers.run(disposers, async () => {
+      try {
+        return await baseSessionsAbortHandler(opts);
+      } finally {
+        for (const dispose of disposers) {
+          dispose();
+        }
+      }
+    });
+  };
+}

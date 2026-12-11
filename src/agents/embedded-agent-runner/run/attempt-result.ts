@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { classifyPlainTextToolCall } from "../../../../packages/tool-call-repair/src/index.js";
 import { freezeDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import { isTransientNetworkError } from "../../../infra/retryable-network-errors.js";
+import type { AssistantHistoryMessage } from "../../../llm/types.js";
 import {
   extractAssistantTextForPhase,
   extractAssistantTranscriptSourceText,
@@ -80,7 +81,7 @@ export type EmbeddedRunAttemptWithReceiptEvidence = EmbeddedRunAttemptResult & {
  * app-server harness already does the same for its own attempts.
  */
 function resolveSettledTurnFinalizationContext(params: {
-  assistant: EmbeddedRunAttemptResult["currentAttemptCompletedAssistant"];
+  assistant: AssistantHistoryMessage | undefined;
   assistantTexts: readonly string[];
   messagesSnapshot: EmbeddedRunAttemptResult["messagesSnapshot"];
   terminal: EmbeddedRunAttemptResult["terminal"];

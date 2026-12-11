@@ -11,6 +11,7 @@ import {
 import type { AgentDatabaseExecutionFileIdentity } from "../../state/openclaw-agent-execution-contract.js";
 import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
 import { prepareSessionMetaPatch } from "./metadata.js";
+import { finalProjectionTransitionForOperation } from "./pending-final-delivery-transition.js";
 import type {
   RecordInboundSessionMetaParams,
   UpdateSessionLastRouteParams,
@@ -48,6 +49,7 @@ import { readSessionEntryPatchPredicate } from "./session-entry-patch-guard.js";
 import {
   mergeSessionEntryPatch,
   projectSessionEntryPatch,
+  finalProjectionReleasesForOperation,
   type SessionEntryPatchOperation,
   type SessionEntryPatchWriteIntent,
 } from "./session-entry-patch-operation.js";
@@ -394,6 +396,14 @@ async function patchSqliteSessionEntrySnapshot(
       sessionKey,
       writeBase,
       next,
+      projectionTransition:
+        typeof params.update === "function"
+          ? undefined
+          : finalProjectionTransitionForOperation(existing, params.update),
+      projectionReleases:
+        typeof params.update === "function"
+          ? undefined
+          : finalProjectionReleasesForOperation(params.update),
       operationLabel: params.operationLabel,
       validateCanonicalKeys: params.validateCanonicalKeys,
       consumePendingReset: options.consumePendingReset,

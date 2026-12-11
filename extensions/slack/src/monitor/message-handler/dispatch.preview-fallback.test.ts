@@ -7,18 +7,21 @@ import {
   resetPluginRuntimeStateForTest,
   setActivePluginRegistry,
 } from "openclaw/plugin-sdk/channel-test-helpers";
+import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import {
   createReplyDispatcher,
   finalizeInboundContext,
-  type GetReplyOptions,
   type ReplyPayload,
 } from "openclaw/plugin-sdk/reply-runtime";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { buildSlackCompleteBlocksFallbackText } from "../../blocks-fallback.js";
 import { slackSetupPlugin } from "../../channel.setup.js";
 import type { SlackSendResult } from "../../send-results.js";
 import type * as SlackStreaming from "../../streaming.js";
 import { getSlackSessionRuns, hasAddressedSlackSessionRun } from "../session-run-targets.js";
+import type { TestReplyPayload } from "./dispatch.compact-progress.test-support.js";
+import type { SlackReplyOptionEvent } from "./dispatch.compact-progress.test-support.js";
+import type { TestDispatchCounts } from "./dispatch.compact-progress.test-support.js";
+import type { TestDispatchSequenceEntry } from "./dispatch.compact-progress.test-support.js";
 import {
   checkpoint,
   nativeChunks,
@@ -43,16 +46,12 @@ import {
   planUpdate,
   requireMockCall,
   taskUpdate,
-  type SlackReplyOptionEvent,
-  type TestReplyPayload,
-  type TestDispatchCounts,
-  type TestDispatchSequenceEntry,
 } from "./dispatch.compact-progress.test-support.js";
+import type { DeliveryParams } from "./dispatch.preview.test-support.js";
 import {
   createSlackPreparedMessageFactory,
   expectMockCallArgFields,
   requireRecord,
-  type DeliveryParams,
 } from "./dispatch.preview.test-support.js";
 import type { PreparedSlackMessage } from "./types.js";
 

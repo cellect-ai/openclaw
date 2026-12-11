@@ -118,7 +118,7 @@ export const QuestionStatusSchema = stringLiteralUnion([
 export const QuestionRecordSchema = closedObject({
   id: NonEmptyString,
   message: QuestionMessageSchema,
-  questions: Type.Array(QuestionSchema, { minItems: 1, maxItems: 3 }),
+  questions: Type.Array(QuestionSchema, { minItems: 1, maxItems: 5 }),
   agentId: Type.Optional(NonEmptyString),
   sessionKey: Type.Optional(NonEmptyString),
   /** Null hides an assignment from this viewer without treating it as a child question. */
@@ -136,7 +136,7 @@ export const QuestionRecordSchema = closedObject({
 export const QuestionRequestParamsSchema = closedObject({
   id: Type.Optional(NonEmptyString),
   message: QuestionMessageSchema,
-  questions: Type.Array(QuestionRequestQuestionSchema, { minItems: 1, maxItems: 3 }),
+  questions: Type.Array(QuestionRequestQuestionSchema, { minItems: 1, maxItems: 5 }),
   agentId: Type.Optional(NonEmptyString),
   sessionKey: Type.Optional(NonEmptyString),
   runId: Type.Optional(NonEmptyString),

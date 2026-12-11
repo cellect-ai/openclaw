@@ -20,6 +20,11 @@ import { getSlackRuntime } from "../runtime.js";
 import { parseSlackMessageEvent } from "../types.js";
 import type { SlackIngressTurnLifecycle } from "./ingress.types.js";
 import { buildSlackDebounceKey } from "./message-handler/debounce-key.js";
+import {
+  parseSlackOperatorIngress,
+  SlackOperatorTurnAuthorizationError,
+  type SlackOperatorIngress,
+} from "./operator-turn.js";
 import { isNonRecoverableSlackAuthError } from "./reconnect-policy.js";
 import { isTransientSlackApiError } from "./transient-api-error.js";
 
@@ -52,7 +57,8 @@ type SlackIngressRawEvent =
       kind: "relay";
       deliveryId: string;
       message: PluginJsonValue;
-    };
+    }
+  | { kind: "operator"; turn: SlackOperatorIngress };
 
 type SlackIngressBody =
   | {
@@ -62,10 +68,15 @@ type SlackIngressBody =
       retryNum?: number;
       retryReason?: string;
     }
-  | { receivedAt: number; kind: "relay"; message: PluginJsonValue };
+  | { receivedAt: number; kind: "relay"; message: PluginJsonValue }
+  | { receivedAt: number; kind: "operator"; turn: SlackOperatorIngress };
 
 type SlackRelayIngressDispatch = (
   message: PluginJsonValue,
+  lifecycle: SlackIngressTurnLifecycle,
+) => Promise<void>;
+type SlackOperatorIngressDispatch = (
+  turn: SlackOperatorIngress,
   lifecycle: SlackIngressTurnLifecycle,
 ) => Promise<void>;
 
@@ -95,6 +106,8 @@ type SlackDurableIngress = {
   acceptRelayEvent: (event: SlackRelayIngressEvent) => Promise<void>;
   /** Relay-mode dispatcher; claimed relay events retry until one is attached. */
   attachRelayDispatch: (dispatch: SlackRelayIngressDispatch) => void;
+  acceptOperatorTurn: (turn: SlackOperatorIngress) => Promise<void>;
+  attachOperatorDispatch: (dispatch: SlackOperatorIngressDispatch) => void;
   start: () => void;
   stop: () => Promise<void>;
   waitForIdle: () => Promise<void>;
@@ -141,6 +154,13 @@ function decodeSlackIngressPayload(
   payload: SlackIngressPayload,
   eventId: string,
 ): { version: unknown; body: SlackIngressBody } {
+  if (payload.kind === "operator") {
+    const turn = parseSlackOperatorIngress(payload.turn);
+    if (!turn || `operator:${turn.grantId}` !== eventId) {
+      throw new SlackIngressPayloadError(`Slack operator ingress payload ${eventId} was invalid.`);
+    }
+    return { version: payload.version, body: { ...payload, turn } };
+  }
   if (payload.kind === "relay") {
     if (!parseSlackMessageEvent(payload.message)) {
       throw new SlackIngressPayloadError(`Slack relay ingress payload ${eventId} was invalid.`);
@@ -158,6 +178,12 @@ function decodeSlackIngressPayload(
 }
 
 function inspectSlackIngress(raw: SlackIngressRawEvent): { eventId: string; laneKey: string } {
+  if (raw.kind === "operator") {
+    return {
+      eventId: `operator:${raw.turn.grantId}`,
+      laneKey: `team:${raw.turn.workspaceId}:conversation:${raw.turn.channelId}`,
+    };
+  }
   if (raw.kind === "relay") {
     const eventId = resolveSlackRelayIngressEventId({
       deliveryId: raw.deliveryId,
@@ -185,6 +211,9 @@ function resolveSlackIngressNonRetryableFailure(error: unknown) {
   // event retryable for those failures; dispatch still requires authorization.
   const transientAuthorizationFailure = candidates.some(isTransientSlackApiError);
   for (const candidate of candidates) {
+    if (candidate instanceof SlackOperatorTurnAuthorizationError) {
+      return { reason: "operator-authorization", message: candidate.message };
+    }
     if (candidate instanceof SlackIngressPayloadError || candidate instanceof SyntaxError) {
       return { reason: "invalid-event", message: formatErrorMessage(candidate) };
     }
@@ -223,6 +252,7 @@ export function createSlackDurableIngress(
 ): SlackDurableIngress {
   let app: App | undefined;
   let relayDispatch: SlackRelayIngressDispatch | undefined;
+  let operatorDispatch: SlackOperatorIngressDispatch | undefined;
   const activeSessionTurns = new Map<string, Promise<void>>();
   const activeChannelTurns = new Map<string, Set<Promise<void>>>();
   const bufferedDms = new Map<string, { key: string; routed: Promise<boolean>; failed: boolean }>();
@@ -240,8 +270,11 @@ export function createSlackDurableIngress(
     inspect: inspectSlackIngress,
     payload: {
       version: SLACK_INGRESS_PAYLOAD_VERSION,
-      serialize: (raw, { receivedAt }) =>
-        raw.kind === "relay"
+      serialize: (raw, { receivedAt }) => {
+        if (raw.kind === "operator") {
+          return { ...raw, receivedAt };
+        }
+        return raw.kind === "relay"
           ? { kind: "relay", receivedAt, message: raw.message }
           : {
               kind: "events-api",
@@ -249,9 +282,13 @@ export function createSlackDurableIngress(
               body: raw.body,
               ...(raw.retryNum === undefined ? {} : { retryNum: raw.retryNum }),
               ...(raw.retryReason === undefined ? {} : { retryReason: raw.retryReason }),
-            },
-      deserialize: (body, { claim }) =>
-        body.kind === "relay"
+            };
+      },
+      deserialize: (body, { claim }) => {
+        if (body.kind === "operator") {
+          return { kind: "operator", turn: body.turn };
+        }
+        return body.kind === "relay"
           ? {
               kind: "relay",
               deliveryId: claim.id.startsWith("relay:") ? claim.id.slice(6) : claim.id,
@@ -262,7 +299,8 @@ export function createSlackDurableIngress(
               body: body.body,
               ...(body.retryNum === undefined ? {} : { retryNum: body.retryNum }),
               ...(body.retryReason === undefined ? {} : { retryReason: body.retryReason }),
-            },
+            };
+      },
       encode: ({ body }) => ({ version: SLACK_INGRESS_PAYLOAD_VERSION, ...body }),
       decode: (payload, { claim }) => decodeSlackIngressPayload(payload, claim.id),
       createClaimError: (_kind, claim) =>
@@ -439,7 +477,12 @@ export function createSlackDurableIngress(
             lifecycle.abortSignal.throwIfAborted();
           }
         }
-        if (raw.kind === "relay") {
+        if (raw.kind === "operator") {
+          if (!operatorDispatch) {
+            throw new Error("Slack operator ingress dispatcher is not attached.");
+          }
+          await operatorDispatch(raw.turn, routedLifecycle);
+        } else if (raw.kind === "relay") {
           if (!relayDispatch) {
             // Transient by design: a claim recovered before the relay source
             // reattaches must retry, not dead-letter, or restart recovery loses it.
@@ -488,10 +531,15 @@ export function createSlackDurableIngress(
       resolveNonRetryableFailure: resolveSlackIngressNonRetryableFailure,
       deferredLaneOccupancy: "release",
       // Shipped Slack rows did not store lanes, so replay still derives them from payloads.
-      deriveLaneKey: (record) =>
-        record.payload.kind === "relay"
-          ? resolveSlackIngressLane({ event: record.payload.message }, record.id)
-          : resolveSlackIngressLane(record.payload.body, record.id),
+      deriveLaneKey: (record) => {
+        const payload = record.payload;
+        if (payload.kind === "operator") {
+          return inspectSlackIngress(payload).laneKey;
+        }
+        return payload.kind === "relay"
+          ? resolveSlackIngressLane({ event: payload.message }, record.id)
+          : resolveSlackIngressLane(payload.body, record.id);
+      },
       adoptionStallTimeoutMs: options.adoptionStallTimeoutMs,
       ...(options.onLog ? { onLog: options.onLog } : {}),
     },
@@ -547,6 +595,15 @@ export function createSlackDurableIngress(
     acceptRelayEvent,
     attachRelayDispatch: (dispatch) => {
       relayDispatch = dispatch;
+    },
+    acceptOperatorTurn: async (turn) => {
+      const result = await monitor.admit({ kind: "operator", turn });
+      if (result.kind !== "durable") {
+        throw new Error("Slack operator turn was not durably enqueued.");
+      }
+    },
+    attachOperatorDispatch: (dispatch) => {
+      operatorDispatch = dispatch;
     },
     start: monitor.start,
     stop: monitor.stop,

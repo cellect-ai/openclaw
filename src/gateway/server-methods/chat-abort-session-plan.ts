@@ -1,6 +1,7 @@
 import { captureExecRequestCancellation } from "../../agents/bash-process-control.js";
 import type { SubagentRequestSessionOrigin } from "../../agents/subagents/registry/subagent-exec-request-ownership.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import { matchesVerifiedRunStopActor } from "../../infra/run-stop-actor.js";
 import { isCurrentSessionControllerTurnInput } from "../../sessions/session-controller.context.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { effectMatchesSessionId } from "../../sessions/session-controller.lifecycle-projections.js";
@@ -128,7 +129,7 @@ export function prepareChatSessionAbort(
     preserveSideRuns: params.preserveSideRuns,
     includeProtectedRuns: params.includeProtectedRuns,
   };
-  const keepQueued = params.keepQueued === true;
+  const keepQueued = params.keepQueued === true || params.preservePendingInputs === true;
   const queuedPlan = selectAuthorizedRpcSourceRuns(
     keepQueued ? [] : chatSources.filter(({ entry }) => isRpcSourceQueued(entry)),
     authority,
@@ -213,7 +214,9 @@ export function prepareChatSessionAbort(
     !params.requester.participationOnly && !hasUnauthorizedOwner && !hasProtectedLifecycleRuns;
   // Keep ordinary chat.abort's admin worker behavior; only the injected broad
   // lifecycle path must preserve hidden or explicitly preserved Gateway runs.
-  const canCancelWorkerSession = !isLifecycleAbort || !hasProtectedLifecycleRuns;
+  const canCancelWorkerSession =
+    (!isLifecycleAbort || !hasProtectedLifecycleRuns) &&
+    (!params.preservePendingInputs || hasControllerRepresentedWorkerRun);
   const controllerStop = captureSessionControllerStop({
     pendingCaptures: [candidates],
     inputs: candidateInputs.filter((input) => !refusedInputs.has(input)),
@@ -241,6 +244,7 @@ export function prepareChatSessionAbort(
     lifecycleGeneration: getAgentEventLifecycleGeneration(),
     startedAt: session?.entry?.startedAt,
     stopReason: params.stopReason,
+    stopActor: params.stopActor,
     assertCurrent: params.assertCurrent,
   });
   const controllerRuns = new Map<
@@ -370,6 +374,7 @@ export function prepareChatSessionAbort(
         cancel,
         assertCurrent: params.assertCurrent,
         stopReason: params.stopReason,
+        stopActor: params.stopActor,
         diagnosticReason: params.diagnosticReason,
         onAbortCommitted: () => recordRun(runId),
       }).aborted;
@@ -386,7 +391,7 @@ export function prepareChatSessionAbort(
         }
         // Newly stopped commands name the runs that started them, so the reply is never
         // aborted with an empty run list; a repeat Stop finds them already cancelled.
-        if (commands.cancel()) {
+        if ((!params.preservePendingInputs || result.aborted) && commands.cancel()) {
           commands.requestRunIds.forEach(recordRun);
         }
       }
@@ -407,7 +412,12 @@ export function prepareChatSessionAbort(
     const stopRequest = {
       capture: stopCapture,
       assertCurrent: params.assertCurrent,
-      reason: createChatAbortSignalReason(params.stopReason, params.diagnosticReason),
+      reason: createChatAbortSignalReason(
+        params.stopReason,
+        params.diagnosticReason,
+        matchesVerifiedRunStopActor(params.stopActor, params) ? params.stopActor : undefined,
+      ),
+      preservePendingInputs: params.preservePendingInputs,
       hookContext: params.hookContext,
       onCancelled,
       onEffectCancelled: (effect) => {

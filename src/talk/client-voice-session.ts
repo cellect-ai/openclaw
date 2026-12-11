@@ -28,6 +28,14 @@ import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { runOpenClawAgentWriteAdmission } from "../state/openclaw-agent-write-admission.js";
 import {
+  deactivateClientVoiceConfirmationSession,
+  noteClientVoiceConfirmationUtterance,
+  prepareClientVoiceConfirmationTranscript,
+  recordClientVoiceConfirmationTranscriptAppend,
+  releaseClientVoiceConfirmationRun,
+  type ClientVoiceConfirmationUtteranceContext,
+} from "./client-voice-confirmation.js";
+import {
   CLIENT_VOICE_MUTATION_DIGEST_POLICY,
   ClientVoiceMutationDigestOwner,
   createClientVoiceMutationDigestDeliveryOptions,
@@ -47,6 +55,7 @@ import {
   type ClientVoiceSessionWriter,
 } from "./client-voice-session-source.js";
 import {
+  assertVoiceSessionOwnership,
   type ClientVoiceRunBinding,
   type ClientVoiceSessionRecord,
   operationKey,
@@ -60,6 +69,7 @@ import {
 import type { VoiceSessionMutation } from "./client-voice-session-write.kernel.js";
 import {
   buildPersistedVoiceMessage,
+  isNoiseOnlyVoiceTranscript,
   VoiceTranscriptOperationRegistry,
   normalizeVoiceTranscriptText,
   voiceTranscriptEventId,
@@ -140,6 +150,7 @@ function retireClientVoiceRun(runId: string, owner: ClientVoiceRun, retry = true
   }
   owner.retired = true;
   voiceSessionByRunId.delete(runId);
+  releaseClientVoiceConfirmationRun(owner.binding.agentId, owner.binding.voiceSessionId, runId);
   owner.stopObserving?.();
   try {
     const { binding } = owner;
@@ -295,6 +306,54 @@ export function resolveClientVoiceRunBinding(runId?: string): ClientVoiceRunBind
   return runId ? voiceSessionByRunId.get(runId)?.binding : undefined;
 }
 
+/** Read spoken-confirmation capability through the executing run's retained physical owner. */
+export async function isClientVoiceSessionConfirmable(
+  binding: ClientVoiceRunBinding,
+  runId: string,
+): Promise<boolean> {
+  const owner = voiceSessionByRunId.get(runId);
+  if (!owner || owner.binding !== binding) {
+    throw new Error("Voice confirmation run binding is unavailable");
+  }
+  const assertCurrent = () => {
+    if (owner.retired || voiceSessionByRunId.get(runId) !== owner) {
+      throw new Error("Voice confirmation run binding changed");
+    }
+    owner.source.assertCurrent();
+  };
+  assertCurrent();
+  const confirmable = await runWithClientVoiceRunSettlement(owner, () =>
+    withClientVoiceSessionSettlement(
+      async () => {
+        const writer = captureClientVoiceSessionWriter({
+          agentId: binding.agentId,
+          physicalSource: owner.source,
+          assertCurrent,
+        });
+        return withClientVoiceSessionResources([writer], async () => {
+          const read = await writer.read(binding.voiceSessionId);
+          assertCurrent();
+          if (!read?.record) {
+            throw new Error("Voice confirmation session is unavailable");
+          }
+          assertVoiceSessionOwnership(read.record, binding);
+          // An admitted consult can outlive transport close. Capability remains
+          // part of that original call; absence of a record never grants a bypass.
+          return (
+            read.record.origin === "relay" ||
+            read.record.transcriptCapable === true ||
+            read.record.hasUserTranscript === true
+          );
+        });
+      },
+      undefined,
+      owner.source.settlementContext,
+    ),
+  );
+  assertCurrent();
+  return confirmable;
+}
+
 function appendVoiceTranscript(
   params: {
     agentId: string;
@@ -305,6 +364,7 @@ function appendVoiceTranscript(
     entryId: string;
     role: "user" | "assistant";
     text: string;
+    confirmation?: ClientVoiceConfirmationUtteranceContext | null;
     providerOwned?: boolean;
     timestamp?: number;
     config?: OpenClawConfig;
@@ -317,9 +377,14 @@ function appendVoiceTranscript(
     sessionTarget: { ...params.sessionTarget },
     text: normalizeVoiceTranscriptText(params.text),
   };
-  if (!normalized.text) {
+  if (
+    !normalized.text ||
+    (normalized.role === "user" && isNoiseOnlyVoiceTranscript(normalized.text))
+  ) {
     return Promise.resolve();
   }
+  const confirmation =
+    normalized.role === "user" ? prepareClientVoiceConfirmationTranscript(normalized) : null;
   return withClientVoiceSessionSettlement(
     async () => {
       const writer = retainedWriter ?? captureClientVoiceSessionWriter(normalized);
@@ -328,7 +393,6 @@ function appendVoiceTranscript(
         await voiceSessionOperations.run(
           operationKey(normalized.agentId, normalized.voiceSessionId),
           async () => {
-            await writer.prepare();
             const sessionTarget = {
               ...normalized.sessionTarget,
               agentId: normalized.agentId,
@@ -401,6 +465,21 @@ function appendVoiceTranscript(
               if (!appended) {
                 throw new Error("agent session changed before voice transcript append");
               }
+              if (confirmation) {
+                assertFresh();
+                recordClientVoiceConfirmationTranscriptAppend({
+                  confirmation,
+                  entryId: normalized.entryId,
+                  text: normalized.text,
+                  appended: appended.appended,
+                });
+                noteClientVoiceConfirmationUtterance({
+                  agentId: normalized.agentId,
+                  voiceSessionId: normalized.voiceSessionId,
+                  timestamp,
+                  confirmation,
+                });
+              }
               // The worker publishes the transcript and its bookkeeping only after their shared commit.
               if (appended.appended) {
                 await publishTranscriptUpdate(transcriptTarget, {
@@ -421,6 +500,8 @@ function appendVoiceTranscript(
                 });
               }
             };
+            // Storage selection asserts the writer synchronously; preparation must finish first.
+            await writer.prepare();
             const memory = await acquireSessionActorStorage(sessionTarget, {
               lifetime: {
                 assertCurrent: writer.assertCurrent,
@@ -531,7 +612,8 @@ function appendVoiceTranscript(
                         assertCurrent: writer.assertCurrent,
                       }),
                     }),
-                    physicalSource?.key === writer.identity.key &&
+                    physicalSource !== undefined &&
+                      physicalSource.key === writer.identity.key &&
                       physicalSource.birthtime === writer.identity.birthtime,
                   );
                 },
@@ -623,6 +705,7 @@ async function closeClientVoiceSessionInternal(params: {
   if (!closed) {
     return false;
   }
+  deactivateClientVoiceConfirmationSession(params.agentId, params.voiceSessionId);
   // Channel delivery is best-effort and must never delay this durable boundary.
   mutationDigestDeliveryOwner.record({
     agentId: params.agentId,

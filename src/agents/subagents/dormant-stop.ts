@@ -77,6 +77,7 @@ export function captureDormantSubagentStop(params: {
         prepareRead?: () => Promise<void> | undefined;
         beforeSessionKill?: () => boolean | Promise<boolean>;
         requiredSessionId?: string;
+        preservePendingInputs?: true;
         onSnapshot: (cancelledRunId: string | undefined) => void;
         onResult: (result: DormantStopResult) => undefined;
       },

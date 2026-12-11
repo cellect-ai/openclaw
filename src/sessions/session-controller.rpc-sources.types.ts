@@ -1,7 +1,9 @@
 import type { OperationalRunInstanceRef } from "../agents/admitted-run-context.js";
 import type { ChatAbortDiagnosticReason } from "../agents/run-termination.js";
+import type { WebchatCompletionDeliveryState } from "../gateway/webchat-completion-delivery.js";
 import type { AgentEventRuntimePayload } from "../infra/agent-events.js";
 import type { AgentRunDelegatedAuthority } from "../infra/agent-run-authority.types.js";
+import type { VerifiedRunStopActor } from "../infra/run-stop-actor.js";
 import type { Deferred } from "../shared/deferred.js";
 import type {
   SessionControllerInput,
@@ -34,6 +36,8 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   providerId?: string;
   authProviderId?: string;
   abortStopReason?: string;
+  stopActor?: VerifiedRunStopActor;
+  webchatCompletionDelivery?: WebchatCompletionDeliveryState;
   /** Owner-recorded diagnostic cause; does not change terminal lifecycle semantics. */
   abortDiagnosticReason?: ChatAbortDiagnosticReason;
   /** Latest argument-free validation diagnostic for operator-initiated aborts. */
@@ -44,6 +48,10 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   terminalOutcomeObserved?: boolean;
   /** Native lifecycle delegates the source's chat error response to detached dispatch. */
   chatErrorDispatchOwned?: true;
+  /** This dispatch failure publishes the client chat error; lifecycle must not add another. */
+  dispatchOwnsChatErrorTerminal?: true;
+  /** One client chat error frame has already been broadcast for this source. */
+  chatErrorTerminalBroadcast?: true;
   /** Transient display hold. Storage always contains the canonical failure, even on restart. */
   chatFailurePresentation?: Deferred<string | null | undefined> & {
     event?: AgentEventRuntimePayload;

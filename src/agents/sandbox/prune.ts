@@ -42,6 +42,7 @@ const MAX_IDLE_STOPS_PER_PASS = 32;
 
 function shouldStopIdleContainer(entry: SandboxRegistryEntry, now: number): boolean {
   return (
+    !entry.rolloverRetained &&
     (entry.backendId === undefined ||
       entry.backendId === "docker" ||
       entry.backendId === "podman") &&
@@ -81,6 +82,7 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
     : 0;
   for (let offset = 0; offset < params.entries.length; offset++) {
     const entry = params.entries[(start + offset) % params.entries.length]!;
+    if (entry.rolloverRetained) continue;
     const prune = {
       ...(entry.sessionKey.startsWith("worktree-dependencies:")
         ? { idleHours: 0, maxAgeDays: 0 }

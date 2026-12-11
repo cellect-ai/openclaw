@@ -224,3 +224,179 @@ it("keeps the host-owned skill root when plugin options widen placement or repla
     "escapes the captured required workspace",
   );
 });
+
+it("reads skill companions in sandboxed sessions and rejects traversal, symlink escape, and host closure", async () => {
+  const sourceDir = "/host/skills/guide";
+  const sourcePath = `${sourceDir}/SKILL.md`;
+  const runtimeDir = "/workspace/skills/guide";
+  const runtimePath = `${runtimeDir}/SKILL.md`;
+  const skill = fixtureSkill("guide", sourcePath, "Guide");
+  const files = new Map<
+    string,
+    { data: Buffer; canonicalPath: string; workspaceRelativePath?: string }
+  >([
+    [
+      runtimePath,
+      {
+        data: Buffer.from("Read references/workflow.md."),
+        canonicalPath: runtimePath,
+        workspaceRelativePath: "skills/guide/SKILL.md",
+      },
+    ],
+    [
+      `${runtimeDir}/references/workflow.md`,
+      {
+        data: Buffer.from("Sandbox companion text"),
+        canonicalPath: `${runtimeDir}/references/workflow.md`,
+        workspaceRelativePath: "skills/guide/references/workflow.md",
+      },
+    ],
+    [
+      `${runtimeDir}/escape-sibling.md`,
+      {
+        data: Buffer.from("Sibling secret"),
+        canonicalPath: "/workspace/secret.md",
+        workspaceRelativePath: "secret.md",
+      },
+    ],
+    [
+      `${runtimeDir}/escape-mount.md`,
+      {
+        data: Buffer.from("External mount secret"),
+        canonicalPath: `${runtimeDir}/escape-mount.md`,
+        workspaceRelativePath: undefined,
+      },
+    ],
+    [
+      `${runtimeDir}/escape-root.md`,
+      {
+        data: Buffer.from("Outside root secret"),
+        canonicalPath: `${runtimeDir}/escape-root.md`,
+        workspaceRelativePath: "../outside.md",
+      },
+    ],
+  ]);
+  const readFileWithSource = vi.fn(async ({ filePath }: { filePath: string }) => {
+    const entry = files.get(filePath);
+    if (!entry) {
+      throw new Error(`ENOENT: ${filePath}`);
+    }
+    return entry;
+  });
+  const sandbox = createSandboxTestContext({
+    overrides: {
+      workspaceDir: "/host",
+      skillsWorkspaceDir: "/host",
+      workspaceAccess: "ro",
+      skillUsagePaths: [
+        {
+          skillName: "guide",
+          skillSource: "workspace",
+          skillFile: sourcePath,
+          readPath: sourcePath,
+        },
+      ],
+      fsBridge: {
+        readFile: async ({ filePath }) => (await readFileWithSource({ filePath })).data,
+        readFileWithSource,
+        resolvePath: ({ filePath }) => ({
+          hostPath: filePath.startsWith("/workspace/")
+            ? `/host/${filePath.slice("/workspace/".length)}`
+            : filePath,
+          relativePath: filePath.startsWith("/workspace/")
+            ? filePath.slice("/workspace/".length)
+            : filePath,
+          containerPath: filePath,
+        }),
+        writeFile: vi.fn(),
+        mkdirp: vi.fn(),
+        remove: vi.fn(),
+        rename: vi.fn(),
+        stat: vi.fn(),
+      },
+    },
+  });
+  let active = true;
+  const getSkills = bindHostSkillCatalog({
+    snapshot: { ...snapshot([skill]), resolvedSkills: [skill] },
+    workspaceDir: "/host",
+    sandbox,
+    requiredRoot: "/host",
+    readable: true,
+    assertCurrent() {
+      if (!active) {
+        throw new Error("Host closed");
+      }
+    },
+  });
+  const skills = getSkills();
+  await expect(
+    readInstalledSkill(skills, "guide", undefined, "references/workflow.md"),
+  ).resolves.toMatchObject({
+    name: "guide",
+    relativePath: "references/workflow.md",
+    content: "Sandbox companion text",
+  });
+  for (const denied of [
+    "../secret.md",
+    "references/../../secret.md",
+    ".",
+    "/etc/passwd",
+    "escape-sibling.md",
+    "escape-mount.md",
+    "escape-root.md",
+  ]) {
+    await expect(readInstalledSkill(skills, "guide", undefined, denied)).rejects.toThrow();
+  }
+  active = false;
+  await expect(
+    readInstalledSkill(skills, "guide", undefined, "references/workflow.md"),
+  ).rejects.toThrow("Host closed");
+});
+
+it("reads required-root host skill companions while blocking sibling, symlink, hardlink, and directory-swap escapes", async () => {
+  const { parent, root, outside } = await rootedSkills("openclaw-rooted-companions-");
+  const skillDir = path.join(root, "skills", "guide");
+  await fs.mkdir(path.join(skillDir, "references"), { recursive: true });
+  const skillFile = path.join(skillDir, "SKILL.md");
+  await fs.writeFile(skillFile, "Guide instructions");
+  await fs.writeFile(path.join(skillDir, "references", "workflow.md"), "Host companion text");
+  const siblingSecret = path.join(root, "secret.md");
+  await fs.writeFile(siblingSecret, "Workspace sibling secret");
+  await fs.symlink(siblingSecret, path.join(skillDir, "escape-sibling.md"));
+  await fs.symlink(outside, path.join(skillDir, "escape-outside.md"));
+  await fs.link(outside, path.join(skillDir, "hardlink.md"));
+
+  const getSkills = bindHostSkillCatalog({
+    snapshot: snapshot([fixtureSkill("guide", skillFile)]),
+    workspaceDir: root,
+    requiredRoot: root,
+    readable: true,
+    assertCurrent() {},
+  });
+  const skills = getSkills();
+  await expect(
+    readInstalledSkill(skills, "guide", undefined, "references/workflow.md"),
+  ).resolves.toMatchObject({
+    content: "Host companion text",
+  });
+  for (const denied of [
+    "../secret.md",
+    "../../outside.md",
+    "escape-sibling.md",
+    "escape-outside.md",
+    "hardlink.md",
+    ".",
+  ]) {
+    await expect(readInstalledSkill(skills, "guide", undefined, denied)).rejects.toThrow();
+  }
+  // Swapping the skill directory itself to a symlink outside requiredRoot must fail closed.
+  const outsideSkill = path.join(parent, "outside-skill");
+  await fs.mkdir(outsideSkill);
+  await fs.writeFile(path.join(outsideSkill, "stolen.md"), "Stolen");
+  await fs.rm(skillDir, { recursive: true, force: true });
+  await fs.symlink(outsideSkill, skillDir, "dir");
+  await expect(readInstalledSkill(skills, "guide", undefined, "stolen.md")).rejects.toThrow(
+    "escapes the captured required workspace",
+  );
+});

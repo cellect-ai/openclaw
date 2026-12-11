@@ -510,6 +510,12 @@ describe("createVoiceCallRuntime lifecycle", () => {
     });
     expect(consultParams.toolsAllow).toEqual([
       "read",
+      "fi_api",
+      "fi_user_api",
+      "sessions_history",
+      "sessions_search",
+      "tavily_search",
+      "tavily_extract",
       "web_search",
       "web_fetch",
       "x_search",

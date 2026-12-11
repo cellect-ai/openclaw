@@ -102,7 +102,7 @@ function createBatch(requesterTurnRunId: string, count = 1): Batch {
   });
 }
 
-type RunOptions = Pick<Scope, "isCurrent" | "managementEntitlement"> & {
+type RunOptions = Pick<Scope, "isCurrent" | "managementEntitlement" | "requesterOwner"> & {
   bindRunScope?: (scope: Scope) => void;
 };
 
@@ -120,6 +120,7 @@ async function inAdminRun<T>(
     options.managementEntitlement ?? { source: "operator" },
     options.isCurrent,
     undefined,
+    options.requesterOwner,
   )!;
   try {
     options.bindRunScope?.(capability);
@@ -443,6 +444,58 @@ it("continues the cohort authority on its last partition after an earlier one se
   await dispatch(last, async () => expect(consume(last)?.isCurrent()).toBe(true));
 });
 
+it("carries requesterOwner without managementEntitlement on early partitions and keeps full authority for the last partition", async () => {
+  const requesterOwner = {
+    channel: "matrix",
+    accountId: "shapeadminprod",
+    senderId: "@alex=40cellect=2eai:matrix.cellect.ai",
+    sourceTurnId: "original-turn",
+    chatId: "!room:matrix.cellect.ai",
+    eventId: "$original-event",
+    isCurrent: () => true,
+  };
+  const batch = await capture("original", 2, { requesterOwner });
+  const early = requesterCron.captureRequesterContinuationCaller({
+    ...requester,
+    requesterSessionId: "requester-session",
+    batch: batch.slice(0, 1),
+    rearmGeneration: 1,
+    earlyPartition: true,
+    runId: "early-owner",
+    isCurrent: () => true,
+  });
+  await early.run(async () => {
+    const admitted = consume(batch.slice(0, 1), "early-owner");
+    expect(admitted?.isCurrent()).toBe(true);
+    expect(admitted?.requesterOwner).toBe(requesterOwner);
+    expect(admitted?.managementEntitlement).toBeUndefined();
+    const controller = new AbortController();
+    admitted?.bindRunScope({
+      runId: "early-owner",
+      callerOrigin: admitted.callerOrigin,
+      managementEntitlement: admitted.managementEntitlement,
+      requesterOwner: admitted.requesterOwner,
+      isCurrent: admitted.isCurrent,
+      active: true,
+      signal: controller.signal,
+    });
+    expect(admitted?.isCurrent()).toBe(true);
+    admitted?.release?.();
+    expect(admitted?.isCurrent()).toBe(false);
+  });
+  await updateBatch(batch, ([entry]) => {
+    entry!.requesterSettleWake = undefined;
+  });
+  requesterCron.revokeRequesterCronAuthorityBatch(batch.slice(0, 1), 1);
+  const last = batch.slice(1);
+  await dispatch(last, async () => {
+    const admitted = consume(last);
+    expect(admitted?.isCurrent()).toBe(true);
+    expect(admitted?.requesterOwner).toBeDefined();
+    expect(admitted?.managementEntitlement).toBeDefined();
+  });
+});
+
 it("admits the owned cohort, not arbitrary messages, with one stopped child", async () => {
   const batch = await capture("original", 2);
   await updateBatch(batch, ([entry]) => {
@@ -517,3 +570,137 @@ it.each(["failed persistence", "fresh user during persistence"] as const)(
     await dispatch(batch, async () => expect(consume(batch)).toBeUndefined());
   },
 );
+
+it("retains Fi Matrix requester owner across a non-yielded subagent spawn wake", async () => {
+  const requesterOwner = {
+    channel: "matrix",
+    accountId: "shapeadminprod",
+    senderId: "@alex=40cellect=2eai:matrix.cellect.ai",
+    sourceTurnId: "original-turn",
+    chatId: "!room:matrix.cellect.ai",
+    eventId: "$original-event",
+    isCurrent: () => true,
+  };
+  const batch = createBatch("original");
+  const child = batch[0]!;
+  child.completionRequesterSessionId = "requester-session";
+  const prepared = await inAdminRun(
+    "original",
+    async () => {
+      const authority = await requesterCron.prepareRequesterFollowupAuthority({
+        requesterTurnRunId: "original",
+        requesterAgentId: "main",
+        requesterSessionKey: SESSION,
+        requesterSessionId: "requester-session",
+        sourceSessionKey: child.childSessionKey,
+      });
+      expectDefined(authority);
+      authority.assertCurrent();
+      authority.bind({ entry: child, runs });
+      return authority;
+    },
+    { requesterOwner, managementEntitlement: undefined },
+  );
+  expectDefined(prepared);
+  // Original turn has ended; the child completion wake must still recover requesterOwner.
+  const caller = requesterCron.captureRequesterFollowupContinuationCaller(child, "announce-run-1");
+  expectDefined(caller);
+  await caller.run(async () => {
+    const admission = requesterCron.consumeRequesterCronAuthorityAdmission({
+      runId: "announce-run-1",
+      sessionKey: SESSION,
+      sessionId: "requester-session",
+      inputProvenance: {
+        kind: "inter_session",
+        sourceSessionKey: child.childSessionKey,
+        sourceTool: "subagent_announce",
+      },
+    });
+    expectDefined(admission);
+    expect(admission.requesterOwner).toBe(requesterOwner);
+    expect(admission.isCurrent()).toBe(true);
+    // Resetting/archiving the requester session immediately invalidates the continuation.
+    fixture.session = {
+      sessionId: "requester-session",
+      lifecycleRevision: "original",
+      archivedAt: 999,
+    };
+    expect(admission.isCurrent()).toBe(false);
+    admission.release?.();
+  });
+});
+
+it("revokes prepared non-yielded followup authority on fresh user turn or session reset", async () => {
+  const requesterOwner = {
+    channel: "matrix",
+    accountId: "shapeadminprod",
+    senderId: "@alex=40cellect=2eai:matrix.cellect.ai",
+    sourceTurnId: "original-turn",
+    chatId: "!room:matrix.cellect.ai",
+    eventId: "$original-event",
+    isCurrent: () => true,
+  };
+  const batch = createBatch("original");
+  const child = batch[0]!;
+  child.completionRequesterSessionId = "requester-session";
+  await inAdminRun(
+    "original",
+    async () => {
+      const authority = await requesterCron.prepareRequesterFollowupAuthority({
+        requesterTurnRunId: "original",
+        requesterAgentId: "main",
+        requesterSessionKey: SESSION,
+        requesterSessionId: "requester-session",
+        sourceSessionKey: child.childSessionKey,
+      });
+      expectDefined(authority);
+      authority.bind({ entry: child, runs });
+    },
+    { requesterOwner, managementEntitlement: undefined },
+  );
+  requesterCron.revokeRequesterCronAuthority(SESSION);
+  expect(
+    requesterCron.captureRequesterFollowupContinuationCaller(child, "announce-run-2"),
+  ).toBeUndefined();
+});
+
+it("yield authority supersedes an earlier non-yielded spawn followup authority", async () => {
+  const requesterOwner = {
+    channel: "matrix",
+    accountId: "shapeadminprod",
+    senderId: "@alex=40cellect=2eai:matrix.cellect.ai",
+    sourceTurnId: "original-turn",
+    chatId: "!room:matrix.cellect.ai",
+    eventId: "$original-event",
+    isCurrent: () => true,
+  };
+  const batch = createBatch("original");
+  const child = batch[0]!;
+  child.completionRequesterSessionId = "requester-session";
+  await inAdminRun(
+    "original",
+    async () => {
+      const followup = await requesterCron.prepareRequesterFollowupAuthority({
+        requesterTurnRunId: "original",
+        requesterAgentId: "main",
+        requesterSessionKey: SESSION,
+        requesterSessionId: "requester-session",
+        sourceSessionKey: child.childSessionKey,
+      });
+      expectDefined(followup);
+      followup.bind({ entry: child, runs });
+      expect(await mark(batch)).toBe(1);
+    },
+    { requesterOwner, managementEntitlement: undefined },
+  );
+  expect(await settle(batch)).toBe(true);
+  // Followup caller is superseded by yield authority.
+  expect(
+    requesterCron.captureRequesterFollowupContinuationCaller(child, "announce-run-3"),
+  ).toBeUndefined();
+  await dispatch(batch, async () => {
+    const admission = consume(batch);
+    expectDefined(admission);
+    expect(admission.requesterOwner).toBe(requesterOwner);
+  });
+});

@@ -58,6 +58,9 @@ function failed(
   return { ...fields, toolName, outcome: "failure", failure: { error } };
 }
 
+const RECOVERY_HINT =
+  "I stopped there. Check any partial results before asking me to try again, or tell me to take a different route.";
+
 describe("tool terminal outcome observer", () => {
   afterEach(() => resetAdjustedParamsByToolCallIdForTests());
 
@@ -65,9 +68,9 @@ describe("tool terminal outcome observer", () => {
     {
       rejection: "invalid arguments",
       blocked: false,
-      expected: "⚠️ Browser failed: invalid arguments",
+      expected: `⚠️ Browser failed: invalid arguments. ${RECOVERY_HINT}`,
     },
-    { rejection: "policy denial", blocked: true, expected: "⚠️ Browser blocked" },
+    { rejection: "policy denial", blocked: true, expected: `⚠️ Browser blocked. ${RECOVERY_HINT}` },
   ])(
     "describes $rejection through the agent subscription and final reply",
     async ({ blocked, expected }) => {
@@ -126,7 +129,7 @@ describe("tool terminal outcome observer", () => {
   );
 
   it.each([
-    { verboseLevel: "off", expected: "⚠️ Automations failed" },
+    { verboseLevel: "off", expected: `⚠️ Automations failed. ${RECOVERY_HINT}` },
     {
       verboseLevel: "full",
       expected: "⚠️ Automations failed: record_result already accepted for this automation run",
@@ -188,7 +191,7 @@ describe("tool terminal outcome observer", () => {
         { id: "sessions_spawn", args: { task: "fail" } },
         { id: "skills_search", args: { task: "ok" } },
       ],
-      expected: ["⚠️ Sub-agent failed"],
+      expected: [`⚠️ Sub-agent failed. ${RECOVERY_HINT}`],
     },
     {
       name: "recovers a third-party conflict after a receipt-free retry",
@@ -363,7 +366,7 @@ describe("tool terminal outcome observer", () => {
         lastToolError: subscription.getLastToolError(),
       });
       expect(payloads.map((payload) => payload.text)).toEqual(
-        recovered ? [] : ["⚠️ Cream Exec blocked"],
+        recovered ? [] : [`⚠️ Cream Exec blocked. ${RECOVERY_HINT}`],
       );
       expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(!recovered);
     } finally {
@@ -374,8 +377,20 @@ describe("tool terminal outcome observer", () => {
 
   it.each([
     { firstOutcome: "success", error: undefined, warnings: [] },
-    { firstOutcome: "failure", error: "Original tool failure", warnings: ["⚠️ Exec failed"] },
-    { firstOutcome: "blocked", error: "Original admission failure", warnings: ["⚠️ Exec blocked"] },
+    {
+      firstOutcome: "failure",
+      error: "Original tool failure",
+      warnings: [
+        "⚠️ Exec failed. I stopped there. Check any partial results before asking me to try again, or tell me to take a different route.",
+      ],
+    },
+    {
+      firstOutcome: "blocked",
+      error: "Original admission failure",
+      warnings: [
+        "⚠️ Exec blocked. I stopped there. Check any partial results before asking me to try again, or tell me to take a different route.",
+      ],
+    },
   ])(
     "classifies a steering skip after $firstOutcome through the registered subscription",
     async ({ firstOutcome, error, warnings }) => {
@@ -492,7 +507,11 @@ describe("tool terminal outcome observer", () => {
     expect(terminal.lastToolError).toMatchObject({ error: "Original failure", executionStarted });
     expect(
       buildPayloads({ lastToolError: terminal.lastToolError }).map((payload) => payload.text),
-    ).toEqual([executionStarted ? "⚠️ Exec failed" : "⚠️ Exec blocked"]);
+    ).toEqual([
+      executionStarted
+        ? "⚠️ Exec failed. I stopped there. Check any partial results before asking me to try again, or tell me to take a different route."
+        : "⚠️ Exec blocked. I stopped there. Check any partial results before asking me to try again, or tell me to take a different route.",
+    ]);
   });
 
   it("retains a genuine message failure across suppression until a real send succeeds", () => {
@@ -667,11 +686,36 @@ describe("tool terminal outcome observer", () => {
   });
 
   it.each([
-    [true, 30_000, 2, "⚠️ Memory Search timed out after 30s; 2 partial results are available."],
-    [true, 30_000, 1, "⚠️ Memory Search timed out after 30s; 1 partial result is available."],
-    [true, 30_000, 0, "⚠️ Memory Search timed out after 30s."],
-    [false, 30_000, 0, "⚠️ Memory Search failed"],
-    [true, -1, 0, "⚠️ Memory Search failed"],
+    [
+      true,
+      30_000,
+      2,
+      "⚠️ Memory Search timed out after 30s; 2 partial results are available. I stopped there. Check any partial results before asking me to try again, or tell me to take a different route.",
+    ],
+    [
+      true,
+      30_000,
+      1,
+      "⚠️ Memory Search timed out after 30s; 1 partial result is available. I stopped there. Check any partial results before asking me to try again, or tell me to take a different route.",
+    ],
+    [
+      true,
+      30_000,
+      0,
+      "⚠️ Memory Search timed out after 30s. I stopped there. Check any partial results before asking me to try again, or tell me to take a different route.",
+    ],
+    [
+      false,
+      30_000,
+      0,
+      "⚠️ Memory Search failed. I stopped there. Check any partial results before asking me to try again, or tell me to take a different route.",
+    ],
+    [
+      true,
+      -1,
+      0,
+      "⚠️ Memory Search failed. I stopped there. Check any partial results before asking me to try again, or tell me to take a different route.",
+    ],
   ] as const)(
     "preserves timeout metadata (%s, %s ms, %s results) in the final warning",
     (timedOut, timeoutMs, count, expected) => {
@@ -728,5 +772,58 @@ describe("tool terminal outcome observer", () => {
     );
 
     expect(terminal.lastToolError).toMatchObject({ mutatingAction: false });
+  });
+
+  it.each(["skills_read", "skills_search"] as const)(
+    "recovers a failed %s call once a subsequent executed tool succeeds",
+    (toolName) => {
+      const observe = createToolTerminalObserver(`run-${toolName}-recovery`);
+      const first = observe(
+        failed(toolName, "Skill not in catalog; do not retry skills_read for it.", {
+          arguments: { name: "missing-skill" },
+          executionStarted: true,
+        }),
+      );
+      expect(first.lastToolError).toMatchObject({ toolName, executionStarted: true });
+
+      // Without a later success, the failure warning still surfaces.
+      expect(buildPayloads({ lastToolError: first.lastToolError })).toHaveLength(1);
+
+      // Once another tool executes and succeeds (for example saving an OpenUI card or writing notes),
+      // the recovered read-only skill lookup must not emit a spurious warning.
+      const recovered = observe({
+        toolName: "write",
+        arguments: { path: "DECISIONS.md", content: "updated" },
+        executionStarted: true,
+        outcome: "success",
+      });
+      expect(recovered.lastToolError).toBeUndefined();
+      expect(buildPayloads({ lastToolError: recovered.lastToolError })).toEqual([]);
+    },
+  );
+
+  it("recovers a failed dispatched skills_read call when a different tool succeeds", () => {
+    const observe = createToolTerminalObserver("run-dispatched-skills-read-recovery");
+    const first = observe(
+      failed("dispatch_action", "Skill not enabled in catalog", {
+        arguments: { id: "skills_read", args: { name: "missing-skill" } },
+        executionStarted: true,
+        result: { details: { tool: { id: "openclaw:core:skills_read" } } },
+      }),
+    );
+    expect(first.lastToolError).toMatchObject({
+      toolName: "dispatch_action",
+      dispatchedToolName: "skills_read",
+      executionStarted: true,
+    });
+
+    const recovered = observe({
+      toolName: "exec",
+      arguments: { command: "echo done" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    expect(recovered.lastToolError).toBeUndefined();
+    expect(buildPayloads({ lastToolError: recovered.lastToolError })).toEqual([]);
   });
 });

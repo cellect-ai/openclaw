@@ -7,6 +7,7 @@ import {
 import { isSessionWorkStartInvalidatedError } from "../config/sessions/work-start-error.js";
 import { formatErrorMessage, readErrorName, toErrorObject } from "../infra/errors.js";
 import { readOperatorAuthorityFailure } from "../infra/operator-authority-error.js";
+import { ConversationRunStopReason } from "../infra/run-stop-actor.js";
 import {
   diagnosticLogger as diag,
   logLaneDequeue,
@@ -89,6 +90,7 @@ export function isCommandLaneTaskTimeoutError(err: unknown, lane?: string): bool
 function isExpectedNonErrorLaneFailure(err: unknown, signal?: AbortSignal): boolean {
   const reason = err instanceof Error && err.name === "AbortError" ? (err.cause ?? err) : err;
   return (
+    err instanceof ConversationRunStopReason ||
     (isAgentRunDirectAbortReason(reason) &&
       resolveAgentRunErrorLifecycleFields(reason, undefined).stopReason === "stop") ||
     (signal?.aborted === true &&

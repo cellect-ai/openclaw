@@ -12,6 +12,7 @@ import { type ChannelId, listChannelPlugins } from "../channels/plugins/index.js
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { closeSessionTranscriptReconcileWorkerPool } from "../config/sessions/session-transcript-reconcile-pool.js";
 import { createInternalHookEvent, triggerInternalHook } from "../hooks/internal-hooks.js";
+import { drainRequiredAgentRunPersistence } from "../infra/agent-events.js";
 import { formatErrorMessage, hasErrnoCode } from "../infra/errors.js";
 import { heartbeatNotifications } from "../infra/heartbeat-events.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -610,6 +611,10 @@ async function closeGatewayResources(
                 // A settled failure has joined owned runs; failed out-of-process trees own
                 // their own connections and leases. Pending cleanup still retains our handles.
                 // Releasing agent leases still writes shared state; keep its owner alive until then.
+                await measureCloseStep(
+                  "required-agent-run-persistence",
+                  drainRequiredAgentRunPersistence,
+                );
                 await measureCloseStep("agent-databases", closeOpenClawAgentDatabasesAsync);
                 if (supervisorFailure) {
                   throw supervisorFailure.error;

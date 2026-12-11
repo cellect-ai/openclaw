@@ -26,7 +26,7 @@ import { PLUGIN_HOOK_METADATA } from "./hook-types.js";
 import { registerPluginInteractiveHandlerInRegistry } from "./interactive-registry.js";
 import { recordPluginLoadDiagnostic } from "./load-diagnostics.js";
 import type { PluginDiagnostic } from "./manifest-types.js";
-import { getPluginInstance } from "./plugin-instance-scope.js";
+import { getPluginInstance, wrapCurrentPluginInstance } from "./plugin-instance-scope.js";
 import { hasHostDistributedToolEntry } from "./plugin-runtime-artifact-binding.js";
 import { createHostRegistrars } from "./registry-registrars-host.js";
 import { createMemoryRegistrars } from "./registry-registrars-memory.js";
@@ -592,7 +592,8 @@ export function createPluginRegistrars(state: PluginRegistryState) {
       pluginId: record.id,
       ...(opts?.registrationId ? { registrationId: opts.registrationId } : {}),
       hookName,
-      handler,
+      // Deferred hooks retain their registering instance and its retirement boundary.
+      handler: wrapCurrentPluginInstance(handler),
       ...(matcher ? { matcher } : {}),
       priority: opts?.priority,
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),

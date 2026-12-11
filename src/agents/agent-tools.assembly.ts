@@ -22,6 +22,7 @@ import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { readSessionForkSource } from "../sessions/input-provenance.js";
 import type { SkillReadResources } from "../skills/runtime/skill-read-index.js";
 import { resolveGatewayMessageChannel } from "../utils/message-channel.js";
+import { resolveAdmittedRunRequesterContinuation } from "./admitted-run-context.js";
 import { resolveSessionAgentId } from "./agent-scope.js";
 import {
   bindAssembledAgentToolActionDescriptor,
@@ -74,6 +75,10 @@ import { resolveSandboxFileIdentity } from "./sandbox/file-mutation-identity.js"
 import { createEmbeddedMessageInvocationPolicy } from "./scheduled-message-invocation.js";
 import { resolveScheduledToolCallerContext } from "./scheduled-tool-policy.js";
 import { resolveSessionPlacementComputer } from "./session-placement-computer.js";
+import {
+  resolveSubagentRequesterChannel,
+  resolveSubagentSpawnedFrom,
+} from "./subagents/spawn/subagent-spawn-requester-binding.js";
 import { subagentAttachmentRootForRun } from "./subagents/subagent-attachment-paths.js";
 import { applySwarmCollectorToolContract } from "./subagents/swarm/swarm-collector-capability.js";
 import { toolPolicyNames } from "./tool-operation-identity.js";
@@ -523,6 +528,8 @@ export function* assembleOpenClawCodingTools(
             sandboxContainerWorkdir: sandbox?.containerWorkdir,
             sandboxFsBridge,
             sandboxReadOnlyResourceMounts: sandbox?.readOnlyResourceMounts,
+            stagedMediaPaths: options?.stagedMediaPaths,
+            currentTurnMedia: options?.currentTurnMedia,
             sandboxWorkspaceMediaReadAllowed: mediaReadAllowed,
             spawnWorkspaceDir: capabilityProfile.workspace.spawnWorkspaceRoot,
             // Sandboxes execute against copied roots, but accepted suggestions create host
@@ -700,6 +707,20 @@ export function* assembleOpenClawCodingTools(
   const turnSourceChannel = options?.messageChannel ?? options?.messageProvider;
   const turnSourceTo = options?.currentMessagingTarget ?? options?.currentChannelId;
   const requester = buildHarnessHostRequester(options ?? {});
+  const requesterContinuation = resolveAdmittedRunRequesterContinuation({
+    runId: options?.runId,
+    sessionKey: executionSessionKey,
+    sessionId: options?.sessionId,
+  });
+  const spawnedFrom = resolveSubagentSpawnedFrom({
+    runId: options?.runId,
+    sessionKey: executionSessionKey,
+    sessionId: options?.sessionId,
+  });
+  const spawnedFromChannel = resolveSubagentRequesterChannel({
+    runId: options?.runId,
+    sessionKey: executionSessionKey,
+  });
   const hookContext = {
     awaitSessionDiffBaseline: options?.awaitSessionDiffBaseline,
     watchdogAttempt: options?.watchdogAttempt,
@@ -720,6 +741,9 @@ export function* assembleOpenClawCodingTools(
     approvalReviewerDeviceId: reviewerDeviceId,
     channelId: options?.hookChannelId ?? options?.currentChannelId,
     ...(Object.keys(requester).length > 0 ? { requester } : {}),
+    ...(requesterContinuation ? { requesterContinuation } : {}),
+    ...(spawnedFrom ? { spawnedFrom } : {}),
+    ...(spawnedFromChannel ? { spawnedFromChannel } : {}),
     ...(turnSourceChannel ? { turnSourceChannel } : {}),
     ...(turnSourceTo ? { turnSourceTo } : {}),
     ...(options?.agentAccountId ? { turnSourceAccountId: options.agentAccountId } : {}),

@@ -1,3 +1,4 @@
+import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import type { DedupeEntry } from "../server-shared.js";
@@ -46,7 +47,7 @@ export function resolveCurrentChatSendAdmission({
     if (admittedRunAbort.entry) {
       admittedRunAbort.entry.adapter.abortStopReason = "restart";
     }
-    admittedRunAbort.controller.abort();
+    admittedRunAbort.controller.abort(createAgentRunDirectAbortError("restart"));
     admittedRunAbort.cleanup();
     releaseAdmissionOwners();
     if (!readChatSendDedupeResponse(context.dedupe, clientRunId)) {

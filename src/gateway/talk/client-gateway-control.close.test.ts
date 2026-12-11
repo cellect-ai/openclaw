@@ -1,6 +1,7 @@
 import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { readLifecycleWriteCustody } from "../../infra/lifecycle-write-custody.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import {
   activate,
@@ -14,6 +15,9 @@ import {
 } from "./client-gateway-control.js";
 import { sessionTarget, controlContext } from "./client-gateway-control.test-support.js";
 import { cleanupTalkConnection } from "./session-registry.js";
+
+const finalPersistenceCustody = () =>
+  readLifecycleWriteCustody().find(({ phase }) => phase === "talk-final-persistence")?.count ?? 0;
 
 describe("Talk client Gateway control teardown", () => {
   it.each(["close", "disconnect", "provider-close"] as const)(
@@ -270,5 +274,40 @@ describe("Talk client Gateway control teardown", () => {
     expect(() => second.control.bindBridge(secondBridge)).toThrow("closed");
     expect(closeSecond).toHaveBeenCalledOnce();
     expect(closeLogicalSession).toHaveBeenCalledOnce();
+  });
+
+  it("keeps drain custody when the logical close fails after a provider close failure", async () => {
+    const providerFailure = new Error("provider close failed");
+    const { owner, closeLogicalSession } = createControlFixture({
+      voiceSessionId: "voice-logical-close-failure",
+      connId: "conn-logical-close-failure",
+      // Custody is only taken when the owner holds a root admission.
+      liveRoot: { release: vi.fn() } as never,
+    });
+    closeLogicalSession.mockRejectedValueOnce(new Error("logical close failed"));
+    await activate(
+      owner,
+      vi.fn(async () => {
+        throw providerFailure;
+      }),
+    );
+    const heldBefore = finalPersistenceCustody();
+    await expect(owner.close()).rejects.toThrow();
+    // Unconfirmed teardown must keep its final-persistence custody.
+    expect(finalPersistenceCustody()).toBe(heldBefore + 1);
+  });
+
+  it("releases the detached live root when owner creation is refused", () => {
+    const release = vi.fn();
+    expect(() =>
+      createTalkClientGatewayControlOwner({
+        ...controlOptions({ voiceSessionId: "voice-refused", connId: "conn-refused" }),
+        assertConnectionOpen: () => {
+          throw new Error("connection closed");
+        },
+        liveRoot: { release } as never,
+      }),
+    ).toThrow("connection closed");
+    expect(release).toHaveBeenCalledOnce();
   });
 });

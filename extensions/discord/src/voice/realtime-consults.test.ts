@@ -572,6 +572,12 @@ defineDiscordVoiceTests(
       const commandArgs = lastAgentCommandArgs();
       expect(commandArgs.toolsAllow).toEqual([
         "read",
+        "fi_api",
+        "fi_user_api",
+        "sessions_history",
+        "sessions_search",
+        "tavily_search",
+        "tavily_extract",
         "web_search",
         "web_fetch",
         "x_search",
@@ -707,6 +713,12 @@ defineDiscordVoiceTests(
         expect(commandArgs).toMatchObject({ runContext: { senderId: "u-guest" } });
         expect(commandArgs.toolsAllow).toEqual([
           "read",
+          "fi_api",
+          "fi_user_api",
+          "sessions_history",
+          "sessions_search",
+          "tavily_search",
+          "tavily_extract",
           "web_search",
           "web_fetch",
           "x_search",

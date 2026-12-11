@@ -421,7 +421,7 @@ export function enqueueSessionEventForHost(
     await readAgentDeletionJournalStatusInWorker(agentId, { env }, signal);
     isDeletionBlocked = prepareAgentDeletionBlocked(agentId, { env });
     assertOwnerCurrent();
-    const { dispatchInboundMessageWithRoutedChannelDispatcher } = await import("../dispatch.js");
+    const { createSessionEventDispatcher } = await import("./session-event-exec-continuation.js");
     const { prepareChatLease } =
       await import("../../config/sessions/session-delivery-generation.js");
     target ??= await captureSessionEventTargetForHost(agentId, sessionKey, {
@@ -465,7 +465,13 @@ export function enqueueSessionEventForHost(
       target,
       assertCurrent,
     });
-    const result = await dispatchInboundMessageWithRoutedChannelDispatcher({
+    const dispatchSessionEvent = createSessionEventDispatcher({
+      source: options.source,
+      target,
+      assertCurrent: assertEffectCurrent,
+      signal,
+    });
+    const result = await dispatchSessionEvent({
       cfg: { ...cfg, session: { ...cfg.session, store: storePath } },
       ctx,
       dispatcherOptions: {

@@ -10,6 +10,7 @@ import {
   validateTalkConfigParams,
   validateTalkSpeakParams,
 } from "../../../../packages/gateway-protocol/src/index.js";
+
 import { projectConfigOntoRuntimeSourceSnapshot } from "../../../config/config.js";
 import { redactConfigObject } from "../../../config/redact-snapshot.js";
 import {
@@ -47,6 +48,8 @@ import { respondUnavailable } from "../../server-methods/response.js";
 import { inferSpeechMimeType } from "../../server-methods/speech-mime.js";
 import type { GatewayRequestHandlers } from "../../server-methods/types.js";
 import { assertValidParams } from "../../server-methods/validation.js";
+import { mintTalkBindingCapability } from "../../talk-binding-capability.js";
+import { resolveMatrixTalkBinding } from "../../talk-matrix-binding.js";
 import { formatForLog } from "../../ws-log.js";
 import { buildTalkRealtimeConfig } from "../session-config.js";
 import { talkCatalogHandler } from "./catalog.js";
@@ -59,17 +62,27 @@ import {
   type TalkSpeakReason,
 } from "./speech-config.js";
 import { talkVoiceHandlers } from "./voice.js";
+import { talkVoicePreviewHandlers } from "./voice-preview.js";
 
+type TalkSpeakReasonWithFallback = TalkSpeakReason | "method_unavailable";
 function canReadTalkSecrets(client: { connect?: { scopes?: string[] } } | null): boolean {
   const scopes = client?.connect?.scopes ?? [];
   return scopes.includes(ADMIN_SCOPE) || scopes.includes(TALK_SECRETS_SCOPE);
+}
+
+function isFallbackEligibleTalkReason(reason: TalkSpeakReasonWithFallback): boolean {
+  return (
+    reason === "talk_unconfigured" ||
+    reason === "talk_provider_unsupported" ||
+    reason === "method_unavailable"
+  );
 }
 
 function talkSpeakError(reason: TalkSpeakReason, message: string) {
   return errorShape(ErrorCodes.UNAVAILABLE, message, {
     details: {
       reason,
-      fallbackEligible: reason === "talk_unconfigured" || reason === "talk_provider_unsupported",
+      fallbackEligible: isFallbackEligibleTalkReason(reason),
     },
   });
 }
@@ -319,6 +332,48 @@ function stripUnresolvedSecretApiKey(config: TalkProviderConfig): TalkProviderCo
 
 export const talkHandlers: GatewayRequestHandlers = {
   ...talkVoiceHandlers,
+  ...talkVoicePreviewHandlers,
+  "talk.binding.resolve": async ({ params, respond, context }) => {
+    try {
+      const roomId = normalizeOptionalString(params.roomId);
+      const threadRootEventId = normalizeOptionalString(params.threadRootEventId);
+      const agentMxid = normalizeOptionalString(params.agentMxid);
+      if (!roomId || !threadRootEventId || !agentMxid) {
+        throw new Error("Matrix Talk binding requires roomId, threadRootEventId, and agentMxid");
+      }
+      const resolved = await resolveMatrixTalkBinding({
+        cfg: context.getRuntimeConfig(),
+        roomId,
+        threadRootEventId,
+        agentMxid,
+      });
+      const speakerMxid = normalizeOptionalString(params.speakerMxid);
+      if (!speakerMxid?.startsWith("@")) {
+        throw new Error("Matrix Talk speaker is required");
+      }
+      respond(
+        true,
+        {
+          binding: mintTalkBindingCapability({
+            ...resolved,
+            roomId,
+            threadRootEventId,
+            speakerMxid,
+          }),
+        },
+        undefined,
+      );
+    } catch (error) {
+      respond(
+        false,
+        undefined,
+        errorShape(
+          ErrorCodes.INVALID_REQUEST,
+          error instanceof Error ? error.message : "Matrix Talk binding failed",
+        ),
+      );
+    }
+  },
   ...talkSessionHandlers,
   ...talkClientHandlers,
   "talk.catalog": talkCatalogHandler,

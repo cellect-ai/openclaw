@@ -16,6 +16,11 @@ import {
 } from "../../hooks/message-hook-mappers.js";
 import { hasOutboundReplyContent } from "../../plugin-sdk/reply-payload.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import {
+  getPluginExecutionFrame,
+  runWithPluginExecutionFrame,
+} from "../../plugins/plugin-instance-invocation.js";
+import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { normalizeEmptyPayloadForDelivery } from "./deliver-payload-normalize.js";
 import type { OutboundPayloadDeliveryOutcome } from "./deliver-types.js";
 import type { QueuedReplyPayloadSendingHook } from "./delivery-queue-storage.js";
@@ -44,7 +49,8 @@ export function buildInboundReplyPayloadSendingBeforeDeliver(
 ): ReplyDispatchBeforeDeliver {
   const finalized = finalizeInboundContext(ctx);
   const hookCtx = deriveInboundMessageHookContext(finalized);
-  return markReplyDispatchBeforeDeliverDeadlineOwned(async (payload, info) => {
+  const inboundPluginFrame = getPluginExecutionFrame();
+  const runBeforeDeliver: ReplyDispatchBeforeDeliver = async (payload, info) => {
     const group = getGroupThreadDispatchContext();
     const deliveryContext = group?.ctx ?? finalized;
     const deliveryHookContext = group ? deriveInboundMessageHookContext(group.ctx) : hookCtx;
@@ -67,7 +73,15 @@ export function buildInboundReplyPayloadSendingBeforeDeliver(
       return null;
     }
     return hookedPayload;
-  });
+  };
+  // Runtime callbacks can emit blocks from a model-only plugin generation.
+  // Restore only the inbound plugin execution frame so delivery-time
+  // participant scopes (such as group-thread dispatch) stay intact.
+  return markReplyDispatchBeforeDeliverDeadlineOwned((payload, info) =>
+    inboundPluginFrame
+      ? runWithPluginExecutionFrame(inboundPluginFrame, () => runBeforeDeliver(payload, info))
+      : runOutsidePluginRuntimeGenerationScope(() => runBeforeDeliver(payload, info)),
+  );
 }
 
 /** Legacy dispatcher-owned `message_sending` stage retained for low-level SDK compatibility. */

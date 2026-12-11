@@ -16,6 +16,7 @@ export function prepareCronPromptPolicy(
     | "cfgWithAgentDefaults"
     | "deliveryRequested"
     | "messageToolFormatPrompt"
+    | "usesDetachedRunSession"
   >,
 ) {
   const bootstrapContextMode: BootstrapContextMode | undefined =
@@ -54,6 +55,7 @@ export function prepareCronPromptPolicy(
       resolvedDelivery: params.resolvedDelivery,
       sourceDelivery,
       messageToolFormatPrompt: params.messageToolFormatPrompt,
+      execution: params.usesDetachedRunSession ? "detached" : "conversation",
     });
   return {
     bootstrapContextMode,

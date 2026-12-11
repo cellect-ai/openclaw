@@ -74,6 +74,11 @@ export function buildAgentHookContext(params: AgentHarnessHookContext): PluginHo
         }
       : {}),
     ...(params.inputProvenance ? { inputProvenance: params.inputProvenance } : {}),
+    ...(params.requesterContinuation
+      ? { requesterContinuation: params.requesterContinuation }
+      : {}),
+    ...(params.spawnedFrom ? { spawnedFrom: params.spawnedFrom } : {}),
+    ...(params.spawnedFromChannel ? { spawnedFromChannel: params.spawnedFromChannel } : {}),
     ...(params.turnTainted !== undefined ? { turnTainted: params.turnTainted } : {}),
     ...(params.channelId ? { channelId: params.channelId } : {}),
     ...(params.contextTokenBudget ? { contextTokenBudget: params.contextTokenBudget } : {}),

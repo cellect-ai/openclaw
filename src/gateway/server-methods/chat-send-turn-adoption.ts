@@ -95,6 +95,7 @@ export function createChatSendTurnAdoptionLifecycle(params: {
                   runId: params.runId,
                   endedAt: now,
                   stopReason: completion.stopReason,
+                  stopActor: params.sourceRef.adapter.stopActor,
                 })
               : {
                   runId: params.runId,

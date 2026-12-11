@@ -276,13 +276,6 @@ it("keeps restricted placements instruction-only for companion requests", async 
       workspaceDir: dir,
       sandbox: createSandboxTestContext(),
     }),
-    bindHostSkillCatalog({
-      snapshot,
-      workspaceDir: dir,
-      requiredRoot: dir,
-      readable: true,
-      assertCurrent() {},
-    })(),
   ];
   onTestFinished(
     registerAgentWorkspaceAccess(dir, {
@@ -314,6 +307,123 @@ it("keeps restricted placements instruction-only for companion requests", async 
       read.execute("restricted", { name: "guide", relativePath: "companion.md" }),
     ).rejects.toThrow("instruction-only");
   }
+});
+
+it("reads sandbox skill companions through readFileWithSource and blocks escapes and retired runs", async () => {
+  const runtimeDir = "/workspace/skills/guide";
+  const runtimeFile = `${runtimeDir}/SKILL.md`;
+  const skill = createCanonicalFixtureSkill({
+    name: "guide",
+    description: "Guide",
+    filePath: runtimeFile,
+    baseDir: runtimeDir,
+    source: "workspace",
+  });
+  const snapshot = { prompt: "", skills: [{ name: "guide" }], discoverySkills: [skill] };
+  const files = new Map<string, { data: Buffer; canonicalPath: string }>([
+    [runtimeFile, { data: Buffer.from("Instructions"), canonicalPath: runtimeFile }],
+    [
+      `${runtimeDir}/references/workflow.md`,
+      {
+        data: Buffer.from("Sandboxed companion"),
+        canonicalPath: `${runtimeDir}/references/workflow.md`,
+      },
+    ],
+    [
+      `${runtimeDir}/escape.md`,
+      {
+        data: Buffer.from("Escaped secret"),
+        canonicalPath: "/workspace/secret.md",
+      },
+    ],
+  ]);
+  const readFileWithSource = vi.fn(async ({ filePath }: { filePath: string }) => {
+    const entry = files.get(filePath);
+    if (!entry) {
+      throw new Error(`ENOENT: ${filePath}`);
+    }
+    return entry;
+  });
+  let active = true;
+  const catalog = prepareInstalledSkillCatalog({
+    snapshot,
+    workspaceDir: "/host",
+    sandbox: createSandboxTestContext({
+      overrides: {
+        fsBridge: {
+          readFile: async ({ filePath }) => (await readFileWithSource({ filePath })).data,
+          readFileWithSource,
+          resolvePath: vi.fn(),
+          writeFile: vi.fn(),
+          mkdirp: vi.fn(),
+          remove: vi.fn(),
+          rename: vi.fn(),
+          stat: vi.fn(),
+        },
+      },
+    }),
+    assertCurrent() {
+      if (!active) {
+        throw new Error("Run retired");
+      }
+    },
+  });
+  const read = createInstalledSkillTools(catalog).find((tool) => tool.name === "skills_read")!;
+  expect(
+    (
+      await read.execute("sandbox-companion", {
+        name: "guide",
+        relativePath: "references/workflow.md",
+      })
+    ).content,
+  ).toEqual([{ type: "text", text: "Sandboxed companion" }]);
+  for (const denied of ["../secret.md", "references/../../secret.md", "escape.md", "."]) {
+    await expect(
+      read.execute("sandbox-denied", { name: "guide", relativePath: denied }),
+    ).rejects.toThrow();
+  }
+  active = false;
+  await expect(
+    read.execute("sandbox-retired", { name: "guide", relativePath: "references/workflow.md" }),
+  ).rejects.toThrow("Run retired");
+
+  // requiredRoot-confined host skills also allow in-dir companion reads while rejecting escapes.
+  const hostDir = tempDirs.make("skill-resource-required-root-");
+  const hostSkillDir = path.join(hostDir, "guide");
+  await fs.mkdir(path.join(hostSkillDir, "references"), { recursive: true });
+  const hostSkillFile = path.join(hostSkillDir, "SKILL.md");
+  await fs.writeFile(hostSkillFile, "Host instructions");
+  await fs.writeFile(path.join(hostSkillDir, "references", "workflow.md"), "Host companion");
+  await fs.writeFile(path.join(hostDir, "sibling.md"), "Sibling secret");
+  await fs.symlink(path.join(hostDir, "sibling.md"), path.join(hostSkillDir, "escape.md"));
+  const hostLocal = createCanonicalFixtureSkill({
+    name: "guide",
+    description: "Guide",
+    filePath: hostSkillFile,
+    baseDir: hostSkillDir,
+    source: "workspace",
+  });
+  const hostCatalog = bindHostSkillCatalog({
+    snapshot: { prompt: "", skills: [{ name: "guide" }], discoverySkills: [hostLocal] },
+    workspaceDir: hostDir,
+    requiredRoot: hostDir,
+    readable: true,
+    assertCurrent() {},
+  })();
+  const hostRead = createInstalledSkillTools(hostCatalog).find(
+    (tool) => tool.name === "skills_read",
+  )!;
+  expect(
+    (
+      await hostRead.execute("host-companion", {
+        name: "guide",
+        relativePath: "references/workflow.md",
+      })
+    ).content,
+  ).toEqual([{ type: "text", text: "Host companion" }]);
+  await expect(
+    hostRead.execute("host-escape", { name: "guide", relativePath: "escape.md" }),
+  ).rejects.toThrow();
 });
 
 it("reports bounded, redacted installed-skill failures returned by a Gateway", async () => {

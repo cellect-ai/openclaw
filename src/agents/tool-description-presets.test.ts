@@ -20,11 +20,20 @@ it("keeps ask_user native-control requirements visible to the model", () => {
   expect(description).toContain("native controls");
   expect(description).toContain("Put every selectable choice in `options`");
   expect(description).toContain("Use `multiSelect` only");
+  expect(description).toContain("Proceed (Recommended) vs Hold");
+  expect(description).toContain("retrieving available facts and prior answers");
+  expect(description).toContain("unresolved material decision");
+  expect(description).toContain("consent remain unanswered");
+  expect(description).not.toContain("continue with best judgment");
   expect(description).toContain("observed external prerequisite");
   expect(description).toContain("try supported recovery within current permissions before asking");
   expect(description).toContain("Do not invent approval or manual prerequisites");
   expect(description).toContain("not the current user-requested turn");
   expect(description).toContain("finish the turn first");
+  expect(description).toContain("OpenUI presentation surface");
+  expect(description).toContain(
+    "prefer publishing an interactive OpenUI card/interview instead of calling `ask_user`",
+  );
 });
 
 it("distinguishes secret config references from egress permission without offering plaintext", () => {

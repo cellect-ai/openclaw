@@ -35,6 +35,12 @@ import {
 } from "../../../talk/agent-consult-tool.js";
 import { controlTalkAgentRun } from "../../../talk/agent-run-control.js";
 import {
+  authorizeClientVoiceConfirmation,
+  authorizeCurrentClientVoiceConfirmation,
+  bindAuthorizedClientVoiceConfirmation,
+  type ClientVoiceConfirmationGrant,
+} from "../../../talk/client-voice-confirmation.js";
+import {
   assertClientVoiceSessionOpen,
   resolveOpenClientVoiceSessionId,
 } from "../../../talk/client-voice-session-read.js";
@@ -45,12 +51,14 @@ import {
 } from "../../../talk/client-voice-session-source.js";
 import { ensureClientVoiceAgentSessionEntry } from "../../../talk/client-voice-session-write.js";
 import {
+  appendClientVoiceTranscript,
   closeClientVoiceSession,
   createOrResumeClientVoiceSession,
   registerClientVoiceConsultRun,
 } from "../../../talk/client-voice-session.js";
 import { abortChatRunById } from "../../chat-abort.js";
 import { transferGatewayLocalUserIngress } from "../../local-user-ingress.js";
+import { authorizeGatewaySessionCreation } from "../../operator-role-policy.js";
 import {
   prepareGatewayOperatorRunAuthority,
   transferGatewayOperatorSourceIdentity,
@@ -64,6 +72,8 @@ import type {
   GatewayRequestHandlerOptions,
 } from "../../server-methods/types.js";
 import { defineValidatedGatewayHandler } from "../../server-methods/validation.js";
+import { prepareTalkRelayConsultAdmission } from "../../talk-relay-consult-admission.js";
+import { isWebchatSessionAllowed } from "../../webchat-agent-authorization.js";
 import { formatForLog } from "../../ws-log.js";
 import { prepareTalkAgentConsultTranscript } from "../agent-consult-transcript.js";
 import { prepareTalkClientControlAuthority } from "../client-agent-consult.js";
@@ -73,7 +83,6 @@ import {
   sendTalkClientGatewayControlSpeech,
 } from "../client-gateway-control.js";
 import { resolveTalkAgentConsultAuthority } from "../client-tool-authority.js";
-import { appendTalkClientTranscript } from "../client-transcript.js";
 import { createTalkRunCancel } from "../realtime-run-control.js";
 import {
   ensureTalkRealtimeRelayVoiceSession,
@@ -81,6 +90,7 @@ import {
   registerTalkRealtimeRelayAgentRun,
 } from "../relay/operations.js";
 import type { RelayAgentRunRegistration } from "../relay/state.js";
+import { resolveOwnedTalkRealtimeRelaySession } from "../relay/state.js";
 import { talkRequestError } from "../request-error.js";
 import { resolveOwnedActiveTalkRunTarget } from "../run-ownership.js";
 import { prepareTalkSessionTarget, requirePreparedTalkSessionTarget } from "../session-target.js";
@@ -91,6 +101,7 @@ import {
   readLegacyVoiceBinding,
   rememberLegacyVoiceBinding,
 } from "./client-legacy-voice-bindings.js";
+import { prepareTalkMatrixBrowserRefusal } from "./matrix-browser-talk-authorization.js";
 
 function terminalTalkChatSendAckError(result: unknown): ErrorShape | undefined {
   const status = asNullableRecord(result)?.status;
@@ -153,14 +164,91 @@ export const talkClientHandlers: GatewayRequestHandlers = {
         return;
       }
 
+      const relaySessionId = normalizeOptionalString(params.relaySessionId);
+      const connId = normalizeOptionalString(request.client?.connId);
+      const providedSessionKey = normalizeOptionalString(params.sessionKey);
+      const relay = relaySessionId
+        ? resolveOwnedTalkRealtimeRelaySession(relaySessionId, connId)
+        : undefined;
+      if (
+        relaySessionId &&
+        (!relay ||
+          (providedSessionKey &&
+            relay.sessionTarget.canonicalKey !== providedSessionKey &&
+            relay.sessionTarget.sessionKey !== providedSessionKey) ||
+          !connId ||
+          relay.connId !== connId)
+      ) {
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.INVALID_REQUEST, "Talk relay is unavailable"),
+        );
+        return;
+      }
+      const sessionKey =
+        (!providedSessionKey && relay && relay.connId === connId
+          ? relay.sessionTarget.canonicalKey
+          : undefined) ?? providedSessionKey;
+      if (!sessionKey) {
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.INVALID_REQUEST, "Talk session key is required"),
+        );
+        return;
+      }
       const config = request.context.getRuntimeConfig();
       const target = requirePreparedTalkSessionTarget(
         request.sessionMutationAuthorization?.talkSessionTarget,
       );
-      const { agentId } = target;
       request.sessionMutationAuthorization?.assertCurrent();
-      const relaySessionId = normalizeOptionalString(params.relaySessionId);
-      const connId = normalizeOptionalString(request.client?.connId);
+      if (
+        !isWebchatSessionAllowed({ cfg: config, client: request.client, sessionKey }) ||
+        (await prepareTalkMatrixBrowserRefusal({
+          cfg: config,
+          client: request.client,
+          sessionKey,
+          agentId: target.agentId,
+          authorizedByBinding: Boolean(
+            connId &&
+            relay?.matrixRoute &&
+            relay.connId === connId &&
+            relay.sessionTarget.canonicalKey === sessionKey,
+          ),
+        }))
+      ) {
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.INVALID_REQUEST,
+            "Matrix Talk sessions require an authorized binding",
+          ),
+        );
+        return;
+      }
+      const agentId = target.agentId;
+      const assertCommitAllowed = () => {
+        request.sessionMutationCommitGuard?.();
+        request.sessionMutationAuthorization?.assertCurrent();
+        if (
+          relaySessionId &&
+          resolveOwnedTalkRealtimeRelaySession(relaySessionId, connId) !== relay
+        ) {
+          throw new Error("Talk relay is unavailable");
+        }
+      };
+      assertCommitAllowed();
+      const creationError = authorizeGatewaySessionCreation({
+        cfg: config,
+        client: request.client,
+        agentId,
+      });
+      if (creationError) {
+        respond(false, undefined, creationError);
+        return;
+      }
       const explicitVoiceSessionId = normalizeOptionalString(params.voiceSessionId);
       if (relaySessionId && explicitVoiceSessionId && explicitVoiceSessionId !== relaySessionId) {
         respond(
@@ -170,6 +258,7 @@ export const talkClientHandlers: GatewayRequestHandlers = {
         );
         return;
       }
+      let confirmationGrant: ClientVoiceConfirmationGrant | undefined;
       const voiceOptions = captureClientVoiceSessionSourceOptions(agentId);
       const prepareVoiceSession = async (assertStoreCurrent?: () => void) => {
         const requester = readGatewayRequestMutationAuthority(request);
@@ -222,16 +311,16 @@ export const talkClientHandlers: GatewayRequestHandlers = {
           let selectedVoiceSessionId =
             explicitVoiceSessionId ??
             relaySessionId ??
-            (connId ? readLegacyVoiceBinding(connId, params.sessionKey) : undefined);
+            (connId ? readLegacyVoiceBinding(connId, sessionKey) : undefined);
           if (selectedVoiceSessionId === undefined) {
             const inferred = await resolveOpenClientVoiceSessionId(
-              { agentId, sessionKey: params.sessionKey },
+              { agentId, sessionKey: sessionKey },
               physicalSource.options,
             );
             physicalSource.assertCurrent();
             // Another consult may have created and bound this connection during the read.
             selectedVoiceSessionId =
-              (connId ? readLegacyVoiceBinding(connId, params.sessionKey) : undefined) ?? inferred;
+              (connId ? readLegacyVoiceBinding(connId, sessionKey) : undefined) ?? inferred;
           }
           if (!relaySessionId) {
             assertStoreCurrent?.();
@@ -241,7 +330,7 @@ export const talkClientHandlers: GatewayRequestHandlers = {
             selectedVoiceSessionId ??
             (await createOrResumeClientVoiceSession({
               agentId,
-              sessionKey: params.sessionKey,
+              sessionKey: sessionKey,
               origin: "client",
               physicalSource,
               requester: borrowedRequester,
@@ -283,17 +372,20 @@ export const talkClientHandlers: GatewayRequestHandlers = {
             await ensureTalkRealtimeRelayVoiceSession({
               relaySessionId,
               connId,
-              sessionKey: params.sessionKey,
+              sessionKey: sessionKey,
             });
             await flushTalkRealtimeRelayVoiceWrites({ relaySessionId, connId });
           }
           assertStoreCurrent?.();
           request.sessionMutationAuthorization?.assertCurrent();
-          parseRealtimeVoiceAgentConsultArgs(params.args ?? {});
+          const parsedArgs = parseRealtimeVoiceAgentConsultArgs(params.args ?? {});
           const origin = await assertClientVoiceSessionOpen(
-            { agentId, sessionKey: params.sessionKey, voiceSessionId },
+            { agentId, sessionKey: sessionKey, voiceSessionId },
             physicalSource,
           );
+          assertStoreCurrent?.();
+          requester.assertCurrent();
+          request.sessionMutationAuthorization?.assertCurrent();
           if (origin === "client") {
             assertTalkClientVoiceConsultSupported(voiceSessionId);
           } else if (!relaySessionId || !connId) {
@@ -304,8 +396,15 @@ export const talkClientHandlers: GatewayRequestHandlers = {
           // Only validated calls may replace the legacy client's connection binding.
           if (connId && !relaySessionId) {
             physicalSource.assertCurrent();
-            rememberLegacyVoiceBinding({ connId, sessionKey: params.sessionKey, voiceSessionId });
+            rememberLegacyVoiceBinding({ connId, sessionKey: sessionKey, voiceSessionId });
           }
+          confirmationGrant = parsedArgs.confirmationId
+            ? authorizeClientVoiceConfirmation({
+                agentId,
+                voiceSessionId,
+                confirmationId: parsedArgs.confirmationId,
+              })
+            : authorizeCurrentClientVoiceConfirmation({ agentId, voiceSessionId });
           return { voiceSessionId, physicalSource };
         } catch (error) {
           errors.push(error);
@@ -342,7 +441,7 @@ export const talkClientHandlers: GatewayRequestHandlers = {
       ): Promise<() => void> => {
         const release = await registerClientVoiceConsultRun({
           agentId,
-          sessionKey: params.sessionKey,
+          sessionKey: sessionKey,
           voiceSessionId,
           runId,
           config: request.context.getRuntimeConfig(),
@@ -362,6 +461,9 @@ export const talkClientHandlers: GatewayRequestHandlers = {
         try {
           assertWorkAdmissionCurrent();
           request.sessionMutationAuthorization?.assertCurrent();
+          if (confirmationGrant) {
+            bindAuthorizedClientVoiceConfirmation({ grant: confirmationGrant, runId });
+          }
           return release;
         } catch (error) {
           if (!onRegistered) {
@@ -400,6 +502,17 @@ export const talkClientHandlers: GatewayRequestHandlers = {
           ok: false,
           error: errorShape(ErrorCodes.UNAVAILABLE, errorMessage),
         });
+        const matrixRoute = relay?.matrixRoute;
+        const talkRelayAdmission =
+          matrixRoute && relaySessionId && connId
+            ? prepareTalkRelayConsultAdmission({
+                relaySessionId,
+                connId,
+                sessionKey: target.canonicalKey,
+                callId: params.callId,
+                matrixRoute,
+              })
+            : undefined;
         let relayRegistration: RelayAgentRunRegistration | undefined;
         return await new Promise<
           { ok: true; runId: string; idempotencyKey: string } | { ok: false; error: ErrorShape }
@@ -435,6 +548,15 @@ export const talkClientHandlers: GatewayRequestHandlers = {
                 kind: "internal_system",
                 sourceTool: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
               },
+              ...(matrixRoute
+                ? {
+                    deliver: true,
+                    originatingChannel: matrixRoute.channel,
+                    originatingTo: `room:${matrixRoute.roomId}`,
+                    originatingAccountId: matrixRoute.accountId,
+                    originatingThreadId: matrixRoute.threadRootEventId,
+                  }
+                : {}),
               ...(normalizedTalk?.consultThinkingLevel
                 ? { thinking: normalizedTalk.consultThinkingLevel }
                 : {}),
@@ -470,6 +592,13 @@ export const talkClientHandlers: GatewayRequestHandlers = {
           // so later requests preserve the session prefix (as native consults already do).
           const chatSendResult = handleTrustedInternalChatSend(chatSendOptions, undefined, {
             toolsAllow: authority.toolsAllow,
+            talkRelayAdmission,
+            ...(matrixRoute
+              ? {
+                  inboundEventKind: "user_request" as const,
+                  sourceReplyDeliveryMode: "automatic" as const,
+                }
+              : {}),
             transcript: { display: false },
             prepareAssistantTranscriptMessage: (assistantMessage, sourceText) =>
               (relayRegistration?.prepareTranscript ?? prepareTalkAgentConsultTranscript)(
@@ -574,26 +703,36 @@ export const talkClientHandlers: GatewayRequestHandlers = {
   "talk.client.transcript": defineValidatedGatewayHandler(
     "talk.client.transcript",
     validateTalkClientTranscriptParams,
-    async ({ params, respond, context, sessionMutationAuthorization }) => {
+    async ({ params, respond, context, client, sessionMutationAuthorization }) => {
       const config = context.getRuntimeConfig();
+      // The route proof reads the native row of the resolved owner, never a bare alias.
       const target =
         sessionMutationAuthorization?.talkSessionTarget ??
         (await prepareTalkSessionTarget(config, params.sessionKey));
-      sessionMutationAuthorization?.assertCurrent();
-      await appendTalkClientTranscript(
-        {
+      if (
+        !isWebchatSessionAllowed({ cfg: config, client, sessionKey: params.sessionKey }) ||
+        (await prepareTalkMatrixBrowserRefusal({
+          cfg: config,
+          client,
+          sessionKey: params.sessionKey,
           agentId: target.agentId,
-          sessionKey: target.sessionKey,
-          sessionTarget: { sessionKey: target.canonicalKey, storePath: target.storePath },
-          voiceSessionId: params.voiceSessionId,
-          entryId: params.entryId,
-          role: params.role,
-          text: params.text,
-          ...(params.timestamp !== undefined ? { timestamp: params.timestamp } : {}),
-          config,
-        },
-        context,
-      );
+          authorizedByBinding: false,
+        }))
+      ) {
+        throw new Error("Matrix Talk sessions require an authorized binding");
+      }
+      sessionMutationAuthorization?.assertCurrent();
+      await appendClientVoiceTranscript({
+        agentId: target.agentId,
+        sessionKey: target.sessionKey,
+        sessionTarget: { sessionKey: target.canonicalKey, storePath: target.storePath },
+        voiceSessionId: params.voiceSessionId,
+        entryId: params.entryId,
+        role: params.role,
+        text: params.text,
+        ...(params.timestamp !== undefined ? { timestamp: params.timestamp } : {}),
+        config,
+      });
       respond(true, { ok: true }, undefined);
     },
     clientMutationError,
@@ -616,6 +755,18 @@ export const talkClientHandlers: GatewayRequestHandlers = {
       const { agentId } =
         sessionMutationAuthorization?.talkSessionTarget ??
         (await prepareTalkSessionTarget(config, params.sessionKey));
+      if (
+        !isWebchatSessionAllowed({ cfg: config, client, sessionKey: params.sessionKey }) ||
+        (await prepareTalkMatrixBrowserRefusal({
+          cfg: config,
+          client,
+          sessionKey: params.sessionKey,
+          agentId,
+          authorizedByBinding: false,
+        }))
+      ) {
+        throw new Error("Matrix Talk sessions require an authorized binding");
+      }
       sessionMutationAuthorization?.assertCurrent();
       await closeClientVoiceSession({
         agentId,

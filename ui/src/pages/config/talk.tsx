@@ -12,6 +12,7 @@ import type {
 import { loadSettings, patchSettings } from "../../app/settings.ts";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
 import { Picker } from "../../components/select-picker.ts";
+import { Icon } from "../../components/solid/icon.tsx";
 import { ModelPicker } from "../../components/solid/model-picker.tsx";
 import { SettingsDisclosure } from "../../components/solid/settings-disclosure.tsx";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
@@ -34,6 +35,7 @@ import { SettingsSelectRow } from "./settings-select-row.tsx";
 import { DeviceTalk, VoiceWakeEditor, type VoiceWakeEditorState } from "./talk-device.tsx";
 import { resolveTalkModelFamilySettings, type TalkRealtimeSelection } from "./talk-schema.ts";
 import { talkProviderStatus, talkProviderStatusLabel } from "./talk-status.ts";
+import type { TalkVoicePreviewState } from "./talk-voice-preview.ts";
 
 registerEnglishCatalog(registerSettingsEnglish);
 
@@ -48,10 +50,11 @@ export type TalkTranscriptionParts = { talk: boolean; voiceNotes: boolean };
  */
 export type TalkCatalogState =
   | { kind: "loading" }
-  | { kind: "unavailable" }
+  | { kind: "unavailable"; reason?: "disconnected" | "request-failed" }
   | { kind: "failed"; error: unknown }
   | {
       kind: "ready";
+      stale?: boolean;
       ready: boolean;
       activeProvider: string | null;
       providers: readonly TalkRealtimeProviderOption[];
@@ -72,6 +75,7 @@ type TalkViewProps = {
     onInput: (text: string) => void;
     onRetry: () => void;
   };
+  voicePreview?: { state: TalkVoicePreviewState; onPlay: () => void };
   selection: TalkRealtimeSelection;
   catalog: TalkCatalogState;
   catalogScope?: object | null;
@@ -180,10 +184,23 @@ function ReadinessRow(props: {
           catalog.kind === "failed"
             ? formatUiError(catalog.error, t("talkPage.status.catalogFailedHint"))
             : catalog.kind === "unavailable"
-              ? t("talkPage.status.unavailableHint")
+              ? t(
+                  catalog.reason === "request-failed"
+                    ? "talkPage.status.requestFailedHint"
+                    : catalog.reason === "disconnected"
+                      ? "talkPage.status.disconnectedHint"
+                      : "talkPage.status.unavailableHint",
+                )
               : undefined,
         kind: "muted" as const,
         label: t(catalog.kind === "loading" ? "common.loading" : "talkPage.status.unavailable"),
+      };
+    }
+    if (catalog.stale) {
+      return {
+        description: t("talkPage.status.staleHint"),
+        kind: "warn" as const,
+        label: t("talkPage.status.stale"),
       };
     }
     const group = props.group(catalog);
@@ -279,7 +296,12 @@ function TalkTextRow(props: {
   );
 }
 
+function talkPickersDisabled(props: TalkViewProps) {
+  return props.configBusy || (props.catalog.kind === "ready" && props.catalog.stale === true);
+}
+
 function ProviderRow(props: TalkViewProps) {
+  const autoUnavailable = () => Object.keys(props.selection.providerEntries).length > 1;
   const providers = () => (props.catalog.kind === "ready" ? props.catalog.providers : []);
   const selected = () => findProviderOption(providers(), props.selection.provider);
   // A disabled plugin's configured id must stay visible rather than becoming Auto.
@@ -309,7 +331,7 @@ function ProviderRow(props: TalkViewProps) {
   const [editingCustom, setEditingCustom] = createSignal(false);
   const customValue = "\0custom";
   const options = createMemo(() => [
-    { value: TALK_PICKER_UNSET, label: autoLabel() },
+    ...(autoUnavailable() ? [] : [{ value: TALK_PICKER_UNSET, label: autoLabel() }]),
     ...providers().map((provider) => ({
       value: provider.id,
       label: provider.label,
@@ -330,7 +352,9 @@ function ProviderRow(props: TalkViewProps) {
         <TalkSettingRow
           field="provider"
           info={editingCustom() || unknownConfigured() ? true : undefined}
-          description={route() ?? "\u00a0"}
+          description={
+            autoUnavailable() ? t("talkPage.provider.explicitRequired") : (route() ?? "\u00a0")
+          }
           control={
             <Picker
               params={{
@@ -340,7 +364,7 @@ function ProviderRow(props: TalkViewProps) {
                     ? customValue
                     : (selected()?.id ?? TALK_PICKER_UNSET),
                 options: options(),
-                disabled: props.configBusy,
+                disabled: talkPickersDisabled(props),
                 onChange: (value) => {
                   setEditingCustom(value === customValue);
                   if (value !== customValue) {
@@ -404,7 +428,7 @@ function ModelRow(props: TalkViewProps) {
               label={t("talkPage.model.title")}
               value={model() ?? TALK_PICKER_UNSET}
               options={options()}
-              disabled={props.configBusy}
+              disabled={talkPickersDisabled(props)}
               custom={{
                 label: t("talkPage.model.custom"),
                 placeholder: provider()?.defaultModel ?? "",
@@ -487,7 +511,7 @@ function VoiceRow(props: TalkViewProps) {
               aria-label={t("talkPage.voice.title")}
               value={state().voice ?? TALK_PICKER_UNSET}
               options={state().options}
-              disabled={props.configBusy}
+              disabled={talkPickersDisabled(props)}
               onChange={(event) => props.onVoiceChange(event.currentTarget.value || null)}
             />
           }
@@ -525,12 +549,51 @@ function ModelFamilyRow(props: TalkViewProps) {
   );
 }
 
+function VoicePreviewRow(props: TalkViewProps) {
+  const provider = () => selectedTalkProviderOption(props.catalog, props.selection);
+  const state = () => props.voicePreview?.state ?? "idle";
+  return (
+    <Show when={props.voicePreview}>
+      <SettingsRow
+        title={t("talkPage.voice.preview")}
+        description={
+          <span role={state() === "error" ? "alert" : "status"} aria-live="polite">
+            {t(
+              state() === "loading"
+                ? "talkPage.voice.previewLoading"
+                : state() === "playing"
+                  ? "talkPage.voice.previewPlaying"
+                  : state() === "error"
+                    ? "talkPage.voice.previewError"
+                    : "talkPage.voice.previewHint",
+            )}
+          </span>
+        }
+        control={
+          <button
+            type="button"
+            class="btn btn--icon"
+            aria-label={t("talkPage.voice.preview")}
+            disabled={
+              talkPickersDisabled(props) || !provider()?.configured || state() === "loading"
+            }
+            onClick={() => props.voicePreview?.onPlay()}
+          >
+            <Icon name="play" />
+          </button>
+        }
+      />
+    </Show>
+  );
+}
+
 function TalkCatalogRows(props: TalkViewProps) {
   return (
     <>
       <ProviderRow {...props} />
       <ModelRow {...props} />
       <VoiceRow {...props} />
+      <VoicePreviewRow {...props} />
       <ModelFamilyRow {...props} />
     </>
   );

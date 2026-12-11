@@ -17,6 +17,7 @@ import { wrapSqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import type { ReplyOperation } from "../../sessions/session-controller.js";
 import type { AgentTurnCompletion } from "./agent-runner-completion.types.js";
+import { promoteSettledClosedPendingFinalDelivery } from "./dispatch-from-config.pending-final.js";
 
 /** One retained terminal owner, including no-send and exceptional completion. */
 export async function withAgentTurnCompletion<T>(
@@ -109,6 +110,17 @@ export async function withAgentTurnCompletion<T>(
           }
           finished = true;
           await refresh();
+          if (
+            pendingFinalDelivery &&
+            (await promoteSettledClosedPendingFinalDelivery({
+              agentId: params.agentId,
+              storePath,
+              sessionKey,
+              sessionEntry: snapshot.entry,
+            }))
+          ) {
+            await refresh();
+          }
           let { reducers } = project();
           const activitySummary = params.activitySummaryCompletion?.take();
           if (reducers.length === 0 && !pendingFinalDelivery && !activitySummary) {

@@ -1,3 +1,4 @@
+import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { emitFailoverEvent } from "../infra/diagnostic-events.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -66,6 +67,7 @@ import {
   resolveCooldownDecision,
   resolveProbeThrottleKey,
 } from "./model-fallback-cooldown.js";
+import { resolveDeferredFormatFailureCandidates } from "./model-fallback-format-failure.js";
 import {
   isModelFallbackDecisionLogEnabled,
   logModelFallbackChainStopped,
@@ -73,38 +75,29 @@ import {
   type ModelFallbackDecisionParams,
 } from "./model-fallback-observation.js";
 import { prepareModelFallbackRateLimit } from "./model-fallback-rate-limit.js";
-import type { RunWithModelFallbackParams } from "./model-fallback-runner.types.js";
+import type { RunWithModelFallbackParams as BaseRunWithModelFallbackParams } from "./model-fallback-runner.types.js";
 import { takeStickyRateLimitFallback } from "./model-fallback-sticky.js";
 import { TranscriptContinuationUnsupportedError } from "./model-fallback-transcript-continuation.js";
+import {
+  type DeferredSessionSuspensionState,
+  flushDeferredSessionSuspension,
+} from "./model-fallback-suspension.js";
 import {
   MODEL_FALLBACK_SKIPPED_CODE,
   type FallbackAttempt,
   type ModelFallbackCandidate,
 } from "./model-fallback.types.js";
 import { buildProviderReauthCommand } from "./provider-reauth-command.js";
-import {
-  resolveSessionSuspensionReason,
-  suspendSession,
-  type SessionSuspensionParams,
-} from "./session-suspension.js";
+import { resolveSessionSuspensionReason, suspendSession } from "./session-suspension.js";
 
 const log = createSubsystemLogger("model-fallback");
 const modelFallbackAuthRuntimeLoader = createLazyImportLoader<ModelFallbackAuthRuntime>(
   () => import("./auth-profiles.runtime.js"),
 );
 
-type DeferredSessionSuspensionState = {
-  pending?: SessionSuspensionParams;
+type RunWithModelFallbackParams<T> = BaseRunWithModelFallbackParams<T> & {
+  formatFailureFallbacks?: string[];
 };
-
-function flushDeferredSessionSuspension(state: DeferredSessionSuspensionState): void {
-  const pending = state.pending;
-  if (!pending) {
-    return;
-  }
-  state.pending = undefined;
-  void suspendSession(pending);
-}
 
 export async function runWithModelFallback<T>(
   params: RunWithModelFallbackParams<T>,
@@ -150,6 +143,20 @@ async function runWithModelFallbackInternal<T>(
   }
   const stickyFallback = takeStickyRateLimitFallback(params, candidates);
   candidates = stickyFallback?.candidates ?? candidates;
+  const formatFailureCandidates = resolveDeferredFormatFailureCandidates({
+    cfg: params.cfg,
+    agentId: params.agentId,
+    provider: params.provider,
+    model: params.model,
+    formatFailureFallbacks: params.formatFailureFallbacks,
+    requestedRouteResolution: params.requestedRouteResolution,
+    manifestPlugins: params.manifestPlugins,
+    candidates,
+    allows: operatorModelPolicy?.allows,
+  });
+  const discoveryCandidates = [...candidates, ...formatFailureCandidates];
+  // Prepare only the models that will run. Held-back format fallbacks are prepared
+  // after a format failure so a successful pinned turn does not select their host.
   await params.prepareCandidateChain?.(candidates);
   const userLockedAuthProfileId = params.userLockedAuthProfileId?.trim() || undefined;
   const authRuntime =
@@ -164,7 +171,7 @@ async function runWithModelFallbackInternal<T>(
         externalCli: externalCliDiscoveryScoped({
           config: params.cfg,
           allowKeychainPrompt: false,
-          providerIds: candidates.map((candidate) => candidate.provider),
+          providerIds: discoveryCandidates.map((candidate) => candidate.provider),
           ...(userLockedAuthProfileId ? { profileIds: [userLockedAuthProfileId] } : {}),
         }),
       })
@@ -231,7 +238,7 @@ async function runWithModelFallbackInternal<T>(
     }
   };
 
-  const hasFallbackCandidates = candidates.length > 1;
+  let hasFallbackCandidates = candidates.length > 1;
   const requestedCandidate = candidates.find((candidate) => candidate.routeOrigin === "requested");
   const runAttribution = { runId: params.runId, sessionId: params.sessionId, lane: params.lane };
   const runObs = {
@@ -684,11 +691,37 @@ async function runWithModelFallbackInternal<T>(
       error: normalized,
       cfg: params.cfg,
     });
-    const failedNextCandidateIndex = resolveNextFallbackCandidateIndex({
+    let failedNextCandidateIndex = resolveNextFallbackCandidateIndex({
       candidates,
       currentIndex: i,
       excludedProviders: tlsFailedProviders,
     });
+    if (
+      failedNextCandidateIndex >= candidates.length &&
+      isKnownFailover &&
+      normalized.reason === "format" &&
+      formatFailureCandidates.length > 0
+    ) {
+      const recoveredCandidates = formatFailureCandidates.splice(0);
+      candidates.push(...recoveredCandidates);
+      await params.prepareCandidateChain?.(recoveredCandidates);
+      hasFallbackCandidates = candidates.length > 1;
+      runObs.fallbackConfigured = hasFallbackCandidates;
+      candObs.fallbackConfigured = hasFallbackCandidates;
+      failedNextCandidateIndex = resolveNextFallbackCandidateIndex({
+        candidates,
+        currentIndex: i,
+        excludedProviders: tlsFailedProviders,
+      });
+      const recovered = candidates[failedNextCandidateIndex];
+      if (recovered) {
+        log.warn(
+          `Format failure on ${sanitizeForLog(candidate.provider)}/${sanitizeForLog(candidate.model)} ` +
+            `is using configured fallback ${sanitizeForLog(recovered.provider)}/${sanitizeForLog(recovered.model)} ` +
+            "suppressed by a user model override.",
+        );
+      }
+    }
     // The attempt keeps its raw diagnostic (often just HTTP 500), not the assistant's error body.
     if (
       isPrimary &&

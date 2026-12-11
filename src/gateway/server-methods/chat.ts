@@ -10,12 +10,14 @@ import { acquireSessionActorStorage } from "../../config/sessions/session-actor-
 import { runWithSessionActorStorage } from "../../config/sessions/session-actor-storage-binding.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { chatVideoUploadLimit } from "../chat-attachment-policy.js";
+import { handleChatHandoffArm, handleChatHandoffSeen } from "./chat-handoff-handler.js";
 import { chatHistoryHandlers } from "./chat-history-handler.js";
 import { injectGatewayAssistantMessage } from "./chat-inject.js";
 import { chatMessageGetHandlers } from "./chat-message-get-handler.js";
 import { chatPendingInputsDismissHandlers } from "./chat-pending-inputs-dismiss-handler.js";
 import { chatPendingInputsOwnHandlers } from "./chat-pending-inputs-own-handler.js";
 import { chatPredictionHandlers } from "./chat-prediction-handler.js";
+import { handleConversationContinue } from "./conversation-continue-handler.js";
 import { chatSteerNowHandlers } from "./chat-steer-now-handler.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
@@ -68,6 +70,9 @@ export const chatHandlers: GatewayRequestHandlers = {
   ...chatMessageGetHandlers,
   ...chatPredictionHandlers,
   ...chatPendingInputsDismissHandlers,
+  "chat.handoff.arm": handleChatHandoffArm,
+  "chat.handoff.seen": handleChatHandoffSeen,
+  "conversation.continue": handleConversationContinue,
   ...chatPendingInputsOwnHandlers,
   ...chatSteerNowHandlers,
   "chat.toolTitles": async ({ params, respond }) => {

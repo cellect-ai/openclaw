@@ -24,6 +24,16 @@ export type CronCreatorAuthorityRunScope = {
   readonly signal: AbortSignal;
   readonly grantTokens: Set<string>;
   readonly managementEntitlement?: CronManagementEntitlement;
+  /** Separately admitted channel-owner identity, not implied by automation management rights. */
+  readonly requesterOwner?: Readonly<{
+    isCurrent: () => boolean;
+    senderId?: string;
+    channel?: string;
+    accountId?: string;
+    sourceTurnId?: string;
+    chatId?: string;
+    eventId?: string;
+  }>;
   /** Verified requester bound at admission; job ownership is independent of the chat. */
   readonly personalProfileId?: string;
   /** Existing jobs are limited to personal reads and edits, independent of caller-scoped creation. */

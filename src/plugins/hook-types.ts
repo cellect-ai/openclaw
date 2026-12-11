@@ -26,6 +26,7 @@ import type {
   PluginHookBeforePromptBuildResult,
 } from "./hook-before-agent-start.types.js";
 import type { PluginHookBeforeToolCallResult } from "./hook-before-tool-call-result.js";
+import type { PluginHookChannelContext } from "./hook-channel-context.types.js";
 import type { PluginHookChannelPairingRequestedHandler } from "./hook-channel-pairing.types.js";
 import type { InputGateDecision } from "./hook-decision-types.js";
 import type {
@@ -65,6 +66,8 @@ export type { PluginHookReplyDispatchEvent } from "./hook-reply-dispatch-event.t
 export type {
   PluginHookAgentContext,
   PluginHookToolAuthority,
+  PluginHookRequesterContinuation,
+  PluginHookSpawnedRequester,
 } from "./hook-agent-context.types.js";
 export type {
   PluginHookAgentEndEvent,
@@ -171,6 +174,7 @@ export const PLUGIN_HOOK_METADATA: Readonly<Record<PluginHookName, PluginHookMet
   cron_changed: {},
   skill_changed: { voidTimeoutMs: 30_000 },
   before_dispatch: {},
+  before_steer: {},
   reply_dispatch: {},
   before_install: { modifyingTimeoutMs: 15_000 },
   before_agent_run: { conversationAccess: true, modifyingTimeoutMs: 15_000 },
@@ -183,7 +187,7 @@ export const isPluginHookName = (hookName: unknown): hookName is PluginHookName 
 export const isPromptInjectionHookName = (hookName: PluginHookName): boolean =>
   PLUGIN_HOOK_METADATA[hookName]?.promptInjection === true;
 
-const PLUGIN_HOOK_AGENT_TRIGGERS = ["cron", "heartbeat", "user"] as const;
+const PLUGIN_HOOK_AGENT_TRIGGERS = ["cron", "event", "heartbeat", "user"] as const;
 
 export type PluginHookAgentTrigger = (typeof PLUGIN_HOOK_AGENT_TRIGGERS)[number];
 
@@ -349,6 +353,12 @@ export type PluginHookBeforeDispatchEvent = {
   channel?: string;
   sessionKey?: string;
   senderId?: string;
+  /**
+   * Whether the channel itself proved `senderId` for this event ("verified") or
+   * another party only named it ("asserted"). Absent when the channel does not
+   * report it; treat absence as unproven.
+   */
+  senderAuthentication?: "verified" | "asserted";
   replyToId?: string;
   replyToIdFull?: string;
   replyToBody?: string;
@@ -370,11 +380,38 @@ export type PluginHookBeforeDispatchContext = {
   replyToBody?: string;
   replyToSender?: string;
   replyToIsQuote?: boolean;
+  /** Host-owned channel identity; see `PluginHookMessageContext.channelContext`. */
+  channelContext?: PluginHookChannelContext;
 };
 
 export type PluginHookBeforeDispatchResult = {
   handled: boolean;
   text?: string;
+};
+
+/**
+ * Asked before the host injects a channel message into the run that is already
+ * active in its session. A handler that returns `{ handled: true }` keeps the
+ * message out of that run: the host queues it as its own turn instead, after
+ * the active run settles, where `before_dispatch` proves its sender anew.
+ * Handlers must answer from memory; errors and timeouts let the steer proceed.
+ */
+export type PluginHookBeforeSteerEvent = {
+  messageId?: string;
+  channel?: string;
+  sessionKey?: string;
+  senderId?: string;
+  isGroup?: boolean;
+  /**
+   * Sent once, after an earlier claim, when the host could not queue the message (queue cap,
+   * drop policy "new"). It is a report, not a question: the result is ignored.
+   */
+  queueRefused?: true;
+};
+
+export type PluginHookBeforeSteerResult = {
+  /** True: do not steer; queue the message as its own turn. */
+  handled: boolean;
 };
 
 export type PluginHookReplyDispatchContext = {
@@ -464,6 +501,10 @@ export type PluginHookReplyUsageState = {
 };
 
 export type PluginHookReplyPayloadSendingEvent = {
+  /** Host-minted logical payload identity, persisted with prepared channel content. */
+  publicationId?: string;
+  /** Original immutable source publication time; not logical identity. */
+  publishedAtMs?: number;
   payload: PluginHookReplyPayload;
   kind: ReplyDispatchKind;
   channel?: string;
@@ -776,6 +817,11 @@ export type PluginHookHandlerMap = RuntimeHooks & {
     PluginHookBeforeDispatchEvent,
     PluginHookBeforeDispatchContext,
     PluginHookBeforeDispatchResult
+  >;
+  before_steer: AsyncPluginHook<
+    PluginHookBeforeSteerEvent,
+    PluginHookMessageContext,
+    PluginHookBeforeSteerResult
   >;
   reply_dispatch: AsyncPluginHook<
     PluginHookReplyDispatchEvent,

@@ -90,7 +90,7 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
       !internalWebchatTurn &&
       isRoutableChannel(originatingChannel) &&
       replyRoute.to &&
-      originatingChannel !== resolvedSurface,
+      (originatingChannel !== resolvedSurface || ctx.ExplicitDeliverRoute === true),
     );
     return {
       originatingChannel,

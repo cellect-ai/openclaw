@@ -426,20 +426,25 @@ export async function executePreparedReplyRun(
   });
   const channelOwnerAuthority = getCommandOwnerAuthority(ctx);
   const { senderIsOwner } = command;
-  const authorityRunId =
-    freshChannelCronAuthorityTurn && (command.senderIsOwner || personalProfileId)
-      ? (opts?.runId ?? crypto.randomUUID())
-      : undefined;
   const inheritedCronCreatorAuthorityCapability = opts?.cronCreatorAuthorityCapability;
   const createChannelCronAuthority =
     !inheritedCronCreatorAuthorityCapability && freshChannelCronAuthorityTurn && messageProvider
-      ? createReplyCronAuthorityFactory(sessionCtx, {
+      ? createReplyCronAuthorityFactory(command.senderIsOwner ? sessionCtx : undefined, {
           personalProfileId,
           creationSession: preparedSessionState.sessionEntry,
           channel: messageProvider,
           senderId: sessionCtx.SenderId,
           accountId: ctx.AccountId ?? sessionCtx.AccountId,
+          sourceTurnId,
+          chatId: normalizeOptionalString(sessionCtx.ChannelContext?.chat?.id),
+          eventId: normalizeOptionalString(sessionCtx.ChannelContext?.chat?.eventId),
+          matrixContext: messageProvider === "matrix" ? ctx : undefined,
         })
+      : undefined;
+  const authorityRunId =
+    freshChannelCronAuthorityTurn &&
+    (command.senderIsOwner || personalProfileId || createChannelCronAuthority)
+      ? (opts?.runId ?? crypto.randomUUID())
       : undefined;
   if (authorityRunId && !inheritedCronCreatorAuthorityCapability && !createChannelCronAuthority) {
     logReplyCronOwnerWithoutAuthority(sessionCtx, {
@@ -475,6 +480,7 @@ export async function executePreparedReplyRun(
     transcriptPrompt: transcriptCommandBody,
     ...(userTurnTranscriptRecorder ? { userTurnTranscriptRecorder } : {}),
     currentInboundEventKind: inboundEventKind,
+    expectedQuestionId: sessionCtx.ExpectedQuestionId,
     currentInboundAudio: hasInboundAudio(sessionCtx),
     gatewayLocalUserIngress: getGatewayLocalUserIngress(ctx),
     channelAdmissionEvidence:
@@ -656,7 +662,9 @@ export async function executePreparedReplyRun(
       },
       timeoutMs,
       runTimeoutOverrideMs:
-        opts?.timeoutOverrideMs !== undefined || opts?.timeoutOverrideSeconds !== undefined
+        opts?.timeoutOverrideMs !== undefined ||
+        opts?.timeoutOverrideSeconds !== undefined ||
+        preparedSessionState.sessionEntry?.timeoutSeconds !== undefined
           ? timeoutMs
           : undefined,
       blockReplyBreak: resolvedBlockStreamingBreak,

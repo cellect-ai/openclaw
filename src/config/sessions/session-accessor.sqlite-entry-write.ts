@@ -8,6 +8,7 @@ import { communicationEntryBinding } from "../../sessions/communication-admissio
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { writeSessionUsageSourceFacts } from "../../state/openclaw-agent-session-usage-schema.js";
 import { readSessionActivitySummary } from "./activity-summary.js";
+import { assertFinalProjectionReplacementAllowed } from "./pending-final-delivery-receipt.js";
 import { prepareLegacyAcpMigrationSourcesForEntryWrite } from "./session-accessor.sqlite-acp-provenance.js";
 import { prepareSessionArchiveUndoWrite } from "./session-accessor.sqlite-archive-undo.js";
 import { conversationPublication } from "./session-accessor.sqlite-conversation-publication.js";
@@ -67,8 +68,10 @@ import {
   writeSessionEntrySnapshots,
 } from "./session-entry-snapshots.js";
 import { applySessionEntryWritePolicy } from "./session-entry-write-policy.js";
-import type { SessionEntryWritePostimages } from "./session-entry-write-postimage.js";
-import { createSessionEntryWriteRow } from "./session-entry-write-postimage.js";
+import {
+  createSessionEntryWriteRow,
+  type SessionEntryWritePostimages,
+} from "./session-entry-write-postimage.js";
 import { sessionMemberSideTableFacts } from "./session-member-access-facts.js";
 import { resolveSessionPublicShare } from "./session-public-share.js";
 import {
@@ -139,6 +142,12 @@ function prepareSessionEntryWrite(
       : options.allowStoredAliases && options.previousEntry !== undefined
         ? (options.previousEntry ?? undefined)
         : canonicalRead?.entry;
+  assertFinalProjectionReplacementAllowed(
+    canonicalPreviousEntry,
+    normalizedEntry,
+    options.projectionReleases,
+    options.projectionTransition,
+  );
   const canonicalPreviousRow =
     options.canonicalPreviousRow ?? actor?.entryRows.get(sessionKey)?.row ?? canonicalRead?.row;
   const canonicalFacts = canonicalRead && captureSessionEntrySnapshot(canonicalRead);
@@ -581,6 +590,7 @@ export function prepareSessionActorEntryWrite(
   database: OpenClawAgentDatabase,
   state: SessionActorStoredState,
   next: SessionEntry,
+  options: Pick<SessionEntryWriteOptions, "projectionTransition"> = {},
 ) {
   const sessionKey = state.hot.target.sessionKey;
   const previous = state.hot.entry;
@@ -593,6 +603,7 @@ export function prepareSessionActorEntryWrite(
     sessionKey,
     next,
     {
+      ...options,
       canonicalPreviousEntry: previous,
       canonicalPreviousRow: selected.row,
       canonicalPreviousWindow: { sessionId: previous.sessionId, row: state.window },

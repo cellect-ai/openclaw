@@ -1,46 +1,54 @@
 import { performance } from "node:perf_hooks";
-import {
-  resolveNonNegativeIntegerOption,
-  resolveOptionalIntegerOption,
-} from "@openclaw/normalization-core/number-coercion";
 import pMap from "p-map";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
-import { listAgentIds, withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
-import { tryResolveLegacyCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
+import {
+  listAgentIds,
+  withAgentRosterFactsBatch,
+} from "../agents/agent-scope-config.js";
+import {
+  tryResolveLegacyCompatibilityAgentId,
+} from "../config/legacy.default-agent-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { recordSessionRowPartitionCache } from "../infra/gateway-work-metrics.js";
 import { getMainThreadTaskName, runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import { LEGACY_IMPLICIT_AGENT_ID, normalizeAgentId } from "../routing/session-key.js";
 import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import {
-  SESSIONS_LIST_OWNER_LIMIT,
   SESSIONS_LIST_TRANSCRIPT_LIMIT,
+  SESSIONS_LIST_OWNER_LIMIT,
 } from "../shared/session-list-limits.js";
 import { isUnfinishedSubagent } from "../shared/session-run-state.js";
 import { resolveAssistantIdentityName } from "./assistant-identity.js";
+import { isBrowserSessionReadAllowed } from "./matrix-browser-session-authorization.js";
 import { prepareOperatorModelPresentation } from "./operator-model-presentation.js";
 import { gatewayClientSessionCreator } from "./server-methods/gateway-client-identity.js";
-import { createVisibleActiveSessionRunProjector } from "./server-methods/session-active-runs.js";
-import { resolveGatewayModelSelectionPolicy } from "./server-methods/session-model-selection-policy.js";
-import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
+import {
+  createVisibleActiveSessionRunProjector,
+} from "./server-methods/session-active-runs.js";
+import {
+  resolveGatewayModelSelectionPolicy,
+} from "./server-methods/session-model-selection-policy.js";
+import type {
+  GatewayClient,
+  GatewayRequestContext,
+} from "./server-methods/types.js";
 import { readPreparedGatewayModelMetadata } from "./server-model-catalog-view.js";
 import {
-  addSessionOwnerFacetIdentity,
-  sortSessionOwnerFacet,
-} from "./session-identity-projection.js";
-import { getSessionListBaseMiss, retainSessionListBaseMiss } from "./session-list-diagnostics.js";
+  getSessionListBaseMiss,
+  retainSessionListBaseMiss,
+} from "./session-list-diagnostics.js";
 import type { SessionListDiagnostics } from "./session-list-diagnostics.types.js";
 import {
-  filterSessionEntries,
   type SessionEntrySelection,
   type SessionListFilterParams,
   type SessionListFilteredEntries,
+  filterSessionEntries,
 } from "./session-list-filters.js";
 import {
   createPersonalSessionPinRank,
+  type SessionEntryPair,
   mergeSessionEntryPages,
   sortAndLimitSessionEntries,
-  type SessionEntryPair,
 } from "./session-list-order.js";
 import { bindSessionListRowRead } from "./session-list-read-result.js";
 import {
@@ -70,14 +78,26 @@ import {
   projectGatewaySessionRunState,
 } from "./session-utils-display.js";
 import { getSessionDefaults } from "./session-utils-model.js";
-import type { GatewaySessionRow, SessionsListResult } from "./session-utils.types.js";
+import type {
+  GatewaySessionRow,
+  SessionsListResult,
+} from "./session-utils.types.js";
+import {
+  resolveNonNegativeIntegerOption,
+  resolveOptionalIntegerOption,
+} from "@openclaw/normalization-core/number-coercion";
+import {
+  addSessionOwnerFacetIdentity,
+  sortSessionOwnerFacet,
+} from "./session-identity-projection.js";
+import { matchesSessionArchiveFilter } from "./session-utils-core.js";
 
 export function selectSessionEntries(
   params: SessionListFilterParams & {
     defaultLimit?: number;
     invited?: boolean;
     partitions?: ReturnType<ReturnType<typeof createSessionRowSelection>["read"]>["partitions"];
-    retained?: Map<object, SessionListFilteredEntries>;
+    retained?: WeakMap<object, SessionListFilteredEntries>;
   },
 ): SessionEntrySelection {
   const limit = resolveOptionalIntegerOption(params.opts.limit, { min: 1 }) ?? params.defaultLimit;
@@ -88,15 +108,14 @@ export function selectSessionEntries(
     offset === 0
       ? Math.min(limit ?? SESSIONS_LIST_OWNER_LIMIT, SESSIONS_LIST_OWNER_LIMIT)
       : 0;
-  const pageEnd =
-    limit === undefined ? undefined : Math.min(offset + limit, Number.MAX_SAFE_INTEGER);
   // Person-reference resolution and people truncation require the whole visible roster.
   // Temporal queries are not retained by the presentation owner.
   const incremental =
     params.partitions &&
     params.retained &&
     !params.opts.includePeople &&
-    !params.opts.involvingProfileId;
+    !params.opts.involvingProfileId &&
+    !params.opts.includeOwnerSessionCounts;
   const rank =
     (params.opts.sortBy ?? "updatedAt") === "updatedAt"
       ? (params.personalPinRank ?? params.sharedPinRank)
@@ -107,17 +126,14 @@ export function selectSessionEntries(
     const pages: SessionEntryPair[][] = [];
     const ownerPages: SessionEntryPair[][] = [];
     const owners = new Map<string, SessionListFilteredEntries["ownerFacet"][number]>();
-    const countParts: SessionListFilteredEntries[] | undefined = params.opts
-      .includeOwnerSessionCounts
-      ? []
-      : undefined;
     let totalCount = 0;
     let hits = 0;
     let misses = 0;
     let activityExpiresAt = Infinity;
-    const archived = params.opts.archived ?? false;
+    const pageEnd =
+      limit === undefined ? undefined : Math.min(offset + limit, Number.MAX_SAFE_INTEGER);
     for (const partition of params.partitions!) {
-      if (!partition.entries.size || (archived !== "all" && partition.archived !== archived)) {
+      if (!partition.entries.size) {
         continue;
       }
       const revision = (params.invited && partition.invitedRevision) || partition.revision;
@@ -126,7 +142,10 @@ export function selectSessionEntries(
         misses++;
         part = filterSessionEntries({
           ...params,
-          entries: () => partition.entries.values(),
+          entries: (archived) =>
+            Array.from(partition.entries.values()).filter(([, entry]) =>
+              matchesSessionArchiveFilter(entry, archived),
+            ),
         });
         part.entries = sortAndLimitSessionEntries(part.entries, pageEnd, params.opts.sortBy, rank);
         part.ownerEntries = sortAndLimitSessionEntries(
@@ -139,7 +158,6 @@ export function selectSessionEntries(
       } else {
         hits++;
       }
-      countParts?.push(part);
       pages.push(part.entries);
       ownerPages.push(part.ownerEntries);
       totalCount += part.totalCount;
@@ -154,7 +172,6 @@ export function selectSessionEntries(
       ownerEntries: mergeSessionEntryPages(ownerPages, ownerLimit, params.opts.sortBy, rank),
       totalCount,
       ownerFacet: sortSessionOwnerFacet(owners),
-      ...(countParts ? mergeSessionListOwnerCounts(countParts) : {}),
       ...(Number.isFinite(activityExpiresAt) ? { activityExpiresAt } : {}),
     };
   } else {
@@ -165,12 +182,15 @@ export function selectSessionEntries(
   }
   const { ownerEntries, entries: filtered, ...facets } = filteredResult;
   const sharedEntries = incremental
-    ? offset === 0
-      ? filtered
-      : filtered.slice(offset)
+    ? filtered.slice(offset)
     : params.entriesSorted
       ? filtered
-      : sortAndLimitSessionEntries(filtered, pageEnd, params.opts.sortBy, rank).slice(offset);
+      : sortAndLimitSessionEntries(
+          filtered,
+          limit === undefined ? undefined : Math.min(offset + limit, Number.MAX_SAFE_INTEGER),
+          params.opts.sortBy,
+          rank,
+        ).slice(offset);
   let entries = sharedEntries;
   let ownerCount = 0;
   if (ownerLimit > 0) {
@@ -511,12 +531,23 @@ export function prepareProjectedSessionList(params: {
       ? (key) => presentation.active(prepared.getTarget(key)!)!
       : undefined,
     entryFilter:
-      !disclose && opts.hasBoard === undefined && !opts.activeOnly
+      client === undefined && opts.hasBoard === undefined && !opts.activeOnly
         ? undefined
         : (key, entry, row) => {
+            const storeKey = row.storeKey ?? key;
+            // Never cache device ceilings or owning-app access with presentation visibility.
+            if (
+              !isBrowserSessionReadAllowed({
+                cfg: projection.getPolicyConfig(),
+                client,
+                sessionKey: storeKey,
+                sessionEntry: entry,
+              })
+            ) {
+              return false;
+            }
             let visible = visibility?.get(entry);
             if (visible === undefined && disclose) {
-              const storeKey = row.storeKey ?? key;
               visible = disclose(
                 storeKey,
                 entry,

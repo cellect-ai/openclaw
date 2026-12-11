@@ -31,6 +31,7 @@ import {
 import type { PreparedSlackMessage, SlackMessageSourceOptions } from "./message-handler/types.js";
 import { getSlackThreadReplySessionKey } from "./session-run-targets.js";
 import { createSlackThreadTsResolver } from "./thread-resolution.js";
+import { logSlackDroppedDirectMessage } from "./unanswered-mentions.js";
 
 const loadSlackMessagePipeline = createLazyRuntimeModule(
   () => import("./message-handler/pipeline.runtime.js"),
@@ -105,6 +106,7 @@ export function createSlackMessageHandler(params: {
     shouldDebounce: (entry) =>
       !entry.retry &&
       !entry.opts.eventScope &&
+      !entry.opts.operatorTurn &&
       entry.opts.source !== "block_action" &&
       shouldDebounceSlackMessage(entry.message, ctx.cfg),
     onFlush: (entries, createFlush) =>
@@ -238,6 +240,20 @@ export function createSlackMessageHandler(params: {
               };
               const last = latestSurviving;
               if (!last) {
+                const dropped = entries.at(-1)?.message;
+                ctx.runtime.log?.(
+                  `slack inbound flush produced no dispatchable message account=${ctx.accountId} channel=${dropped?.channel ?? "unknown"} ts=${dropped?.ts ?? "unknown"} entries=${entries.length} reason=dispatch-claimed-elsewhere`,
+                );
+                if (dropped?.channel && dropped.channel_type === "im") {
+                  logSlackDroppedDirectMessage({
+                    accountId: ctx.accountId,
+                    channelId: dropped.channel,
+                    userId: dropped.user,
+                    messageTs: dropped.ts,
+                    reason: "dispatch-claimed-elsewhere",
+                  });
+                }
+
                 releaseClaims();
                 return false;
               }
@@ -327,6 +343,13 @@ export function createSlackMessageHandler(params: {
                       prepared.route.sessionKey,
                       batch.onAdoptionFinalizing,
                     );
+                } else if (lastOpts.operatorTurn) {
+                  if (prepared.route.agentId !== lastOpts.operatorTurn.agentId) {
+                    throw new Error("Slack operator turn resolved to a different agent");
+                  }
+                  const sessionKey = prepared.ctxPayload.SessionKey ?? prepared.route.sessionKey;
+                  await lastLifecycle?.onSessionRouted?.(sessionKey);
+                  await lastOpts.operatorTurn.authorize(sessionKey);
                 } else {
                   await lastLifecycle?.onSessionRouted?.(prepared.route.sessionKey);
                 }
@@ -514,6 +537,7 @@ export function createSlackMessageHandler(params: {
     const debounceMs = resolveInboundDebounceMs({ cfg: readConfig(), channel: "slack" });
     const canDebounce =
       !opts.eventScope &&
+      !opts.operatorTurn &&
       opts.source !== "block_action" &&
       debounceMs > 0 &&
       shouldDebounceSlackMessage(resolvedMessage, ctx.cfg);

@@ -289,7 +289,7 @@ describe("native Talk spoken confirmation handoff", () => {
       context,
       sessionTarget,
       ownerConnId: "confirmation-client",
-      authority: resolveTalkAgentConsultAuthority(client.connect.scopes, client),
+      authority: resolveTalkAgentConsultAuthority(client),
       getVoiceSessionId: () => voiceSessionId,
       initialItems: [],
     });

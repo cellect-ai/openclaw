@@ -563,6 +563,24 @@ describe("runMemoryFlushIfNeeded", () => {
     expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["its own key", "hook:fi-shadow:run-1", undefined],
+    ["its policy key", "agent:main:main", "hook:fi-shadow:run-2"],
+  ])(
+    "skips memory flush for a shadow hook run through %s",
+    async (_label, sessionKey, policyKey) => {
+      const sessionEntry = createFlushSessionEntry({ sessionId: "shadow-session" });
+
+      const result = await runDefaultMemoryFlush(sessionEntry, {
+        sessionKey,
+        ...(policyKey ? { runtimePolicySessionKey: policyKey } : {}),
+      });
+
+      expect(result).toEqual({ sessionEntry, outcome: "skipped" });
+      expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
+    },
+  );
+
   it("skips memory flush when a persisted sandbox requirement caps workspace access", async () => {
     const sessionKey = "agent:main:guest";
     const storePath = path.join(rootDir, "agents", "main", "sessions", "sessions.json");

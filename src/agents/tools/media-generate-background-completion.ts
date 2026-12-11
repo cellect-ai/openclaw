@@ -264,7 +264,7 @@ async function retainMediaGenerationCandidate(
   );
   if (existing) {
     candidateId = existing.id;
-    if (existing.kind !== "systemEvent") {
+    if (existing.kind === "agentTurn" || existing.kind === "mediaCandidate") {
       mediaUrls = existing.expectedMediaUrls ?? [];
     }
   } else {

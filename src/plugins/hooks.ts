@@ -12,6 +12,7 @@ import {
 import type { ExecutionIdentityAdmissionToken } from "../audit/execution-identity-admission.js";
 import { recordRuntimeActionDecision } from "../audit/runtime-action-decision.js";
 import { finalizeGroupThreadToolReply } from "../auto-reply/group-thread-context.js";
+import { copyReplyPublication } from "../auto-reply/reply-publication.js";
 import { formatHookErrorForLog } from "../hooks/fire-and-forget.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { concatOptionalTextSegments } from "../shared/text/join-segments.js";
@@ -32,6 +33,7 @@ import {
   clonePromptHookEvent,
   HookIsolationError,
 } from "./hook-isolation.js";
+import type { PluginHookMessageContext } from "./hook-message.types.js";
 import { createModelHookBindings } from "./hook-model.js";
 import { createPluginSystemContextLimiter, mergeAgentTurnPrepare } from "./hook-prompt-context.js";
 import { getHooksForName, getHooksForNameAndPlugin } from "./hook-registration-select.js";
@@ -57,6 +59,8 @@ import type {
   PluginHookBeforeDispatchContext,
   PluginHookBeforeDispatchEvent,
   PluginHookBeforeDispatchResult,
+  PluginHookBeforeSteerEvent,
+  PluginHookBeforeSteerResult,
   PluginHookBeforePromptBuildEvent,
   PluginHookBeforePromptBuildResult,
   PluginHookInboundClaimContext,
@@ -164,13 +168,15 @@ export function createHookRunner(
     token?: ExecutionIdentityAdmissionToken;
     result?: PluginHookBeforeToolCallResult;
     failOpen?: boolean;
-    receiptAuthority?: () => void;
+    receiptAuthority?: () => boolean | void;
   }): void => {
     if (!params.receiptAuthority) {
       return;
     }
     try {
-      params.receiptAuthority();
+      if (params.receiptAuthority() === false) {
+        return;
+      }
     } catch {
       return;
     }
@@ -853,6 +859,19 @@ export function createHookRunner(
     );
   }
 
+  /** First claim wins: a claimed steer is queued as its own turn instead of injected. */
+  async function runBeforeSteer(
+    event: PluginHookBeforeSteerEvent,
+    ctx: PluginHookMessageContext,
+  ): Promise<PluginHookBeforeSteerResult | undefined> {
+    return runClaimingHook<"before_steer", PluginHookBeforeSteerResult>(
+      "before_steer",
+      undefined,
+      event,
+      ctx,
+    );
+  }
+
   /** After session preparation, the first block wins; void handlers allow inference. */
   async function runBeforeAgentRun(
     event: PluginHookBeforeAgentRunEvent,
@@ -1037,13 +1056,19 @@ export function createHookRunner(
     runChannelPairingRequested: bindVoidHook("channel_pairing_requested"),
     runMessageReceived: bindVoidHook("message_received"),
     runBeforeDispatch,
+    runBeforeSteer,
     runReplyDispatch: bindClaimingHook("reply_dispatch", (ctx) => ctx.dispatchKind === "acp"),
     runReplyPayloadSending: bindModifyingHook("reply_payload_sending", {
       // Handlers see the latest payload without inheriting host-only media trust.
-      eventForHandler: (event, result) => ({
-        ...event,
-        payload: toPluginReplyPayload(result?.payload ?? event.payload),
-      }),
+      eventForHandler: (event, result) => {
+        const isolatedEvent = {
+          ...event,
+          payload: toPluginReplyPayload(result?.payload ?? event.payload),
+        };
+        // Publication custody is non-enumerable and must survive handler isolation.
+        copyReplyPublication(event, isolatedEvent);
+        return isolatedEvent;
+      },
       mergeResults: (acc, next, _registration, event) => ({
         payload:
           next.payload === undefined

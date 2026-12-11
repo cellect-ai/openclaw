@@ -179,7 +179,7 @@ export const talkSessionControlHandlers: GatewayRequestHandlers = {
             relaySessionId: session.relaySessionId,
             connId,
             authority: {
-              ...resolveTalkAgentConsultAuthority(client?.connect?.scopes, client),
+              ...resolveTalkAgentConsultAuthority(client),
               operatorAuthority: captured?.authority,
             },
             sessionKey: normalizeOptionalString(params.sessionKey),

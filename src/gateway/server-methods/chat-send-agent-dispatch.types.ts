@@ -22,6 +22,7 @@ export type StartChatDispatchParams = {
   client: GatewayRequestHandlerOptions["client"];
   context: GatewayRequestHandlerOptions["context"];
   toolsAllow?: string[];
+  sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   readCompletionError?: () => Promise<string | undefined>;
   deferWorkspaceBootstrap?: true;
   prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
@@ -43,3 +44,4 @@ export type StartChatDispatchParams = {
   turn: Awaited<ReturnType<typeof prepareChatSendUserTurn>>;
   userTurn: ReturnType<typeof createGatewayChatUserTurnController>;
 };
+import type { SourceReplyDeliveryMode } from "../../auto-reply/get-reply-options.types.js";

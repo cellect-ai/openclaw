@@ -23,7 +23,7 @@ export function createRelaySessionHarness(
       sessionId: relaySessionId,
       mode: "realtime",
       transport: "gateway-relay",
-      brain: "agent-consult",
+      brain: params.controlSource === "none" ? "none" : "agent-consult",
       provider: params.provider.id,
       // Keep the pre-harness steering window; other harness consumers use the shared default.
       maxRecentEvents: 20,

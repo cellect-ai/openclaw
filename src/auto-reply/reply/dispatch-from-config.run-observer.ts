@@ -1,3 +1,7 @@
+import {
+  combineAgentRunTerminalOutcomes,
+  type AgentRunTerminalOutcome,
+} from "../../channels/turn/agent-run-terminal-outcome.js";
 import { observeAgentRunStart } from "../agent-run-start.js";
 import type { DispatchReplyOperationCoordinatorParams } from "./dispatch-from-config.types.js";
 
@@ -6,23 +10,24 @@ export function createDispatchAgentRunObserver(
   params: Pick<DispatchReplyOperationCoordinatorParams, "replyOptions" | "messageAuditTerminal">,
 ) {
   let agentRunId: string | undefined;
-  let agentRunTerminalOutcome: "completed" | "failed" | undefined;
+  let agentRunTerminalOutcome: AgentRunTerminalOutcome | undefined;
   return {
     getAgentRunId: () => agentRunId,
     getAgentRunTerminalOutcome: () => agentRunTerminalOutcome,
     markAgentRunFailed: () => {
-      agentRunTerminalOutcome = "failed";
+      agentRunTerminalOutcome = combineAgentRunTerminalOutcomes(agentRunTerminalOutcome, "failed");
     },
     getReplyOptions: () => ({
       ...observeAgentRunStart(params.replyOptions, (start) => {
         agentRunId = start.runId;
-        agentRunTerminalOutcome = "completed";
+        agentRunTerminalOutcome = combineAgentRunTerminalOutcomes(
+          agentRunTerminalOutcome,
+          "completed",
+        );
         params.messageAuditTerminal?.observeRunId(start.runId);
       }),
-      onAgentRunTerminalOutcome: (outcome: "completed" | "failed") => {
-        if (outcome === "failed" || agentRunTerminalOutcome === undefined) {
-          agentRunTerminalOutcome = outcome;
-        }
+      onAgentRunTerminalOutcome: (outcome: AgentRunTerminalOutcome) => {
+        agentRunTerminalOutcome = combineAgentRunTerminalOutcomes(agentRunTerminalOutcome, outcome);
         params.replyOptions?.onAgentRunTerminalOutcome?.(outcome);
       },
     }),

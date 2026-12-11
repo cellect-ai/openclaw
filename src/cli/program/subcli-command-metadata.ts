@@ -25,6 +25,7 @@ const commands = [
   command("approvals", "Manage approval policy and pending requests", { parentDefaultHelp: true }),
   command("exec-approvals", "Manage exec approvals (alias for approvals)"),
   command("exec-policy", "Show or synchronize requested exec policy with host approvals"),
+  command("deliveries", "Inspect and settle stuck outbound delivery-queue rows (offline)"),
   command("nodes", "Manage gateway-owned nodes (pairing, status, invoke, and media)"),
   command(
     "devices",

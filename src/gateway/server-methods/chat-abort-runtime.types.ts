@@ -1,6 +1,7 @@
 import type { ErrorShape } from "../../../packages/gateway-protocol/src/index.js";
 import type { ChatAbortDiagnosticReason } from "../../agents/run-termination.js";
 import type { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
+import type { VerifiedRunStopActor } from "../../infra/run-stop-actor.js";
 import type { SessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
 import type {
@@ -25,6 +26,9 @@ export type ChatSessionAbortParams = {
   session?: ChatAbortSessionSnapshot;
   defaultAgentId?: string;
   stopReason?: string;
+  stopActor?: VerifiedRunStopActor;
+  /** Execution Stop leaves separately queued input with its original owner. */
+  preservePendingInputs?: true;
   diagnosticReason: ChatAbortDiagnosticReason;
   stopSource: SessionStopSource;
   hookContext?: SessionStopHookContext;
@@ -59,6 +63,8 @@ export type ChatSessionAbortResult = {
 };
 
 export type ChatAbortLifecycle = {
+  preservePendingInputs?: true;
+  stopActor?: VerifiedRunStopActor;
   /** Internal composition may advance only after this exact run was cancelled. */
   onExactRunAborted?: (runId: string) => void;
   onDescendantsCancelled?: (

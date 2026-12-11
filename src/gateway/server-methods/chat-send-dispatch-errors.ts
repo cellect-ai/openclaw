@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   collectNestedErrorCandidates,
   extractErrorCode,
@@ -18,6 +19,7 @@ import {
   readAgentRunTerminalOutcome,
 } from "../../channels/turn/agent-run-terminal-outcome.js";
 import { SessionGoalOperationError } from "../../config/sessions/goals-operations.js";
+import { prepareAgentEventForRunContext } from "../../infra/agent-events.js";
 import { clearAgentRunContext, getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { ProjectCloneError } from "../../projects/project-clone-runtime.js";
@@ -49,6 +51,7 @@ import {
   readChatSendReplyPayload,
   type DeliveredChatSendReply,
 } from "./chat-send-command-replies.js";
+import { persistDispatchTerminal } from "./chat-send-dispatch-terminal.js";
 import type { createChatSendInjectionDisposition } from "./chat-send-message-injection.js";
 import {
   classifyAcceptedChatSendFailure,
@@ -351,12 +354,18 @@ export function createChatSendDispatchErrorLifecycle(params: {
   // Cleanup releases the run context before delayed failure publication. Keep
   // the original projection policy so maintenance cannot become a visible turn.
   const visibility = getAgentRunContext(clientRunId);
+  const ownsOriginalProjection = () => {
+    const current = getAgentRunContext(clientRunId);
+    return isSourceCurrent() && (!visibility || !current || current === visibility);
+  };
   const hidden = visibility?.projectSessionMessages === false;
   const suppressLifecycle = visibility?.projectSessionLifecycle === false;
   let abortedDispatchMarker: ChatAbortMarker | undefined;
   let pendingDispatchLifecycleError: PendingDispatchLifecycleError | undefined;
   let persistDispatchErrorUserTurn: (() => Promise<void>) | undefined;
   let publishDispatchError: (() => void) | undefined;
+  let requiredTerminal: Promise<void> | undefined;
+  const terminalPersistenceJobId = `chat-dispatch-terminal:${randomUUID()}`;
   const classifyFailure = (error: unknown): AcceptedChatSendFailureDisposition =>
     params.injectionDisposition?.isRefused()
       ? "reconcile"
@@ -466,6 +475,69 @@ export function createChatSendDispatchErrorLifecycle(params: {
       return;
     }
 
+    // A context retired by its own terminal (a yielded end) has no native owner left;
+    // the session lifecycle write below records the failure. A successor still refuses.
+    const terminalOwnerRetired = getAgentRunContext(clientRunId) === undefined;
+    if (
+      visibility &&
+      !hidden &&
+      !suppressLifecycle &&
+      !agentTerminalOwnedAtDispatchReject &&
+      !terminalOwnerRetired
+    ) {
+      requiredTerminal ??= (async () => {
+        if (!isSourceCurrent() || getAgentRunContext(clientRunId) !== visibility) {
+          throw new Error("Chat dispatch terminal owner changed before persistence");
+        }
+        const occurrence = prepareAgentEventForRunContext(
+          {
+            runId: clientRunId,
+            ...getRpcSourceIdentity(activeRunAbort.entry),
+            lifecycleGeneration,
+            stream: "lifecycle",
+            data: {
+              phase: "error",
+              executionSettled: true,
+              startedAt: getRpcSourceStartedAt(activeRunAbort.entry) ?? now,
+              endedAt: Date.now(),
+              error: errorMessage,
+              errorKind,
+              ...terminationFields,
+            },
+          },
+          visibility,
+        );
+        if (!occurrence) throw new Error("Chat dispatch terminal was not accepted by its owner");
+        // The client frame is broadcastError. This event persists the native terminal
+        // and must not also publish a second chat error (or an abort-classified one).
+        activeRunAbort.entry.adapter.dispatchOwnsChatErrorTerminal = true;
+        activeRunAbort.entry.adapter.chatErrorDispatchOwned = true;
+        const receipt = await persistDispatchTerminal({
+          id: terminalPersistenceJobId,
+          scheduler: context.lifecycleScheduler,
+          publish: async () => {
+            if (!isSourceCurrent() || getAgentRunContext(clientRunId) !== visibility) return false;
+            await occurrence.retry();
+            return true;
+          },
+          onFailure: (attempt) => {
+            if ((attempt & (attempt - 1)) === 0)
+              context.logGateway.warn("Native dispatch terminal persistence remains pending.");
+          },
+        });
+        if (receipt !== "accepted") {
+          throw new Error(
+            receipt === "closed"
+              ? "Native dispatch terminal remains unresolved at Gateway shutdown."
+              : "Chat dispatch terminal owner changed while persistence remained unresolved",
+          );
+        }
+      })();
+      await requiredTerminal;
+      if (!isSourceCurrent()) {
+        throw new Error("Chat dispatch source changed while its terminal settled");
+      }
+    }
     context.chatRunState.deleteAbortMarker(clientRunId);
     // A drain can reject dispatch before the source receives its restart signal. Leave the
     // acknowledged, unconsumed input to replay instead of appending it as a failed turn.
@@ -666,11 +738,19 @@ export function createChatSendDispatchErrorLifecycle(params: {
   };
 
   const finalize = async () => {
+    // Failed required custody retains its admitted owner and rejects shutdown;
+    // native best-effort projection cleanup cannot turn it into success.
+    await requiredTerminal;
     await settleTerminalPersistence();
+    if (!ownsOriginalProjection()) {
+      cleanupAdmittedRun();
+      return;
+    }
     const dispatchError = pendingDispatchLifecycleError;
     // Commands and reply-dispatch runtimes have already published their terminal.
     // Native agent events keep ownership until their own terminal delivery completes.
     const clearRun = () => {
+      if (!ownsOriginalProjection()) return;
       if (
         !isQueuedFollowupEnqueued() &&
         (!params.isAgentRunStarted() || params.isReplyDispatchRun?.())
@@ -698,6 +778,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
               payload: buildAbortedChatSendPayload({
                 runId: clientRunId,
                 stopReason: activeRunAbort.entry.adapter.abortStopReason ?? "rpc",
+                stopActor: activeRunAbort.entry.adapter.stopActor,
                 endedAt,
               }),
             },
@@ -714,6 +795,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
           `webchat user transcript update failed after error: ${formatForLog(transcriptErr)}`,
         );
       });
+      if (!ownsOriginalProjection()) return;
       clearAgentRunContext(clientRunId, lifecycleGeneration);
       context.removeChatRun(clientRunId, clientRunId, sessionKey);
       await persistLifecycleError(dispatchError);

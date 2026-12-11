@@ -55,6 +55,8 @@ import {
 import type { ClientVoiceSessionRecord } from "./client-voice-session-store.js";
 import type { VoiceSessionMutation } from "./client-voice-session-write.kernel.js";
 
+export { captureClientVoiceSessionWriter, type ClientVoiceSessionWriter };
+
 /** Ensure Talk has the same canonical agent-session row that chat turns append to. */
 export async function ensureClientVoiceAgentSessionEntry(params: {
   agentId: string;

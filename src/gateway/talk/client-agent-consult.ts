@@ -10,10 +10,6 @@ import {
 } from "../../infra/agent-events.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import type { createPluginRuntime } from "../../plugins/runtime/index.js";
-import {
-  GatewayDrainingError,
-  tryBeginGatewayIndependentRootWorkAdmission,
-} from "../../process/gateway-work-admission.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import {
   captureSessionTarget,
@@ -37,12 +33,24 @@ import {
 } from "../../talk/agent-consult-runtime.js";
 import { parseRealtimeVoiceAgentConsultArgs } from "../../talk/agent-consult-tool.js";
 import { controlTalkAgentRun } from "../../talk/agent-run-control.js";
+import {
+  authorizeClientVoiceConfirmation,
+  authorizeCurrentClientVoiceConfirmation,
+  authorizeObservedClientVoiceConfirmation,
+  bindAuthorizedClientVoiceConfirmation,
+  observeClientVoiceConfirmationRun,
+} from "../../talk/client-voice-confirmation.js";
 import { assertClientVoiceSessionOpen } from "../../talk/client-voice-session-read.js";
 import type { ClientVoiceSessionSource } from "../../talk/client-voice-session-source.js";
 import { registerClientVoiceConsultRun } from "../../talk/client-voice-session.js";
+import { buildRealtimeTalkSessionContextInstructions } from "../../talk/session-context.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import type { GatewayRequestContext } from "../server-methods/shared-types.js";
+import {
+  createTalkClientAgentConsultAdmission,
+  retainDetachedLiveCallRoot,
+} from "./client-agent-consult-admission.js";
 import type {
   TalkAgentConsultRequest,
   TalkAgentConsultSource,
@@ -106,6 +114,9 @@ export function createTalkClientAgentConsultRunner(params: {
   getVoiceSessionId: () => string | undefined;
   getVoiceSessionSource?: () => ClientVoiceSessionSource | undefined;
   initialItems: Array<{ role: "user" | "assistant"; text: string }>;
+  sessionCapsule?: string;
+  /** Browser calls detach custody from the creating RPC so that request can settle. */
+  detachLiveRoot?: boolean;
   runIdPrefix?: string;
   surface?: string;
   registerRun?: (params: { runId: string; assertCurrent: () => void }) => Promise<{
@@ -114,12 +125,19 @@ export function createTalkClientAgentConsultRunner(params: {
     onSessionIdChanged?: (sessionId: string) => void;
   }>;
 }) {
+  const liveRoot = params.detachLiveRoot
+    ? retainDetachedLiveCallRoot("talk-client-live-call")
+    : null;
+  const runAdmitted =
+    liveRoot?.runSync(() => createTalkClientAgentConsultAdmission()) ??
+    createTalkClientAgentConsultAdmission();
   const { agentId, sessionKey, canonicalKey, storePath } = params.sessionTarget;
   const getConfig = () => params.context.getRuntimeConfig?.() ?? params.config;
   const authority: TalkAgentConsultAuthority = {
     ...(params.authority ?? resolveTalkAgentConsultAuthority(undefined)),
-    operatorAuthority:
-      params.runAuthority?.operatorAuthority ?? params.authority?.operatorAuthority,
+    operatorAuthority: params.authority?.channelContext
+      ? undefined
+      : (params.runAuthority?.operatorAuthority ?? params.authority?.operatorAuthority),
   };
   let agentRuntime: ReturnType<typeof createPluginRuntime>["agent"] | undefined;
   const getAgentRuntime = () =>
@@ -127,6 +145,7 @@ export function createTalkClientAgentConsultRunner(params: {
       config: getConfig(),
       resolveGatewayContext: params.context.resolveGatewayContext,
       runAuthority: params.runAuthority,
+      forwardOperatorAuthority: !authority.channelContext,
       ...(params.ownerConnId ? { rawSourceRef: params.ownerConnId } : {}),
     }));
   type PromptOwner = {
@@ -155,7 +174,7 @@ export function createTalkClientAgentConsultRunner(params: {
     owner?: PromptOwner,
     ready?: () => Promise<void>,
     assertCurrent?: () => void,
-    _source: TalkAgentConsultSource = "tool-call",
+    source: TalkAgentConsultSource = "tool-call",
     sourceInput?: SessionControllerInput,
   ) => {
     const parsedArgs = parseRealtimeVoiceAgentConsultArgs(args);
@@ -191,6 +210,18 @@ export function createTalkClientAgentConsultRunner(params: {
     assertConsultCurrent();
     // Provider callbacks can inherit another ambient Gateway. Keep the source
     // under the captured owner, and release this binding when the consultation ends.
+    const confirmationGrant = parsedArgs.confirmationId
+      ? authorizeClientVoiceConfirmation({
+          agentId,
+          voiceSessionId,
+          confirmationId: parsedArgs.confirmationId,
+        })
+      : source === "native-delegation"
+        ? authorizeObservedClientVoiceConfirmation({ agentId, voiceSessionId })
+        : authorizeCurrentClientVoiceConfirmation({ agentId, voiceSessionId });
+    let confirmationRetryContext: string | undefined;
+    let confirmationObservation: ReturnType<typeof observeClientVoiceConfirmationRun> | undefined;
+    let yielded = false;
     let preparedSessionEntry: SessionEntry | undefined;
     let currentSessionId: string | undefined;
     let registeredSource: RpcSourceRef | undefined;
@@ -208,6 +239,7 @@ export function createTalkClientAgentConsultRunner(params: {
       },
       resolveGatewayContext,
       runAuthority: params.runAuthority,
+      forwardOperatorAuthority: !authority.channelContext,
       ...(params.ownerConnId
         ? {
             rawSourceRef: params.ownerConnId,
@@ -215,6 +247,7 @@ export function createTalkClientAgentConsultRunner(params: {
           }
         : {}),
       assertCurrent: assertConsultCurrent,
+      getAdditionalSystemPrompt: () => confirmationRetryContext,
       ...(owner
         ? {
             bindOperationalRunInstance: (instance) => {
@@ -253,15 +286,7 @@ export function createTalkClientAgentConsultRunner(params: {
         : {}),
     });
     const talkConfig = config.talk;
-    // A voice turn outlives offer setup and must drain under its own root,
-    // while new turns still respect suspension and restart admission.
-    const admission = tryBeginGatewayIndependentRootWorkAdmission("talk-agent-consult", {
-      detachedWork: true,
-    });
-    if (!admission) {
-      throw new GatewayDrainingError();
-    }
-    return await admission
+    return await runAdmitted
       .run(() =>
         consultRealtimeVoiceAgentInSessionRuntime({
           cfg: config,
@@ -275,12 +300,22 @@ export function createTalkClientAgentConsultRunner(params: {
           runIdPrefix: params.runIdPrefix ?? "talk-realtime-consult",
           args: parsedArgs,
           transcript: params.initialItems,
+          extraSystemPrompt: [
+            "You are the configured OpenClaw agent receiving delegated requests from a live voice bridge. Act on behalf of the user, use available tools when appropriate, and return a brief speakable result.",
+            buildRealtimeTalkSessionContextInstructions(params.sessionCapsule),
+          ]
+            .filter(Boolean)
+            .join("\n\n"),
           surface: params.surface ?? "a browser Talk session",
           userLabel: "User",
           questionSourceLabel: "user",
           thinkLevel: talkConfig?.consultThinkingLevel,
           fastMode: talkConfig?.consultFastMode,
           senderIsOwner: authority.senderIsOwner,
+          senderId: authority.senderId,
+          channelContext: authority.channelContext,
+          deliveryContext: authority.deliveryContext,
+          trigger: authority.trigger,
           toolsAllow: authority.toolsAllow,
           prepareToolContext: (sessionEntry) => {
             preparedSessionEntry = sessionEntry;
@@ -400,6 +435,17 @@ export function createTalkClientAgentConsultRunner(params: {
                 });
               }
               assertConsultCurrent();
+              confirmationObservation = observeClientVoiceConfirmationRun({
+                agentId,
+                voiceSessionId,
+                runId,
+              });
+              if (
+                confirmationGrant &&
+                bindAuthorizedClientVoiceConfirmation({ grant: confirmationGrant, runId })
+              ) {
+                confirmationRetryContext = confirmationGrant.retryContext;
+              }
               if (owner) {
                 owner.identity = { runId, sessionId };
                 owner.completionClaim = prepareEmbeddedAgentRunCompletionClaim(
@@ -416,7 +462,8 @@ export function createTalkClientAgentConsultRunner(params: {
                     requesterTurnRunId: runId,
                     lifecycleGeneration: owner.lifecycleGeneration,
                     timeoutMs,
-                    append: (text) => requesterFinal.append(text),
+                    append: (text) =>
+                      requesterFinal.append(confirmationObservation?.readReply() ?? text),
                   });
                   owner.requesterFinalRegistration = finalRegistration;
                   requesterFinalRegistration = finalRegistration;
@@ -458,9 +505,16 @@ export function createTalkClientAgentConsultRunner(params: {
           },
         }),
       )
+      .then((result) => {
+        yielded = result.yielded === true;
+        const confirmationReply = confirmationObservation?.readReply({
+          includeConfirmationId: source === "tool-call",
+        });
+        return confirmationReply ? { ...result, text: confirmationReply } : result;
+      })
       .finally(() => {
+        if (!yielded) confirmationObservation?.release();
         registeredSource = undefined;
-        admission.release();
       });
   };
   const isOwnerCurrent = (
@@ -549,6 +603,7 @@ export function createTalkClientAgentConsultRunner(params: {
     if (!operation || !identity || !ownerSignal || !isOwnerCurrent(owner, identity.sessionId)) {
       throw new Error("The active Talk consult is no longer current");
     }
+    let confirmationRetryContext: string | undefined;
     // Embedded retries may share a turn and run ID, but not a command admission.
     // CLI backends retain source/operation ownership, not an embedded claim.
     const isBackendCurrent = () =>
@@ -584,7 +639,21 @@ export function createTalkClientAgentConsultRunner(params: {
       },
       // The controller owns fresh caller projection (including collaborative input)
       // and the source-bound authority fence at the backend write.
+      prepareToolAuthorityOverlay: async () => {
+        // A spoken yes that follows the blocked action steers the same live run:
+        // bind it to this run before the steering text is queued.
+        if (owner.source === "native-delegation" && owner.voiceSessionId) {
+          const grant = authorizeObservedClientVoiceConfirmation({
+            agentId,
+            voiceSessionId: owner.voiceSessionId,
+          });
+          if (grant && bindAuthorizedClientVoiceConfirmation({ grant, runId: identity.runId })) {
+            confirmationRetryContext = grant.retryContext;
+          }
+        }
+      },
       text: prompt,
+      getSteeringContext: () => confirmationRetryContext,
       createUserTurnTranscriptRecorder:
         owner.source === "native-delegation"
           ? (text) =>
@@ -685,6 +754,7 @@ export function createTalkClientAgentConsultRunner(params: {
         source,
         agentRuntime: getAgentRuntime(),
       }),
+    liveRoot,
     runArgs: (
       args: unknown,
       signal?: AbortSignal,

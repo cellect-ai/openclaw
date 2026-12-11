@@ -1,4 +1,6 @@
+import type { ChannelIngressQueue } from "openclaw/plugin-sdk/channel-outbound";
 import { vi } from "vitest";
+import type { MatrixRawEvent } from "../sdk.js";
 import type { MatrixRoomInfo } from "./room-info.js";
 
 export type DirectRoomTrackerOptions = NonNullable<
@@ -30,16 +32,32 @@ const hoisted = await vi.hoisted(async () => {
     stop: vi.fn(async () => {}),
   };
   const createMatrixIngressMonitor = vi.fn(
-    (params: {
-      dispatch: (roomId: string, event: unknown, lifecycle: unknown) => Promise<void>;
-    }) => {
-      hoisted.registeredOnRoomMessage = (roomId, event) => params.dispatch(roomId, event, {});
+    (params: Parameters<typeof import("./ingress.js").createMatrixIngressMonitor>[0]) => {
+      hoisted.registeredOnRoomMessage = async (roomId, event) => {
+        await params.dispatch(roomId, event, {
+          admission: "exclusive",
+          abortSignal: new AbortController().signal,
+          onAdopted: vi.fn(),
+          onDeferred: vi.fn(),
+          onAdoptionFinalizing: vi.fn(),
+          onAbandoned: vi.fn(),
+        });
+      };
       return ingress;
     },
   );
   const client = Object.assign(new EventEmitter(), {
     id: "matrix-client",
-    bindSyncIngress: vi.fn(async () => () => {}),
+    bindSyncIngress: vi.fn(
+      async (_handler: import("../client/file-sync-store.js").MatrixSyncIngressHandler) => () => {},
+    ),
+    hydrateEvents: vi.fn(
+      async (_roomId: string, events: import("../sdk.js").MatrixRawEvent[]) => events,
+    ),
+    hasPersistedSyncState: vi.fn(() => false),
+    getSyncCheckpointStatus: vi.fn(() => null),
+    setSyncPersistenceBarrier: vi.fn<(barrier: () => Promise<void>) => void>(),
+    drainPendingDecryptions: vi.fn(async () => undefined),
   });
   const createMatrixRoomMessageHandler = vi.fn(() => vi.fn());
   const createDirectRoomTracker = vi.fn(
@@ -142,6 +160,7 @@ const hoisted = await vi.hoisted(async () => {
   >(async () => undefined);
   const setStatus = vi.fn();
   return {
+    ingressQueue: null as ChannelIngressQueue<{ version: 1; rawEvent: string }> | null,
     accountConfig,
     acquireSharedMatrixClient,
     acquireSharedMatrixClientImpl,
@@ -160,7 +179,9 @@ const hoisted = await vi.hoisted(async () => {
     getRoomInfo,
     logger,
     registeredHealthySyncGetter: undefined as undefined | (() => number | undefined),
-    registeredOnRoomMessage: null as null | ((roomId: string, event: unknown) => Promise<void>),
+    registeredOnRoomMessage: null as
+      | null
+      | ((roomId: string, event: MatrixRawEvent) => Promise<void>),
     registerChannelRuntimeContext,
     registerMatrixAutoJoin,
     registerMatrixMonitorEvents,
@@ -174,6 +195,20 @@ const hoisted = await vi.hoisted(async () => {
     setStatus,
     state,
     stopThreadBindingManager,
+  };
+});
+
+vi.mock("./ingress.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./ingress.js")>();
+  return {
+    ...actual,
+    createMatrixIngressMonitor: (
+      options: Parameters<typeof actual.createMatrixIngressMonitor>[0],
+    ) => {
+      if (hoisted.ingressQueue)
+        return actual.createMatrixIngressMonitor({ ...options, queue: hoisted.ingressQueue });
+      return hoisted.createMatrixIngressMonitor(options);
+    },
   };
 });
 
@@ -303,11 +338,6 @@ vi.mock("./events.js", () => ({
 
 vi.mock("./handler.js", () => ({
   createMatrixRoomMessageHandler: hoisted.createMatrixRoomMessageHandler,
-}));
-
-// mock-isolation: Lifecycle tests use in-memory ingress without opening SQLite.
-vi.mock("./ingress.js", () => ({
-  createMatrixIngressMonitor: hoisted.createMatrixIngressMonitor,
 }));
 
 vi.mock("./room-info.js", () => ({

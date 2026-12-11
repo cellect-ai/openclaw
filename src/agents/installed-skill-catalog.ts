@@ -19,7 +19,7 @@ export type InstalledSkill = CodeModeSkill & {
   assertCurrent?: () => void;
   /** Only the local placement owner may grant access to this pinned skill directory. */
   resourceRoot?: Promise<{
-    read(relativePath: string, maxBytes: number): Promise<{ buffer: Buffer }>;
+    read(relativePath: string, maxBytes: number, signal?: AbortSignal): Promise<{ buffer: Buffer }>;
   }>;
   /** The owner must bound I/O before allocating the returned content. */
   readSearchContent?: (maxBytes: number, signal?: AbortSignal) => Promise<string>;
@@ -357,6 +357,21 @@ export async function searchInstalledSkills(
   };
 }
 
+const MAX_LISTED_NAMES = 20;
+
+/** A miss names the catalog this session can read, so the model stops retrying a skill outside it. */
+function describeUnknownSkill(skills: readonly InstalledSkill[], name: string): string {
+  const head = `Unknown installed skill ${JSON.stringify(name)}.`;
+  const names = skills.map((skill) => skill.name).toSorted();
+  if (names.length === 0) {
+    return `${head} This session's skill catalog is empty.`;
+  }
+  const shown = names.slice(0, MAX_LISTED_NAMES).join(", ");
+  const more =
+    names.length > MAX_LISTED_NAMES ? `, and ${names.length - MAX_LISTED_NAMES} more` : "";
+  return `${head} Skills readable in this session: ${shown}${more}. A skill outside this list is not enabled in this agent's catalog; do not retry skills_read for it.`;
+}
+
 /** Instructions are delivered whole or rejected, never silently truncated. */
 export async function readInstalledSkill(
   skills: readonly InstalledSkill[],
@@ -367,9 +382,7 @@ export async function readInstalledSkill(
   signal?.throwIfAborted();
   const skill = skills.find((entry) => entry.name === name);
   if (!skill) {
-    throw new ToolInputError(
-      `Skill ${JSON.stringify(name)} is not available to this agent. Search the available skills instead.`,
-    );
+    throw new ToolInputError(describeUnknownSkill(skills, name));
   }
   skill.assertCurrent?.();
   let content: string;
@@ -387,7 +400,7 @@ export async function readInstalledSkill(
     const root = await skill.resourceRoot;
     signal?.throwIfAborted();
     skill.assertCurrent?.();
-    const { buffer } = await root.read(relativePath, MAX_SKILL_INSTRUCTION_BYTES);
+    const { buffer } = await root.read(relativePath, MAX_SKILL_INSTRUCTION_BYTES, signal);
     if (buffer.includes(0) || !isUtf8(buffer)) {
       throw new ToolInputError("Skill companions must be UTF-8 text without NUL bytes.");
     }

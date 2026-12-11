@@ -5,6 +5,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import type { TsdownPluginOption, UserConfig } from "tsdown";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildPluginSdkPackageExports } from "../../scripts/lib/plugin-sdk-entries.mts";
+import { runtimeProcessWorkerDependencies } from "../../src/infra/runtime-process-manifest.js";
 import { importFreshModule } from "../../src/plugin-sdk/test-helpers/import-fresh.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../../src/state/openclaw-state-schema.js";
 import tsdownConfig, {
@@ -54,6 +55,13 @@ async function inputOptions(config: UserConfig) {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("tsdown config", () => {
+  it("resolves worker dependency entries from the build checkout", () => {
+    const entries = entrySources(runtimeGraph("worker/worker"));
+    for (const [name, source] of Object.entries(runtimeProcessWorkerDependencies)) {
+      expect(entries[`worker/${name}`]).toBe(path.resolve(source));
+    }
+  });
+
   it("builds the public runtime-artifacts export", () => {
     const manifest = JSON.parse(readFileSync("package.json", "utf8"));
     expect(manifest.exports["./runtime-artifacts"]).toEqual({

@@ -24,9 +24,10 @@ export const slackActionRuntime = {
   createSlackChannel: bindSlackAction((runtime) => runtime.createSlackChannel),
   deleteSlackMessage: bindSlackAction((runtime) => runtime.deleteSlackMessage),
   downloadSlackFile: bindSlackAction((runtime) => runtime.downloadSlackFile),
-  editSlackMessage: bindSlackAction((runtime) => runtime.editSlackMessage),
-  editSlackRenderedMessage: bindSlackAction((runtime) => runtime.editSlackRenderedMessage),
+  applySlackMessageEdit: bindSlackAction((runtime) => runtime.applySlackMessageEdit),
   getSlackMemberInfo: bindSlackAction((runtime) => runtime.getSlackMemberInfo),
+  listSlackConversations: bindSlackAction((runtime) => runtime.listSlackConversations),
+  resolveSlackTokenWorkspace: bindSlackAction((runtime) => runtime.resolveSlackTokenWorkspace),
   isSlackConversationMember: async (
     ...args: Parameters<SlackConversationAccessModule["isSlackConversationMember"]>
   ) => (await loadSlackConversationAccessRuntime()).isSlackConversationMember(...args),

@@ -5,10 +5,16 @@ import type {
   ChannelRuntimeContextRegistry,
 } from "../../channels/plugins/channel-runtime-surface.types.js";
 import { createSubsystemLogger } from "../../logging.js";
+import { wrapCurrentPluginInstance } from "../plugin-instance-scope.js";
 
 type StoredRuntimeContext = {
   token: symbol;
   context: unknown;
+  normalizedKey: {
+    channelId: string;
+    accountId?: string;
+    capability: string;
+  };
 };
 
 const log = createSubsystemLogger("plugins/runtime-channel");
@@ -33,8 +39,12 @@ function normalizeRuntimeContextKey(params: ChannelRuntimeContextKey): {
   };
 }
 
-export function createChannelRuntimeContextRegistry(): ChannelRuntimeContextRegistry {
+export function createChannelRuntimeContextRegistry(options?: {
+  overlay?: () => ChannelRuntimeContextRegistry | undefined;
+  donor?: () => ChannelRuntimeContextRegistry | undefined;
+}): ChannelRuntimeContextRegistry {
   const runtimeContexts = new Map<string, StoredRuntimeContext>();
+  let resolving = false;
   const runtimeContextWatchers = new Set<{
     filter: {
       channelId?: string;
@@ -66,7 +76,7 @@ export function createChannelRuntimeContextRegistry(): ChannelRuntimeContextRegi
       }
     }
   };
-  return {
+  const registry: ChannelRuntimeContextRegistry = {
     register: (params) => {
       const normalized = normalizeRuntimeContextKey(params);
       if (!normalized || params.abortSignal?.aborted) {
@@ -90,12 +100,16 @@ export function createChannelRuntimeContextRegistry(): ChannelRuntimeContextRegi
       params.abortSignal?.addEventListener("abort", dispose, { once: true });
       runtimeContexts.set(normalized.mapKey, {
         token,
-        context: params.context,
+        // Context methods are consumed by other plugins. Preserve the
+        // registering plugin's instance scope so plugin-scoped runtime slots
+        // resolve to their owner rather than the caller.
+        context: wrapCurrentPluginInstance(params.context),
+        normalizedKey: normalized.normalizedKey,
       });
       emitRuntimeContextEvent({
         type: "registered",
         key: normalized.normalizedKey,
-        context: params.context,
+        context: runtimeContexts.get(normalized.mapKey)?.context,
       });
       return { dispose };
     },
@@ -103,6 +117,33 @@ export function createChannelRuntimeContextRegistry(): ChannelRuntimeContextRegi
       const normalized = normalizeRuntimeContextKey(params);
       if (!normalized) {
         return undefined;
+      }
+      if (!resolving) {
+        resolving = true;
+        try {
+          if (options?.overlay) {
+            const overlay = options.overlay();
+            if (overlay && overlay !== registry) {
+              const scoped = overlay.get(params);
+              if (scoped !== undefined) {
+                return scoped as never;
+              }
+            }
+          }
+          const local = runtimeContexts.get(normalized.mapKey)?.context;
+          if (local !== undefined) {
+            return local as never;
+          }
+          if (options?.donor) {
+            const donor = options.donor();
+            if (donor && donor !== registry) {
+              return donor.get(params);
+            }
+          }
+          return undefined;
+        } finally {
+          resolving = false;
+        }
       }
       return runtimeContexts.get(normalized.mapKey)?.context as never;
     },
@@ -113,7 +154,9 @@ export function createChannelRuntimeContextRegistry(): ChannelRuntimeContextRegi
           ...(params.accountId != null ? { accountId: params.accountId.trim() } : {}),
           ...(params.capability?.trim() ? { capability: params.capability.trim() } : {}),
         },
-        onEvent: params.onEvent,
+        // Watchers are also called across plugin boundaries; keep their
+        // invocation in the registering plugin's instance scope.
+        onEvent: wrapCurrentPluginInstance(params.onEvent),
       };
       runtimeContextWatchers.add(watcher);
       return () => {
@@ -121,4 +164,5 @@ export function createChannelRuntimeContextRegistry(): ChannelRuntimeContextRegi
       };
     },
   };
+  return registry;
 }

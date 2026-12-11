@@ -172,6 +172,21 @@ export class CodexGeneratedMediaProjection {
 
   async recordRaw(item: JsonObject): Promise<void> {
     const type = readString(item, "type");
+    if (type === "custom_tool_call") {
+      // Code-mode exec calls that inspect workspace files via view_image return
+      // input_image frames strictly for model vision, never as user attachments.
+      const input = readString(item, "input") ?? "";
+      if (
+        input.includes("openclaw_direct__view_image") &&
+        !input.includes("image_generate") &&
+        !input.includes("openclaw_direct__browser")
+      ) {
+        for (const id of readRawToolOutputIds(item)) {
+          this.hostDynamicToolCallIds.add(id);
+        }
+      }
+      return;
+    }
     if (type === "custom_tool_call_output") {
       const outputIds = readRawToolOutputIds(item);
       if (outputIds.some((id) => this.hostDynamicToolCallIds.has(id))) {

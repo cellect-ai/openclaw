@@ -8,6 +8,7 @@ import type { PluginCapabilityCatalogHostContext } from "./capability-catalog-co
 import { normalizePluginsConfig, resolveEffectivePluginActivationState } from "./config-state.js";
 import { isPluginEnabledByDefaultForPlatform } from "./default-enablement.js";
 import { discoverOpenClawPlugins, type PluginDiscoveryResult } from "./discovery.js";
+import { hashStableJson } from "./installed-plugin-index-hash.js";
 import { isCachedPluginRegistryLoad } from "./loader-cache.js";
 import {
   resolvePluginLoadCacheContext,
@@ -16,8 +17,7 @@ import {
 } from "./loader-load-context.js";
 import { createPluginLoadLoopState } from "./loader-load-loop-state.js";
 import {
-  createDeferredGatewayNodesRuntime,
-  createDeferredGatewaySubagentRuntime,
+  createBorrowedGatewayRuntimeOptions,
   createLazyPluginRuntime,
   createPluginModuleLoader,
 } from "./loader-module-runtime.js";
@@ -65,6 +65,8 @@ import {
   isPluginRecordActive,
   isPluginRecordBorrowed,
   isPluginRegistryActivated,
+  isPluginRegistryRetired,
+  getPluginRegistryResourceOwner,
   markPluginRecordBorrowed,
   withPluginRegistryPreparationScope,
 } from "./registry-lifecycle.js";
@@ -82,15 +84,15 @@ import { hasKind } from "./slots.js";
 type PluginLoadInput = {
   source: string;
   signature: string | undefined;
-  /** Load-mode-free identity recorded by side-effect runtime loads for non-activating borrowers. */
+  /** Full-runtime provenance; borrowing still requires the lender's live instance authority. */
   borrowSignature?: string;
   config: PreparedPluginConfig;
 };
 const registryInputs = new WeakMap<PluginRegistry, Map<string, PluginLoadInput>>();
 
 /**
- * Same-mode predecessors transfer to the candidate at publication. A live side-effect
- * runtime lends active records to a non-activating load and keeps their custody.
+ * Same-mode predecessors transfer to the candidate at publication. A live admitted
+ * runtime owner lends active records to a non-activating load and keeps their custody.
  */
 function resolvePluginRecordRetention(
   { previousRegistry, borrowRegistry }: PluginLoadOptions,
@@ -113,8 +115,13 @@ function resolvePluginRecordRetention(
     return { registry: previousRegistry, record: previous, input: previousInput };
   }
   const lent = borrowRegistry?.plugins.find((record) => record.id === pluginId);
-  const lentInput = borrowRegistry && registryInputs.get(borrowRegistry)?.get(pluginId);
+  // Tool/channel adoption can return a composed view. Admission provenance is
+  // owned by its original registration source, not the view object.
+  const lentInput =
+    borrowRegistry &&
+    registryInputs.get(getPluginRegistryResourceOwner(borrowRegistry))?.get(pluginId);
   return borrowRegistry &&
+    !isPluginRegistryRetired(borrowRegistry) &&
     lent &&
     lentInput?.borrowSignature !== undefined &&
     isPluginRecordActive(borrowRegistry, lent) &&
@@ -229,6 +236,7 @@ export function* loadOpenClawPluginsSteps(
   }
 
   const context = resolvePluginLoadCacheContext(options);
+  const borrowEnvironment = hashStableJson(context.env);
   const logger = options.logger ?? createSubsystemLogger("plugins");
   const validateOnly = options.mode === "validate";
   const onlyPluginIdSet = createPluginIdScopeSet(context.onlyPluginIds);
@@ -272,33 +280,25 @@ export function* loadOpenClawPluginsSteps(
       bundledCodeReloadPluginIds: options.bundledCodeReloadPluginIds,
       ...overrides?.moduleLoader,
     });
-    const borrowedSubagent = context.borrowedGatewayRuntime
-      ? createDeferredGatewaySubagentRuntime(context.borrowedGatewayRuntime)
-      : undefined;
-    const borrowedNodes = context.borrowedGatewayRuntime
-      ? createDeferredGatewayNodesRuntime(context.borrowedGatewayRuntime)
-      : undefined;
-    const runtime =
+    let runtime!: PluginRuntime;
+    runtime =
       options.mode === "cli-metadata"
         ? createUnavailableRuntime("cli-metadata")
         : overrides?.runtime
-          ? // Restricted discovery must not initialize full host services.
-            // SAFETY: bundled-capability-runtime uses this base only for uncached, non-activating registration.
-            (overrides.runtime as PluginRuntime)
+          ? (overrides.runtime as PluginRuntime)
           : createLazyPluginRuntime({
               inspectionResources,
               devSourceRoot: context.devSourceRoot,
               pluginSdkResolution: options.pluginSdkResolution,
-              runtimeOptions: {
-                ...options.runtimeOptions,
-                // Defaults are immutable host facts; each runtime retains its mutable method view.
-                modelAuth: options.runtimeOptions?.modelAuth ?? { ...nativeBindings.modelAuth },
-                modelConfig: options.runtimeOptions?.modelConfig ?? {
-                  ...nativeBindings.modelConfig,
-                },
-                subagent: options.runtimeOptions?.subagent ?? borrowedSubagent,
-                nodes: options.runtimeOptions?.nodes ?? borrowedNodes,
-              },
+              runtimeOptions: createBorrowedGatewayRuntimeOptions({
+                shouldActivate: context.shouldActivate,
+                borrowedGatewayRuntime: context.borrowedGatewayRuntime,
+                usesProcessEnv: options.env === undefined || options.env === process.env,
+                getSelfRuntime: () => runtime,
+                runtimeOptions: options.runtimeOptions,
+                defaultModelAuth: nativeBindings.modelAuth,
+                defaultModelConfig: nativeBindings.modelConfig,
+              }),
             });
     registryBuilder = createPluginRegistry({
       logger,
@@ -459,10 +459,11 @@ export function* loadOpenClawPluginsSteps(
         context.forceSetupOnlyChannelPlugins,
         validateOnly,
       ];
-      // Side-effect runtime loads lend their records; non-activating runtime loads borrow them.
+      // Both Gateway and retained prepared owners can lend exact live instances.
+      // Recording provenance grants nothing: retention must activate the lender
+      // before resolvePluginRecordRetention admits any borrower.
       const runtimeRegistration =
         !validateOnly && options.mode !== "cli-metadata" && options.toolDiscovery !== true;
-      const lends = runtimeRegistration && context.runtimeSideEffects;
       const borrows =
         runtimeRegistration && !context.runtimeSideEffects && options.borrowRegistry !== undefined;
       let signature: string | undefined;
@@ -475,7 +476,9 @@ export function* loadOpenClawPluginsSteps(
           options.toolDiscovery === true,
           options.mode,
         ]);
-        borrowSignature = lends || borrows ? JSON.stringify(identityInputs) : undefined;
+        borrowSignature = runtimeRegistration
+          ? JSON.stringify([identityInputs, options.workspaceDir, borrowEnvironment])
+          : undefined;
       } catch (error) {
         // A malformed external schema must reach the validation diagnostic, not abort
         // sibling loading while preparing an optional runtime-retention signature.
@@ -495,7 +498,7 @@ export function* loadOpenClawPluginsSteps(
       inputs.set(manifest.id, {
         source: candidate.source,
         signature,
-        ...(lends ? { borrowSignature } : {}),
+        ...(runtimeRegistration ? { borrowSignature } : {}),
         config: preparedConfig,
       });
       const retention = resolvePluginRecordRetention(options, manifest.id, {

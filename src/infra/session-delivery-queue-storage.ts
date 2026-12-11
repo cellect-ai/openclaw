@@ -49,7 +49,7 @@ export async function withSessionDeliveryEnqueueAdmission<T>(
   run: (assertCurrent: () => void) => T | Promise<T>,
 ): Promise<T> {
   const binding =
-    payload.kind !== "systemEvent" && payload.requesterBinding
+    (payload.kind === "agentTurn" || payload.kind === "mediaCandidate") && payload.requesterBinding
       ? { ...payload.requesterBinding }
       : undefined;
   const sessionKey = payload.sessionKey;
@@ -137,6 +137,8 @@ export async function withSessionDeliveryEnqueueAdmission<T>(
     lease?.release();
   }
 }
+
+export { resolveSessionDeliveryId } from "./session-delivery-queue.records.js";
 
 function executeSessionDelivery<Key extends keyof SessionDeliveryWorkerOperations>(
   context: OpenClawStateWorkerContext,
@@ -296,9 +298,24 @@ export async function markSessionDeliverySettlement(
 export async function completeSessionDelivery(
   id: string,
   context: OpenClawStateWorkerContext,
+  assertCurrent?: () => void,
 ): Promise<void> {
   try {
-    await executeSessionDelivery(context, { type: "sessionDelivery.complete", input: { id } });
+    const command = { type: "sessionDelivery.complete" as const, input: { id } };
+    if (assertCurrent) {
+      const assertWriteCurrent = () => {
+        context.admission.assertCurrent();
+        assertCurrent();
+      };
+      await runOpenClawStateWorkerOperation(context, (scope) => scope.execute(command), {
+        assertCurrent: assertWriteCurrent,
+        createAdmission: createSqliteWorkerWriteAdmission(assertWriteCurrent, [
+          context.admission.databasePath,
+        ]),
+      });
+    } else {
+      await executeSessionDelivery(context, command);
+    }
   } catch (error) {
     throw new SessionDeliveryAcknowledgementFinalizeError(id, { cause: error });
   }

@@ -127,6 +127,11 @@ const registrations = {
     register: async (program) =>
       (await import("../exec-policy-cli.js")).registerExecPolicyCli(program),
   },
+  deliveries: {
+    register: async (program) =>
+      (await import("../deliveries-cli.js")).registerDeliveriesCli(program),
+    machineOutput: ({ argv }) => hasMachineOutputOption(argv, "--json"),
+  },
   nodes: {
     register: async (program, argv) =>
       (await import("../nodes-cli.js")).registerNodesCli(program, argv),

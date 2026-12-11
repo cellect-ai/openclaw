@@ -392,13 +392,13 @@ async function dispatchChannelTurnWithDeliveryOwner(
       : bindChannelDeliveryOwner(params.delivery);
   const pendingAttempts: PendingChannelDeliveryAttempt[] = [];
   const suppressedAttempts: PendingChannelDeliveryAttempt[] = [];
-  let agentRun: [runId?: string, executionIdentityToken?: ExecutionToken] = [];
+  const agentRun: { runId?: string; executionIdentityToken?: ExecutionToken } = {
+    runId: replyPipeline.replyOptions?.runId,
+  };
   const replyOptions: InternalGetReplyOptions = {
     ...replyPipeline.replyOptions,
     assertChannelAuthority: params.assertAuthority,
-    ...observeAgentRunStart(replyPipeline.replyOptions, (start) => {
-      agentRun = [start.runId, start.executionIdentityToken];
-    }),
+    ...observeAgentRunStart(replyPipeline.replyOptions, (start) => Object.assign(agentRun, start)),
   };
   const hookCtx = delivery.observeMessageSent
     ? deriveInboundMessageHookContext(params.ctxPayload)
@@ -418,7 +418,7 @@ async function dispatchChannelTurnWithDeliveryOwner(
       to: resolveInboundReplyHookTarget(params.ctxPayload, hookCtx),
       accountId: params.accountId,
       sessionKeyForInternalHooks: group?.ctx.SessionKey ?? params.routeSessionKey,
-      runId: group ? group.runState.runId : agentRun[0],
+      runId: group ? group.runState.runId : agentRun.runId,
       isGroup: hookCtx.isGroup,
       groupId: hookCtx.groupId,
       logPrefix: "dispatchAssembledChannelTurn",
@@ -489,7 +489,7 @@ async function dispatchChannelTurnWithDeliveryOwner(
         agentId: params.agentId,
         ctxPayload: params.ctxPayload,
         info,
-        executionIdentityToken: agentRun[1],
+        ...agentRun,
         ...durableOptions,
       });
       if (durable.status === "failed" && isPlatformMessageNotDispatchedError(durable.error)) {

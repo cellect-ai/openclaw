@@ -35,6 +35,7 @@ import {
   appendChatCanvasBlocksToMessage,
   extractChatToolResultCanvasPreview,
 } from "./chat-display-projection.canvas.js";
+import { hasChatTerminalObserver, publishChatTerminal } from "./chat-terminal-observer.js";
 import { shouldSuppressAssistantEventForLiveChat } from "./live-chat-projector.js";
 import { captureNotificationRunFacts, markMediaReply } from "./notification-run-facts.js";
 import type {
@@ -43,6 +44,7 @@ import type {
   GatewayBroadcastToConnIdsFn,
 } from "./server-broadcast-types.js";
 import { createAgentTextDelivery, type LivePayloadOptions } from "./server-chat-agent-text.js";
+import { deliverLiveChatPayload, skipOwnedChatError } from "./server-chat-error-broadcast.js";
 import { readChatErrorKind, resolveChatErrorKindFromError } from "./server-chat-error-kind.js";
 import {
   createAgentEventAdmission,
@@ -372,6 +374,7 @@ export function createAgentEventHandler({
       !replyDispatchOwnsCompletion &&
       sessionKey &&
       (isControlUiVisible ||
+        hasChatTerminalObserver(clientRunId, sessionKey) ||
         (projectSessionMessages &&
           deliverySessionKeys.some(
             (deliverySessionKey) => sessionMessageSubscribers.get(deliverySessionKey).size > 0,
@@ -398,7 +401,17 @@ export function createAgentEventHandler({
         });
         const terminalClassification = classifyAgentRunTerminalOutcome(terminalOutcome);
         const terminalState = CHAT_STATE_BY_TERMINAL_CLASSIFICATION[terminalClassification];
-        if (!(opts?.skipChatErrorFinal && terminalState === "error")) {
+        if (
+          !skipOwnedChatError(
+            evt.runId,
+            Boolean(chatLink),
+            (runId) =>
+              opts?.skipChatErrorFinal !== undefined
+                ? opts.skipChatErrorFinal
+                : delegateChatError(runId, evt, Boolean(chatLink)) === true,
+            terminalState,
+          )
+        ) {
           const terminalDelivery = {
             sessionKey: terminalSessionKey,
             clientRunId: terminalRunId,
@@ -493,6 +506,7 @@ export function createAgentEventHandler({
                     Boolean(run?.managedMediaUrls?.size),
                 ),
               });
+              publishChatTerminal(payload);
               return;
             }
             const publicNotice = resolvePublicLifecycleErrorNotice(evt.data);
@@ -525,7 +539,9 @@ export function createAgentEventHandler({
             };
             const failureNotice = opts?.failureNotice;
             if (!failureNotice) {
-              sendLivePayload("chat", terminalSessionKey, payload, terminalDelivery);
+              if (sendLivePayload("chat", terminalSessionKey, payload, terminalDelivery) !== false) {
+                publishChatTerminal(payload);
+              }
               return;
             }
             void failureNotice.then((notice) => {
@@ -536,7 +552,9 @@ export function createAgentEventHandler({
                 payload.errorMessage = notice;
                 delete payload.errorDetail?.providerErrorMessagePreview;
               }
-              sendLivePayload("chat", terminalSessionKey, payload, terminalDelivery);
+              if (sendLivePayload("chat", terminalSessionKey, payload, terminalDelivery) !== false) {
+                publishChatTerminal(payload);
+              }
             });
           };
           const publish = () => {
@@ -773,7 +791,7 @@ export function createAgentEventHandler({
         sendLivePayload(event, sessionKey, payload, opts),
       )
     ) {
-      return;
+      return true;
     }
     const visible = opts?.controlUiVisible ?? true;
     const deliverySessionKeys = sessionKey
@@ -799,25 +817,17 @@ export function createAgentEventHandler({
           ? { ...liveText, settle: true }
           : liveText,
     };
-    if (visible) {
-      broadcast(event, payload, broadcastOpts);
-      if (deliverySessionKeys?.[0]) {
-        nodeSendToSession(deliverySessionKeys[0], event, payload, broadcastOpts);
-      }
-      return;
-    }
-    const recipients = new Set<string>();
-    for (const deliveryKey of deliverySessionKeys ?? []) {
-      for (const connId of sessionMessageSubscribers.get(deliveryKey)) {
-        recipients.add(connId);
-      }
-    }
-    if (recipients.size > 0) {
-      broadcastToConnIds(event, payload, recipients, {
-        ...broadcastOpts,
-        sessionSubscriptionVerified: true,
-      });
-    }
+    return deliverLiveChatPayload({
+      event,
+      payload,
+      visible,
+      broadcastOpts,
+      deliverySessionKeys,
+      broadcast,
+      nodeSendToSession,
+      broadcastToConnIds,
+      subscribers: (deliveryKey) => sessionMessageSubscribers.get(deliveryKey),
+    });
   };
 
   const { sendAgentPayload, flushBufferedAgentDeltaIfNeeded, sendOrBufferAgentTextEvent } =
@@ -1137,7 +1147,12 @@ export function createAgentEventHandler({
       }
     }
 
-    if ((isControlUiVisible || hasSessionMessageSubscribers) && sessionKey) {
+    if (
+      sessionKey &&
+      (isControlUiVisible ||
+        hasSessionMessageSubscribers ||
+        (projectSessionMessages && hasChatTerminalObserver(clientRunId, sessionKey)))
+    ) {
       if (isToolEvent && evt.data.phase === "result" && !evt.data.isError && !isAborted) {
         const result = extractChatToolResultCanvasPreview(evt.data.result);
         if (result?.preview.surface === "assistant_message") {
@@ -1179,7 +1194,7 @@ export function createAgentEventHandler({
       const delegate = delegateChatError(evt.runId, evt, Boolean(chatLink));
       const options = {
         publishLifecycle,
-        skipChatErrorFinal: !chatLink && delegate === true,
+        skipChatErrorFinal: skipOwnedChatError(evt.runId, Boolean(chatLink), () => delegate === true),
         failureNotice: typeof delegate === "boolean" ? undefined : delegate,
       };
       const definitiveTerminal = isDefinitiveRunLifecycle({
@@ -1247,3 +1262,4 @@ export function createAgentEventHandler({
     retireTranscript: transcriptPublication.retireTranscript,
   });
 }
+export { resolveChatErrorKindFromError } from "./server-chat-error-kind.js";

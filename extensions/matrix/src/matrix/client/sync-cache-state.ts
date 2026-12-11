@@ -2,14 +2,17 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import type { ISyncData, IRooms, IStoredClientOpts } from "matrix-js-sdk/lib/matrix.js";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { sha256Hex as digestText } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { asSafeIntegerInRange } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { chunkMatrixStateJson, readMatrixStateChunks } from "../chunked-state.js";
+import {
+  chunkMatrixStateJson,
+  readMatrixStateChunks,
+  writeMatrixStateChunks,
+} from "../chunked-state.js";
 import { resolveMatrixSqliteStateEnv } from "../sqlite-state.js";
 
 export const MATRIX_SYNC_CACHE_VERSION = 1;
@@ -18,8 +21,8 @@ const SYNC_CACHE_MAX_ENTRIES = 20_000;
 const SYNC_CACHE_MAX_CHUNKS = Math.floor((SYNC_CACHE_MAX_ENTRIES - 1) / 2);
 const SYNC_CACHE_META_KEY = "current:meta";
 const SYNC_CACHE_CHUNK_PREFIX = "current:sync:";
-// PluginState serializes this string inside a row object; 24KB leaves room for JSON escaping.
-const SYNC_CACHE_CHUNK_BYTES = 24_000;
+// JSON is escaped once more in the row; 256KB remains below the 1MiB value limit.
+const SYNC_CACHE_CHUNK_BYTES = 256_000;
 
 // A reader must finish its generation before another local writer retires its chunks.
 const syncCacheOperations = new KeyedAsyncQueue();
@@ -29,7 +32,61 @@ export type PersistedMatrixSyncStore = {
   savedSync: ISyncData | null;
   clientOptions?: IStoredClientOpts;
   cleanShutdown?: boolean;
+  storeId?: string;
+  identity?: MatrixSyncStoreIdentity;
+  checkpoint?: MatrixShutdownCheckpoint;
 };
+
+export type MatrixSyncStoreIdentity = {
+  accountId: string;
+  homeserver: string;
+  userId: string;
+  deviceId: string | null;
+};
+
+export type MatrixShutdownCheckpoint = {
+  requestId: string;
+  suspensionId: string;
+  predecessorProcessInstanceId: string;
+  accountId: string;
+  storeId: string;
+  generation: string;
+};
+
+function normalizeCheckpoint(value: unknown): MatrixShutdownCheckpoint | undefined {
+  if (!isRecord(value)) return undefined;
+  const { requestId, suspensionId, predecessorProcessInstanceId, accountId, storeId, generation } =
+    value;
+  if (
+    typeof requestId !== "string" ||
+    !requestId.trim() ||
+    typeof suspensionId !== "string" ||
+    !suspensionId.trim() ||
+    typeof predecessorProcessInstanceId !== "string" ||
+    !predecessorProcessInstanceId.trim() ||
+    typeof accountId !== "string" ||
+    !accountId.trim() ||
+    typeof storeId !== "string" ||
+    !storeId.trim() ||
+    typeof generation !== "string" ||
+    !generation.trim()
+  )
+    return undefined;
+  return { requestId, suspensionId, predecessorProcessInstanceId, accountId, storeId, generation };
+}
+
+function normalizeIdentity(value: unknown): MatrixSyncStoreIdentity | undefined {
+  if (!isRecord(value)) return undefined;
+  const { accountId, homeserver, userId, deviceId } = value;
+  if (
+    typeof accountId !== "string" ||
+    typeof homeserver !== "string" ||
+    typeof userId !== "string" ||
+    (typeof deviceId !== "string" && deviceId !== null)
+  )
+    return undefined;
+  return { accountId, homeserver, userId, deviceId };
+}
 
 type MatrixSyncCacheMeta = {
   kind: "meta";
@@ -39,6 +96,9 @@ type MatrixSyncCacheMeta = {
   syncDigest?: string;
   clientOptions?: IStoredClientOpts;
   cleanShutdown?: boolean;
+  storeId?: string;
+  identity?: MatrixSyncStoreIdentity;
+  checkpoint?: MatrixShutdownCheckpoint;
 };
 
 type MatrixSyncCacheChunk = {
@@ -46,6 +106,12 @@ type MatrixSyncCacheChunk = {
   index: number;
   data: string;
 };
+
+function uncleanSyncCacheMeta(meta: MatrixSyncCacheMeta): MatrixSyncCacheMeta {
+  const unclean = { ...meta, cleanShutdown: false };
+  delete unclean.checkpoint;
+  return unclean;
+}
 
 export type MatrixSyncCacheRecord = MatrixSyncCacheMeta | MatrixSyncCacheChunk;
 
@@ -102,6 +168,9 @@ function normalizePersistedStore(value: unknown): PersistedMatrixSyncStore | nul
       ? (value.clientOptions as IStoredClientOpts) // SAFETY: SDK options remain opaque after record validation.
       : undefined,
     cleanShutdown: value.cleanShutdown === true,
+    storeId: typeof value.storeId === "string" ? value.storeId : undefined,
+    identity: normalizeIdentity(value.identity),
+    checkpoint: normalizeCheckpoint(value.checkpoint),
   };
 }
 
@@ -123,6 +192,23 @@ export async function readPersistedStoreFromStore(params: {
 }): Promise<PersistedMatrixSyncStore | null> {
   const { storageRootDir, store } = params;
   return syncCacheOperations.enqueue(path.resolve(storageRootDir), () => readPersistedStore(store));
+}
+
+/**
+ * Consume clean shutdown evidence before a cursor advances past it, without
+ * republishing an older snapshot. Read-only opens leave the evidence intact.
+ */
+export async function claimMatrixSyncCacheCleanShutdownInStore(params: {
+  storageRootDir: string;
+  store: Pick<PluginStateKeyedStore<MatrixSyncCacheRecord>, "lookup" | "register">;
+}): Promise<void> {
+  return syncCacheOperations.enqueue(path.resolve(params.storageRootDir), async () => {
+    const key = SYNC_CACHE_META_KEY;
+    const meta = await params.store.lookup(key);
+    if (isSyncCacheMeta(meta) && meta.cleanShutdown) {
+      await params.store.register(key, uncleanSyncCacheMeta(meta));
+    }
+  });
 }
 
 async function readPersistedStore(
@@ -153,6 +239,10 @@ async function readPersistedStore(
     savedSync,
     clientOptions: meta.clientOptions,
     cleanShutdown: intact && meta.cleanShutdown,
+    storeId: meta.storeId,
+    identity: meta.identity,
+    checkpoint:
+      intact && meta.checkpoint?.generation === meta.generation ? meta.checkpoint : undefined,
   });
 }
 
@@ -175,6 +265,45 @@ function isSyncCacheMeta(value: unknown): value is MatrixSyncCacheMeta {
   );
 }
 
+function buildSyncCacheRows(payload: PersistedMatrixSyncStore): {
+  meta: { key: string; value: MatrixSyncCacheMeta };
+  chunks: { key: string; value: MatrixSyncCacheChunk }[];
+} {
+  const generation = payload.checkpoint?.generation ?? randomUUID().replaceAll("-", "");
+  const syncJson = payload.savedSync ? JSON.stringify(payload.savedSync) : "";
+  const chunkValues = chunkMatrixStateJson(
+    syncJson,
+    SYNC_CACHE_CHUNK_BYTES,
+    SYNC_CACHE_MAX_CHUNKS,
+    "Matrix sync cache exceeds SQLite chunk limit",
+  );
+  const chunks = chunkValues.map((data, index) => ({
+    key: chunkKey(generation, index),
+    value: {
+      kind: "sync-chunk" as const,
+      index,
+      data,
+    },
+  }));
+  return {
+    chunks,
+    meta: {
+      key: SYNC_CACHE_META_KEY,
+      value: {
+        kind: "meta",
+        version: MATRIX_SYNC_CACHE_VERSION,
+        generation,
+        chunkCount: chunks.length,
+        ...(syncJson ? { syncDigest: digestText(syncJson) } : {}),
+        ...(payload.clientOptions ? { clientOptions: payload.clientOptions } : {}),
+        cleanShutdown: payload.cleanShutdown === true,
+        ...(payload.storeId ? { storeId: payload.storeId } : {}),
+        ...(payload.identity ? { identity: payload.identity } : {}),
+        ...(payload.cleanShutdown && payload.checkpoint ? { checkpoint: payload.checkpoint } : {}),
+      },
+    },
+  };
+}
 export async function readLegacyMatrixSyncCacheState(
   storageRootDir: string,
 ): Promise<PersistedMatrixSyncStore | null> {
@@ -205,73 +334,47 @@ export async function hasMatrixSyncCacheStateInStore(params: {
   return Boolean((await readPersistedStoreFromStore(params))?.savedSync);
 }
 
+const lastSyncCacheChunkKeys = new Map<string, string[]>();
+
 export async function writeMatrixSyncCacheStateToStore(params: {
   storageRootDir: string;
   payload: PersistedMatrixSyncStore;
   store: MatrixSyncCacheAsyncStore;
+  beforeCleanPublish?: () => Promise<void>;
 }): Promise<void> {
   const { storageRootDir, store, payload } = params;
-  const syncJson = payload.savedSync ? JSON.stringify(payload.savedSync) : "";
-  const syncDigest = syncJson ? digestText(syncJson) : undefined;
-  const cleanShutdown = payload.cleanShutdown === true;
-  const clientOptions = payload.clientOptions;
-  const metadata: Omit<MatrixSyncCacheMeta, "generation" | "chunkCount"> = {
-    kind: "meta",
-    version: MATRIX_SYNC_CACHE_VERSION,
-    ...(syncDigest ? { syncDigest } : {}),
-    cleanShutdown,
-    ...(clientOptions ? { clientOptions } : {}),
-  };
-  return syncCacheOperations.enqueue(path.resolve(storageRootDir), async () => {
-    // Compare and prune against the same committed rows under the storage-root queue.
-    const entries = await store.entries();
-    const current = entries.find(({ key }) => key === SYNC_CACHE_META_KEY)?.value;
-    let retainedKeys: Set<string> | undefined;
-    if (isSyncCacheMeta(current) && current.syncDigest === syncDigest) {
-      const keys = Array.from({ length: current.chunkCount }, (_, index) =>
-        chunkKey(current.generation, index),
-      );
-      const rows = new Map(entries.map(({ key, value }) => [key, value]));
-      const chunks = await readMatrixStateChunks(
-        { lookup: async (key) => rows.get(key) },
-        keys,
-        "sync-chunk",
-      );
-      if (chunks?.join("") === syncJson) {
-        retainedKeys = new Set(keys);
-        if (
-          (current.cleanShutdown === true) !== cleanShutdown ||
-          !isDeepStrictEqual(current.clientOptions, clientOptions)
-        ) {
-          await store.register(SYNC_CACHE_META_KEY, {
-            ...metadata,
-            generation: current.generation,
-            chunkCount: current.chunkCount,
-          });
-        }
+  const resolvedRoot = path.resolve(storageRootDir);
+  const rows = buildSyncCacheRows(payload);
+  return syncCacheOperations.enqueue(resolvedRoot, async () => {
+    // After the first full prune cleans any crash-orphaned chunks, subsequent
+    // generations delete only the previous generation's exact keys instead of
+    // deserializing 2x tens of MB via store.entries().
+    const previousChunkKeys = lastSyncCacheChunkKeys.get(resolvedRoot);
+    // Publish the snapshot unclean first. Its chunks and token-storage ownership
+    // must both settle before this same generation can become shutdown evidence.
+    await writeMatrixStateChunks(
+      store,
+      {
+        ...rows,
+        meta: {
+          ...rows.meta,
+          value: uncleanSyncCacheMeta(rows.meta.value),
+        },
+      },
+      SYNC_CACHE_CHUNK_PREFIX,
+      previousChunkKeys,
+    );
+    lastSyncCacheChunkKeys.set(
+      resolvedRoot,
+      rows.chunks.map((row) => row.key),
+    );
+    if (payload.cleanShutdown) {
+      await params.beforeCleanPublish?.();
+      const current = await store.lookup(rows.meta.key);
+      if (!isSyncCacheMeta(current) || current.generation !== rows.meta.value.generation) {
+        throw new Error("Matrix checkpoint generation changed before clean publication");
       }
-    }
-    if (!retainedKeys) {
-      const generation = randomUUID().replaceAll("-", "");
-      const chunks = chunkMatrixStateJson(
-        syncJson,
-        SYNC_CACHE_CHUNK_BYTES,
-        SYNC_CACHE_MAX_CHUNKS,
-        "Matrix sync cache exceeds SQLite chunk limit",
-      );
-      for (const [index, data] of chunks.entries()) {
-        await store.register(chunkKey(generation, index), { kind: "sync-chunk", index, data });
-      }
-      await store.register(SYNC_CACHE_META_KEY, {
-        ...metadata,
-        generation,
-        chunkCount: chunks.length,
-      });
-    }
-    for (const { key } of entries) {
-      if (key.startsWith(SYNC_CACHE_CHUNK_PREFIX) && !retainedKeys?.has(key)) {
-        await store.delete(key);
-      }
+      await store.register(rows.meta.key, rows.meta.value);
     }
   });
 }
@@ -289,7 +392,9 @@ export async function deleteMatrixSyncCacheStateFromStore(params: {
   store: MatrixSyncCacheAsyncStore;
 }): Promise<void> {
   const { storageRootDir, store } = params;
-  return syncCacheOperations.enqueue(path.resolve(storageRootDir), async () => {
+  const resolvedRoot = path.resolve(storageRootDir);
+  return syncCacheOperations.enqueue(resolvedRoot, async () => {
+    lastSyncCacheChunkKeys.delete(resolvedRoot);
     await store.delete(SYNC_CACHE_META_KEY);
     for (const row of await store.entries()) {
       if (row.key.startsWith(SYNC_CACHE_CHUNK_PREFIX)) {

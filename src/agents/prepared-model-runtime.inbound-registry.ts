@@ -216,7 +216,10 @@ export function prepareWorkspacePluginRegistries(
             ...(preferBuiltPluginArtifacts ? { preferBuiltPluginArtifacts: true } : {}),
             selections: input.runtimePluginSelections,
             getConfiguredHarnessRuntimes,
-            borrowRegistry: resolveLendingGatewayRegistry(input),
+            borrowRegistry:
+              input.runtimePluginPurpose === "model-catalog"
+                ? undefined
+                : (baseRegistry ?? resolveLendingGatewayRegistry(input)),
           },
           (source) => {
             loadedPrimaryRegistry =

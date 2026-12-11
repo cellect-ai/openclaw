@@ -483,6 +483,8 @@ export type CronToolsAllowProvenance =
 
 /** Persisted row shape; public Gateway and wire contracts use CronJob. */
 export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource"> & {
+  /** Doctor-only legacy producer marker; preserves explicit-only finals, never grants authority. */
+  legacyHeartbeatReplyPolicy?: true;
   /** This script never runs under ambient scheduler authority, even after an ownership transfer. */
   requiresOperatorSource?: true;
   /** Immutable host-captured scheduled command invocation; never public create/patch input. */

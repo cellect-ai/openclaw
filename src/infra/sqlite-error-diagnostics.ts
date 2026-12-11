@@ -27,6 +27,16 @@ const STORAGE_ERRORS = [
     "Session actor requires reconciliation before another command",
     -2,
   ],
+  [
+    "final_projection_custody",
+    "Session replacement refused: native final projection custody is still outstanding",
+    -3,
+  ],
+  [
+    "final_projection_custody",
+    "Session replacement refused: completed native final projection custody is still outstanding",
+    -4,
+  ],
 ] as const;
 export type GatewayStorageFailure =
   | (typeof STORAGE_ERRORS)[number][0]
@@ -176,10 +186,24 @@ function hasStorageWorkerMemoryFailure(error: unknown): boolean {
 }
 
 function classifyStorageFailure(error: unknown): GatewayStorageFailure | undefined {
+  const fields = typeof error === "string" ? { message: error } : isRecord(error) ? error : {};
+  // Specific session-custody refusals wrapped by the SQLite worker must not be
+  // misreported as a generic database disconnect.
+  const custodyRefusal = STORAGE_ERRORS.find(
+    ([name, message]) =>
+      name === "final_projection_custody" &&
+      [
+        readOwnErrorDataProperty(fields, "errstr"),
+        readOwnErrorDataProperty(fields, "errorMessage"),
+        readOwnErrorDataProperty(fields, "message"),
+      ].some((value) => typeof value === "string" && value.trim() === message),
+  );
+  if (custodyRefusal) {
+    return custodyRefusal[0];
+  }
   if (isSqliteWorkerError(error, "unavailable")) {
     return "unavailable";
   }
-  const fields = typeof error === "string" ? { message: error } : isRecord(error) ? error : {};
   const code =
     readOwnErrorDataProperty(fields, "errorCode") ?? readOwnErrorDataProperty(fields, "code");
   // Only the host projection's typed pair carries confirmed rollback presentation.

@@ -9,16 +9,26 @@ import {
 } from "../../infra/agent-run-registry.js";
 import { notifyGatewayWorkMetricsChanged } from "../../infra/gateway-work-metrics-events.js";
 import {
+  matchesVerifiedRunStopActor,
+  type VerifiedRunStopActor,
+} from "../../infra/run-stop-actor.js";
+import {
   isDiagnosticEmbeddedRunOwnerClosed,
   markDiagnosticEmbeddedRunEnded,
   markDiagnosticEmbeddedRunStarted,
   markDiagnosticRunProgress,
 } from "../../logging/diagnostic-run-activity.js";
-import { diagnosticLogger as diag, logSessionStateChange } from "../../logging/diagnostic.js";
-import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
+import {
+  diagnosticLogger as diag,
+  logSessionStateChange,
+} from "../../logging/diagnostic.js";
+import {
+  normalizeAgentId,
+  parseAgentSessionKey,
+} from "../../routing/session-key.js";
 import type {
-  SessionControllerEntry,
   ReplyBackendHandle,
+  SessionControllerEntry,
 } from "../../sessions/session-controller.contracts.js";
 import {
   abortActiveReplyRuns,
@@ -26,7 +36,9 @@ import {
   type ReplyOperation,
   waitForReplyOperationOwnerSettlement,
 } from "../../sessions/session-controller.js";
-import { waitForCapturedSessionNativeAttemptEnd } from "../../sessions/session-controller.native-runtime.js";
+import {
+  waitForCapturedSessionNativeAttemptEnd,
+} from "../../sessions/session-controller.native-runtime.js";
 import {
   assertSessionControllerOperation,
   getAttachedBackend,
@@ -64,25 +76,30 @@ import {
   ACTIVE_EMBEDDED_RUNS_BY_RUN_ID,
   ACTIVE_EMBEDDED_RUNS_BY_FILE,
   ACTIVE_EMBEDDED_RUN_SNAPSHOTS,
-  ABANDONED_EMBEDDED_RUNS,
   EMBEDDED_RUN_COMPLETION_CLAIMS,
   EMBEDDED_RUN_FORCED_TERMINAL_SETTLEMENTS,
   type ActiveEmbeddedRunSnapshot,
-  type AbandonedEmbeddedRun,
   type EmbeddedAgentQueueHandle,
   type EmbeddedRunCompletionClaim,
   type EmbeddedRunCompletionRegistration,
   type ActiveEmbeddedRunAttachment,
   type EmbeddedRunRegistration,
+  ABANDONED_EMBEDDED_RUNS,
+  type AbandonedEmbeddedRun,
 } from "./run-state.js";
-import { isEmbeddedRunHandleAbortable, isEmbeddedRunHandleInProgress } from "./runs.probes.js";
+import {
+  isEmbeddedRunHandleAbortable,
+  isEmbeddedRunHandleInProgress,
+} from "./runs.probes.js";
 import { normalizeSessionFileRegistryKey } from "./runs.session-index.js";
 import { createEmbeddedRunsTestApi } from "./runs.test-cleanup.js";
+
 
 export type { EmbeddedAgentQueueHandle, EmbeddedAgentQueueMessageOptions } from "./run-state.js";
 export { claimPendingEmbeddedAgentQuestionAnswer } from "./runs.question-answer.js";
 
 type AbandonmentOwner = SessionControllerEntry | string;
+
 type AbandonmentQuery = {
   sessionId?: string;
   sessionKey?: string;
@@ -114,7 +131,10 @@ function matchesAbandonment(
   );
 }
 
-function clearEmbeddedRunAbandonment(owner: AbandonmentOwner, params: AbandonmentQuery): void {
+function clearEmbeddedRunAbandonment(
+  owner: AbandonmentOwner,
+  params: AbandonmentQuery,
+): void {
   const query = { ...params, sessionFile: normalizeSessionFileRegistryKey(params.sessionFile) };
   for (const [previousOwner, abandoned] of ABANDONED_EMBEDDED_RUNS) {
     // Idle entries are pruned. A successor may have a new entry and session ID,
@@ -428,9 +448,9 @@ export type ActiveEmbeddedRunOwner = {
   sessionKey?: string;
   agentId?: string;
   startedAtMs?: number;
-  abort: () => boolean;
+  abort: (stopActor?: VerifiedRunStopActor) => boolean;
   /** Stops this captured owner and distinguishes a frozen writer from a stale target. */
-  stop: () => "aborted" | "finalizing" | "unchanged";
+  stop: (stopActor?: VerifiedRunStopActor) => "aborted" | "finalizing" | "unchanged";
   /** Joins this captured native attempt and its producer, never a same-ID successor. */
   waitForSettlement: () => Promise<void>;
 };
@@ -443,7 +463,7 @@ function projectActiveEmbeddedRunOwner(
   if (!runId || !isEmbeddedRunHandleInProgress(handle)) {
     return undefined;
   }
-  const stop = (): "aborted" | "finalizing" | "unchanged" => {
+  const stop = (stopActor?: VerifiedRunStopActor): "aborted" | "finalizing" | "unchanged" => {
     if (
       (registration.operation
         ? getControllerEmbeddedAttachment(registration.operation) !== registration
@@ -457,15 +477,24 @@ function projectActiveEmbeddedRunOwner(
       return "finalizing";
     }
     try {
+      const actor = matchesVerifiedRunStopActor(stopActor, {
+        sessionKey: registration.sessionKey,
+        agentId:
+          registration.agentId ??
+          getAgentRunContext(runId)?.agentId ??
+          parseAgentSessionKey(registration.sessionKey ?? "")?.agentId,
+      })
+        ? stopActor
+        : undefined;
       if (registration.operation) {
-        if (!registration.operation.abortByUser()) {
+        if (!registration.operation.abortByUser(actor)) {
           return "unchanged";
         }
       } else if (handle.cancel) {
-        handle.cancel("user_abort");
-      } else {
-        handle.abort();
-      }
+        if (actor) handle.cancel("user_abort", actor);
+        else handle.cancel("user_abort"); // no verified actor: keep the stock call shape
+      } else if (actor) handle.abort(undefined, actor);
+      else handle.abort();
       revokeCompletionClaim(
         registration.sessionId,
         runId,
@@ -489,7 +518,7 @@ function projectActiveEmbeddedRunOwner(
     // A recovered run ID is correlation only. Recheck the captured owner before
     // Stop so a stale UI action cannot abort replacement work in the session.
     stop,
-    abort: () => stop() === "aborted",
+    abort: (actor) => stop(actor) === "aborted",
   };
 }
 

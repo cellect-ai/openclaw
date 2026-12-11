@@ -177,6 +177,10 @@ export function createRequesterYieldCallback(params: {
       const execs = listYieldAwaitableExecs(requesterChat);
       if (execs.length > 0) {
         awaitExecsForYield(execs);
+        // Preserve subagent continuation when both child subagents and exec are active.
+        if (runtimeClaim === true || registryClaimed) {
+          return true;
+        }
         // The armed exit wake is this turn's continuation; report it so the runner sees it.
         return { execWakeArmed: true };
       }

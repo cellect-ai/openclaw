@@ -54,6 +54,11 @@ export const execSchema = Type.Object({
         "Start an independent service now. It keeps running after this call, the turn, request Stop and a one-shot CLI exit. Without pty, on a Gateway host with a systemd user manager or a macOS login session, it also survives a Gateway restart but takes no process input. Session reset, new, delete or archive stops it, and a subagent's services stop when the subagent ends; stop it earlier with process kill. Use yieldMs for ordinary work. No built-in timeout; timeoutSeconds or a configured default applies.",
     }),
   ),
+  closeProcessTree: Type.Optional(
+    Type.Boolean({
+      description: "Sandbox only: reap command descendants before reporting final completion.",
+    }),
+  ),
   timeoutSeconds: Type.Optional(
     Type.Number({
       description:

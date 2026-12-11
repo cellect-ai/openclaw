@@ -1,4 +1,8 @@
 import type { ConversationRouteContext } from "./conversation-route-context.js";
+import type {
+  FinalProjectionRelease,
+  FinalProjectionTransition,
+} from "./pending-final-delivery-receipt.js";
 import type { trackSessionEntryCacheWrite } from "./session-accessor.sqlite-entry-cache.js";
 import type { ResolvedSessionEntryRow } from "./session-accessor.sqlite-entry-read.js";
 import type { bindSessionNode, bindSessionRoot } from "./session-accessor.sqlite-session-row.js";
@@ -14,6 +18,8 @@ import type {
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 export type SessionEntryWriteOptions = {
+  projectionReleases?: readonly FinalProjectionRelease[];
+  projectionTransition?: FinalProjectionTransition;
   archiveUndo?: SessionArchiveUndoIntent;
   allowStoredAliases?: boolean;
   /** Only the personal involvement owner may replace this logical-node state. */
