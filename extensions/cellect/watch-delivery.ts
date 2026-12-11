@@ -19,11 +19,15 @@ export async function resolveAgentWatchDelivery(
 ): Promise<{ ownerEmail: string; agentId: WatchAgent }> {
   const raw = rawFiPluginConfig(cfg);
   // As for review delivery: explicit private routing only, never the cross-tenant operator.
-  if (!raw?.baseUrl?.trim() || !raw.brokerTokenEnv?.trim() || raw.operatorAgentId !== undefined) {
+  // Accept either top-level baseUrl/brokerTokenEnv or an explicit matrixEnvironments.prod entry.
+  const prodRoute = raw?.matrixEnvironments?.prod;
+  const baseUrl = raw?.baseUrl?.trim() || prodRoute?.baseUrl?.trim();
+  const brokerTokenEnv = raw?.brokerTokenEnv?.trim() || prodRoute?.brokerTokenEnv?.trim();
+  if (!baseUrl || !brokerTokenEnv || raw?.operatorAgentId !== undefined) {
     throw new Error("watch_delivery_unavailable");
   }
   const config = resolveFiUserPluginConfig(raw);
-  const token = brokerToken({ brokerTokenEnv: config.brokerTokenEnv });
+  const token = brokerToken({ brokerTokenEnv });
   if (!config.tenantOrgId || config.tenantOrgConflict || !token) {
     throw new Error("watch_delivery_unavailable");
   }
@@ -32,7 +36,7 @@ export async function resolveAgentWatchDelivery(
     | undefined;
   for (const agentId of keyed ? [keyed] : WATCH_AGENTS) {
     const response = await fetch(
-      `${config.baseUrl.replace(/\/+$/, "")}/api/openclaw-user-delegation/resolve`,
+      `${baseUrl.replace(/\/+$/, "")}/api/openclaw-user-delegation/resolve`,
       {
         method: "POST",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
