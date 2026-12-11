@@ -33,6 +33,7 @@ import { deliverBoundSourceReply } from "../bound-source-reply.js";
 import { resolveMatrixReplyPublication } from "../projection-publication.js";
 import type { MatrixClient } from "../sdk.js";
 import { sendMessageMatrix } from "../send.js";
+import { MATRIX_OPENUI_CONTENT_KEY } from "../send/openui.js";
 import {
   MATRIX_OPENCLAW_FINALIZED_PREVIEW_KEY,
   MATRIX_REPLY_TO_TRIGGER_CONTENT_KEY,
@@ -48,6 +49,10 @@ import {
   matrixTextWouldActivateMentions,
   type MatrixDraftStreamHandle,
 } from "./handler-runtime.js";
+import {
+  isDuplicateOfRecentOpenUICard,
+  type RecentOpenUICardTracker,
+} from "./openui-card-dedupe.js";
 
 type MatrixDraftController = Awaited<ReturnType<typeof createMatrixDraftController>>;
 type MatrixReplyDeliveryResult = LivePreviewDeliveryResult;
@@ -137,6 +142,8 @@ export function createMatrixReplyDispatcher(config: {
   accountId: string;
   mediaLocalRoots: readonly string[];
   durableProjection?: boolean;
+  recentOpenUICards?: RecentOpenUICardTracker;
+  turnStartedAtMs?: number;
   logVerboseMessage: (message: string) => void;
 }) {
   const {
@@ -158,6 +165,8 @@ export function createMatrixReplyDispatcher(config: {
     accountId,
     mediaLocalRoots,
     durableProjection = false,
+    recentOpenUICards,
+    turnStartedAtMs,
     logVerboseMessage,
   } = config;
   const quietDraftStreaming = streaming === "quiet" || streaming === "progress";
@@ -185,6 +194,25 @@ export function createMatrixReplyDispatcher(config: {
           : undefined),
       fallbackReplyToId: threadTarget ? (reply.replyToId ?? ambientReplyToId)?.trim() : undefined,
     };
+  };
+  const isDuplicateRecentOpenUIText = (
+    reply: ReplyPayload,
+    text: string | undefined,
+    extraContent: Record<string, unknown> | undefined,
+  ): boolean => {
+    const { hasMedia } = resolveSendableOutboundReplyParts(reply);
+    return (
+      !hasMedia &&
+      Boolean(text?.trim()) &&
+      !extraContent?.[MATRIX_OPENUI_CONTENT_KEY] &&
+      !text!.includes("```openui") &&
+      isDuplicateOfRecentOpenUICard(recentOpenUICards, {
+        roomId,
+        threadId: threadTarget,
+        turnStartedAtMs,
+        text: text!,
+      })
+    );
   };
   const deliverPayload = async (
     reply: ReplyPayload,
@@ -222,6 +250,10 @@ export function createMatrixReplyDispatcher(config: {
     // The reply's own event fields ride its first event, not a later chunk.
     const replyContent = { ...resolveMatrixReplyExtraContent(reply), ...additionalContent };
     const extraContent = Object.keys(replyContent).length > 0 ? replyContent : undefined;
+    if (isDuplicateRecentOpenUIText(reply, visibleText, extraContent)) {
+      logVerbose("matrix reply suppressed as duplicate of recent OpenUI card");
+      return accepted.result();
+    }
     const targets = mediaUrls.length > 0 ? mediaUrls : [undefined];
     try {
       for (const [index, mediaUrl] of targets.entries()) {
@@ -345,7 +377,8 @@ export function createMatrixReplyDispatcher(config: {
       const text = resolveVisibleMatrixReplyText(prepared.text);
       if (
         payload.isReasoning ||
-        (!text?.trim() && !resolveSendableOutboundReplyParts(prepared).hasMedia)
+        (!text?.trim() && !resolveSendableOutboundReplyParts(prepared).hasMedia) ||
+        isDuplicateRecentOpenUIText(prepared, text, resolveMatrixReplyExtraContent(prepared))
       ) {
         return null;
       }
@@ -449,6 +482,11 @@ export function createMatrixReplyDispatcher(config: {
           payload.replyToTag ||
           payload.replyToCurrent) &&
         normalizeOptionalString(payload.replyToId) !== draftController.currentReplyToId();
+      const isDuplicateCardReply = isDuplicateRecentOpenUIText(
+        payload,
+        resolveVisibleMatrixReplyText(payloadText),
+        resolveMatrixReplyExtraContent(payload),
+      );
       let retainedDraftDelivery: MatrixReplyDeliveryResult | undefined;
       let deliveryResult: MatrixReplyDeliveryResult | undefined;
       try {
@@ -461,6 +499,7 @@ export function createMatrixReplyDispatcher(config: {
             ? {
                 buildFinalEdit: () =>
                   payloadText?.trim() &&
+                  !isDuplicateCardReply &&
                   !payload.isError &&
                   !payloadReplyMismatch &&
                   !publication &&
@@ -533,6 +572,7 @@ export function createMatrixReplyDispatcher(config: {
             : undefined,
           deliverNormally: async (normalPayload) => {
             if (
+              !isDuplicateCardReply &&
               settlesPreview &&
               !previewLifecycle.previewFinalized &&
               (hasMedia ||
