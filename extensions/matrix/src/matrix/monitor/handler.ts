@@ -45,6 +45,7 @@ import { loadMatrixSendModule } from "./handler-runtime.js";
 import { createMatrixHandlerState } from "./handler-state.js";
 import type { MatrixHandlerRuntimeConfig, MatrixMonitorHandlerParams } from "./handler-types.js";
 import { resolveMatrixLocation, type MatrixLocationPayload } from "./location.js";
+import { createRecentOpenUICardTracker, recordSelfSentOpenUICard } from "./openui-card-dedupe.js";
 import { createRoomHistoryTracker } from "./room-history.js";
 import type { MatrixRawEvent } from "./types.js";
 import { EventType } from "./types.js";
@@ -105,6 +106,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
     logVerboseMessage,
   });
   const roomHistoryTracker = createRoomHistoryTracker();
+  const recentOpenUICards = createRecentOpenUICardTracker();
   const roomIngressQueue = new KeyedAsyncQueue();
   const sharedDmContextNoticeRooms = new Set<string>();
   const threadNotCanonicalNotices = new Set<string>();
@@ -115,6 +117,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
     lifecycle: ChannelIngressMonitorLifecycle,
   ) => {
     const eventId = typeof event.event_id === "string" ? event.event_id.trim() : "";
+    const turnStartedAtMs = Date.now();
     let draftControllerRef: Awaited<ReturnType<typeof createMatrixDraftController>> | undefined;
     try {
       const eventType = event.type;
@@ -157,6 +160,13 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
       const readIngressPrefix = async () => {
         const selfUserId = await client.getUserId();
         if (senderId === selfUserId) {
+          recordSelfSentOpenUICard(recentOpenUICards, {
+            roomId,
+            content:
+              event.content && typeof event.content === "object"
+                ? (event.content as Record<string, unknown>)
+                : undefined,
+          });
           return undefined;
         }
         const content = resolveMatrixCurrentContent(event.content as LocationMessageEventContent);
@@ -424,6 +434,8 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         accountId: _route.accountId,
         mediaLocalRoots,
         durableProjection,
+        recentOpenUICards,
+        turnStartedAtMs,
         logVerboseMessage,
       });
       const { deliverReply, onReplyError, turnDispatcherOptions } = replyDispatcher;
