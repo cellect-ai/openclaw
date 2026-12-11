@@ -73,7 +73,7 @@ import * as replyRunState from "./reply-operation-run-state.js";
 import { bindReplyOperationTyping } from "./reply-run-typing.js";
 import { enqueueReplySourceAdmission } from "./reply-source-admission.js";
 import { bindReplySourceToFollowup, retireUnadoptedReplySource } from "./reply-source-binding.js";
-import { prepareReplyRunToolAuthority } from "./reply-tool-authority.js";
+import { prepareReplyRunToolAuthority, prepareReplyToolAuthority } from "./reply-tool-authority.js";
 import { runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission-lifecycle.js";
 import { resolveReplyTurnKind } from "./reply-turn-kind.js";
 import { createReplyTurnRotationEvidence } from "./reply-turn-rotation.js";
@@ -238,9 +238,28 @@ export async function runReplyAgent(
     const activeReplyOperation = controllerInput.mailbox.owner.active;
     const steeringRequesterMismatch =
       isActiveSteer && hasReplySteeringRequesterMismatch(followupRun, activeReplyOperation);
+    let steeringToolAuthorityMismatch = false;
+    if (
+      isActiveSteer &&
+      !steeringRequesterMismatch &&
+      messageInjectionDisposition === "none" &&
+      followupRun.messageId &&
+      getGlobalHookRunner()?.hasHooks("before_steer") &&
+      activeReplyOperation?.toolAuthorityFingerprint
+    ) {
+      const incomingAuthority = prepareReplyToolAuthority(followupRun);
+      try {
+        const incomingFingerprint = await incomingAuthority.fingerprintAsync();
+        steeringToolAuthorityMismatch =
+          incomingFingerprint !== activeReplyOperation.toolAuthorityFingerprint;
+      } finally {
+        incomingAuthority.close();
+      }
+    }
     const pluginQueuesSteer =
       isActiveSteer &&
       !steeringRequesterMismatch &&
+      !steeringToolAuthorityMismatch &&
       messageInjectionDisposition === "none" &&
       (await askPluginsToQueueSteer({ sessionCtx, sessionKey, messageId: followupRun.messageId }));
     const collaborationBlocked = messageInjectionDisposition === "collaborative-steering-disabled";
