@@ -1,0 +1,86 @@
+# syntax=docker/dockerfile:1.7
+# Thin Cellect runtime overlay on top of an unmodified upstream OpenClaw image.
+#
+# Build upstream once (without installing Playwright into /home/node):
+#   DOCKER_BUILDKIT=1 docker build -f Dockerfile \
+#     --build-arg GIT_COMMIT=<full-sha> \
+#     --build-arg OPENCLAW_BUILD_TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ) \
+#     --build-arg OPENCLAW_EXTENSIONS=acpx,cellect,cellect-connections,codex,discord,matrix,slack,voice-call \
+#     --build-arg OPENCLAW_INSTALL_BROWSER=0 \
+#     --build-arg OPENCLAW_INSTALL_DOCKER_CLI=1 \
+#     --build-arg OPENCLAW_IMAGE_APT_PACKAGES=postgresql-client \
+#     -t openclaw:upstream-base-<short> .
+#
+# Then layer Cellect's runtime requirements cleanly with zero Dockerfile merge drift:
+#   DOCKER_BUILDKIT=1 docker build -f Dockerfile.cellect \
+#     --build-arg OPENCLAW_BASE_IMAGE=openclaw:upstream-base-<short> \
+#     --build-arg OPENCLAW_INSTALL_BROWSER=1 \
+#     -t openclaw:roll-<short> .
+
+ARG OPENCLAW_BASE_IMAGE=openclaw:upstream-base
+FROM ${OPENCLAW_BASE_IMAGE}
+
+USER root
+
+# Verify patched OS CA bundle and enforce eMudhra distrust across Node, OpenSSL,
+# Chrome for Testing, Google Chrome, Debian Chromium, and Playwright headless-shell.
+RUN dpkg --compare-versions "$(dpkg-query -W -f='${Version}' ca-certificates)" ge 20250419~deb12u2
+
+ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+    SSL_CERT_DIR=/etc/ssl/certs
+
+RUN install -d -m 0755 \
+      /etc/opt/chrome_for_testing/policies/managed \
+      /etc/opt/chrome/policies/managed \
+      /etc/chromium/policies/managed
+COPY --chmod=0644 scripts/docker/chromium-policies/cellect-emudhra-distrust.json /etc/opt/chrome_for_testing/policies/managed/cellect-emudhra-distrust.json
+COPY --chmod=0644 scripts/docker/chromium-policies/cellect-emudhra-distrust.json /etc/opt/chrome/policies/managed/cellect-emudhra-distrust.json
+COPY --chmod=0644 scripts/docker/chromium-policies/cellect-emudhra-distrust.json /etc/chromium/policies/managed/cellect-emudhra-distrust.json
+
+RUN --mount=type=cache,id=openclaw-trixie-apt-cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,id=openclaw-trixie-apt-lists,target=/var/lib/apt,sharing=locked \
+    apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libnss3-tools
+COPY --chmod=0755 scripts/docker/cellect-nss-distrust.sh /usr/local/bin/cellect-nss-distrust
+RUN install -d -m 0755 /etc/cellect /etc/cellect/emudhra-distrust && \
+    node -e 'const fs = require("node:fs"); const { X509Certificate } = require("node:crypto"); JSON.parse(fs.readFileSync(process.argv[1], "utf8")).CADistrustedCertificates.forEach((der, i) => fs.writeFileSync(`/etc/cellect/emudhra-distrust/${String(i).padStart(2, "0")}.pem`, new X509Certificate(Buffer.from(der, "base64")).toString(), { mode: 0o644 }))' \
+      /etc/chromium/policies/managed/cellect-emudhra-distrust.json && \
+    HOME=/root cellect-nss-distrust
+ENV OPENCLAW_NSS_DISTRUST_SEED=/usr/local/bin/cellect-nss-distrust
+
+# Infisical CLI hydrates role-scoped secrets in the Cellect runtime entrypoint.
+ARG INFISICAL_CLI_VERSION=0.43.58
+RUN curl -1sLf 'https://artifacts-cli.infisical.com/setup.deb.sh' | bash && \
+    apt-get install -y --no-install-recommends "infisical=${INFISICAL_CLI_VERSION}" && \
+    apt-get clean && \
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
+
+# Keep Playwright browsers outside the retained /home/node volume so browser
+# upgrades roll forward cleanly on every deploy.
+ARG OPENCLAW_INSTALL_BROWSER="1"
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+RUN --mount=type=cache,id=openclaw-trixie-apt-cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,id=openclaw-trixie-apt-lists,target=/var/lib/apt,sharing=locked \
+    set -eu; \
+    case "${OPENCLAW_INSTALL_BROWSER}" in \
+      ""|0) exit 0 ;; \
+      1|chromium) set -- ;; \
+      headless-shell) set -- --only-shell ;; \
+      *) echo 'OPENCLAW_INSTALL_BROWSER must be empty, 0, 1, chromium, or headless-shell' >&2; exit 1 ;; \
+    esac; \
+    apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xvfb && \
+    mkdir -p "$PLAYWRIGHT_BROWSERS_PATH" && \
+    node /app/node_modules/playwright-core/cli.js install --with-deps "$@" chromium && \
+    chmod -R a+rX,go-w "$PLAYWRIGHT_BROWSERS_PATH" && \
+    install -d -m 0755 -o node -g node /home/node/.cache && \
+    rm -rf /home/node/.cache/ms-playwright && \
+    ln -s "$PLAYWRIGHT_BROWSERS_PATH" /home/node/.cache/ms-playwright
+
+USER node
+
+# Verify unprivileged runtime can read managed Chromium distrust policies and seed NSS.
+RUN for d in /etc/opt/chrome_for_testing /etc/opt/chrome /etc/chromium; do \
+      test -r "$d/policies/managed/cellect-emudhra-distrust.json" || exit 1; \
+    done && \
+    cellect-nss-distrust
