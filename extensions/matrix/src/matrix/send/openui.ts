@@ -6,7 +6,7 @@ import type { MatrixExtraContentFields } from "./types.js";
 /** Fi renders a trusted agent's OpenUI view from this key (threads-kit `OPENUI_CONTENT_KEY`). */
 export const MATRIX_OPENUI_CONTENT_KEY = "com.cellect.openui" as const;
 /** threads-kit `MAX_OPENUI_PROGRAM_LENGTH`: Fi refuses a longer program. */
-const MATRIX_OPENUI_MAX_PROGRAM_LENGTH = 8192;
+const MATRIX_OPENUI_MAX_PROGRAM_LENGTH = 16384;
 // threads-kit `openUIFitsEvent` allows 48,000 bytes for body plus view. This budget covers the
 // whole event, including an edit's fallback copy, and leaves room for E2EE base64 growth
 // (x4/3) under Matrix's 65,536-byte event limit.
