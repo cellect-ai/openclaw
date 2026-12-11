@@ -233,8 +233,8 @@ describe("Matrix sync admission", () => {
       await monitor.waitForIdle();
       expect(delivered).toEqual(["$after-refused"]);
       expect(await queue.listPending()).toMatchObject([
-        { id: "$admitted", attempts: 1 },
-        { id: "$after-admitted" },
+        { id: JSON.stringify([roomId, "$admitted"]), attempts: 1 },
+        { id: JSON.stringify([roomId, "$after-admitted"]) },
       ]);
 
       await monitor.stop();

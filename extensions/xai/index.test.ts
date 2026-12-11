@@ -691,7 +691,10 @@ describe("xai provider plugin", () => {
       payload: { input: "utility request" },
       wrap: (ctx) => registeredProvider.wrapSimpleCompletionStreamFn?.(ctx) ?? ctx.streamFn,
     });
-    expect(captured.payload).toEqual({ input: "utility request" });
+    expect(captured.payload).toEqual({
+      input: "utility request",
+      include: ["reasoning.encrypted_content"],
+    });
     expect(captured.headers).toEqual({
       "X-Existing": "kept",
       "x-delete": null,

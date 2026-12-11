@@ -182,15 +182,24 @@ async function sendSubagentAnnounceDirectlyBound(
         return { delivered: false, path: "none", reason: "source_owner_changed" };
       }
     }
-    // Settlement and private findings bind to the captured requester incarnation,
-    // including a visible continuation after the spawning turn has yielded.
+    // Settlement and private findings bind to the requester chat, and when a
+    // specific incarnation is captured (or active steering is required), to that
+    // exact session incarnation + lifecycle revision.
     const requesterSessionBound =
-      parentOnly ||
+      parentOnly || sourceToolId === "subagent_settle" || agentMediatedCompletion;
+    if (requesterSessionBound && !requesterActivity.sessionId) {
+      return {
+        delivered: false,
+        path: "none",
+        reason: "completion_handoff_unavailable",
+        error: "completion requester session is unavailable",
+      };
+    }
+    const requesterIncarnationBound =
       params.steerActiveRequester === true ||
-      ((sourceToolId === "subagent_settle" || agentMediatedCompletion) &&
-        params.completionRequesterSessionId !== undefined);
+      (requesterSessionBound && params.completionRequesterSessionId !== undefined);
     if (
-      requesterSessionBound &&
+      requesterIncarnationBound &&
       (!params.completionRequesterSessionId ||
         requesterActivity.sessionId !== params.completionRequesterSessionId ||
         requesterEntry?.lifecycleRevision !== params.completionRequesterLifecycleRevision)
@@ -333,13 +342,19 @@ async function sendSubagentAnnounceDirectlyBound(
       if (steer.status === "accepted") {
         return { delivered: true, path: "steered" };
       }
+      if (steer.status === "indeterminate") {
+        // The input was consumed without a confirmed commit; it is never replayed,
+        // even if the source retired after native acceptance.
+        return {
+          delivered: false,
+          path: "steered",
+          disposition: "ambiguous",
+          error: steer.errorMessage,
+        };
+      }
       // Otherwise steering consumed admission; its outcome counts while the owner is current.
       if (!isCompletionDeliveryAllowed()) {
         return { delivered: false, path: "none", reason: "source_owner_changed" };
-      }
-      if (steer.status === "indeterminate") {
-        // The input was consumed without a confirmed commit; it is never replayed.
-        return { delivered: false, path: "steered", error: steer.errorMessage };
       }
       if (!isCompletionAdmissionAllowed()) {
         return { delivered: false, path: "none", reason: "source_owner_changed" };

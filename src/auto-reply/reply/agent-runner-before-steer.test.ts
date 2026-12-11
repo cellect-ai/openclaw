@@ -44,6 +44,8 @@ async function activeRun() {
   const run = createQueueTestRun({ prompt: "also do this", messageId: "$event-1" });
   run.run.agentId = "cellect-fi-admin";
   run.run.sessionKey = KEY;
+  run.run.messageProvider = "matrix";
+  run.originatingChannel = "matrix";
   const delivered: string[] = [];
   const operation = createReplyOperation({
     sessionKey: KEY,
@@ -83,7 +85,12 @@ async function incoming(
     shouldFollowup: false,
     isActive: true,
     typing: createMockTypingController(),
-    sessionCtx: { Provider: "matrix", SessionKey: KEY, MessageSid: run.messageId },
+    sessionCtx: {
+      Provider: "matrix",
+      SessionKey: KEY,
+      MessageSid: run.messageId,
+      SenderId: run.run.senderId,
+    },
     sessionKey: KEY,
     defaultModel: "gpt-test",
     resolvedVerboseLevel: "off",

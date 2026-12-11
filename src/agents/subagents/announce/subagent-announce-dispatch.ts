@@ -31,6 +31,7 @@ export type SubagentAnnounceDeliveryResult = {
   requesterReview?: PreparedSessionRun;
   /** Bounded visible final returned by the direct requester synthesis turn. */
   finalAssistantVisibleText?: string;
+  disposition?: "ambiguous" | "retryable" | "intentional_non_delivery";
   reason?: SubagentAnnounceDeliveryFailureReason;
   error?: string;
   phases?: SubagentAnnounceDispatchPhaseResult[];

@@ -282,6 +282,7 @@ export class XaiRealtimeVoiceBridge
       }
       // Publish the response owner before observers can interrupt its first PCM.
       this.inputResponseStarted = true;
+      this.openInputSpeechItemId = null;
       this.outputResponse = { id: responseId, ended: false };
       // The fence drops a retired response's late terminal, including its buffer
       // cleanup, so the successor must not inherit the predecessor's tool calls.
