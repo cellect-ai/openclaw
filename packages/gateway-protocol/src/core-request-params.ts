@@ -16,6 +16,7 @@ import type {
 } from "./schema/environments.js";
 import type { FiReviewAnnounceParams } from "./schema/fi-review-announce.js";
 import type { FiShadowAnnounceParams } from "./schema/fi-shadow-announce.js";
+import type { FiWatchAnnounceParams } from "./schema/fi-watch-announce.js";
 import type * as HumanMentionsSchema from "./schema/human-mentions.js";
 import type { LogsTailParams } from "./schema/logs-chat.js";
 import type * as PortalSchema from "./schema/portals.js";
@@ -125,4 +126,5 @@ export type GatewayCoreRequestParams = {
   "themes.import": ThemesImportParams;
   "fi.shadow.announce": FiShadowAnnounceParams;
   "fi.review.announce": FiReviewAnnounceParams;
+  "fi.watch.announce": FiWatchAnnounceParams;
 };

@@ -165,6 +165,8 @@ const CORE_GATEWAY_HANDLER_MODULES = {
     import("./fi-shadow-announce.js").then((module) => module.fiShadowAnnounceHandlers),
   "fi-review": () =>
     import("./fi-review-announce.js").then((module) => module.fiReviewAnnounceHandlers),
+  "fi-watch": () =>
+    import("./fi-watch-announce.js").then((module) => module.fiWatchAnnounceHandlers),
   skills: () => import("./skills.js").then((module) => module.skillsHandlers),
   system: () => import("./system.js").then((module) => module.systemHandlers),
   presence: () => import("./presence.js").then((module) => module.presenceHandlers),

@@ -15,6 +15,7 @@ it.each([
   ["talk.voice.preview", "operator.write", { since: "<=2026.9" }],
   ["talk.session.announce", "operator.talk", { since: "<=2026.10" }],
   ["fi.shadow.announce fi.review.announce", "operator.admin", { since: "2026.11" }],
+  ["fi.watch.announce", "operator.admin", { since: "2026.12" }],
   ["skills.categories", "operator.read", { since: "2026.11" }],
   ["projects.rename", "operator.admin", { since: "2026.11" }],
   ["toolUsage.status", "operator.admin", { since: "2026.11" }],

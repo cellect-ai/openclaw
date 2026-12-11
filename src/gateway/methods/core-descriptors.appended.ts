@@ -34,4 +34,6 @@ export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
     "2026.12",
     CONTROL_PLANE_WRITE,
   ],
+  // An agent watch wake's update, posted by the owner's agent (Fi's fwa: receipt).
+  ["fi.watch.announce", "fi-watch", "operator.admin", "2026.12"],
 ] as const satisfies readonly CoreGatewayMethodSpecRow[];

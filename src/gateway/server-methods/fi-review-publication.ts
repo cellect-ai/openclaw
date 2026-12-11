@@ -31,16 +31,24 @@ async function resolveCanonicalThreadId(cfg: OpenClawConfig, accountId: string, 
   }
 }
 
-/** Publish Fi's already frozen report as the bot, without inventing a human Matrix turn. */
+/**
+ * Publish Fi's already frozen report as the bot, without inventing a human Matrix turn.
+ * Personal reviews and agent watch updates each keep their own replay namespace.
+ */
 export async function publishPersonalReviewReport(params: {
   getConfig: () => OpenClawConfig;
   owner: ReviewOwner;
   resultText: string;
+  /** Starts with `retentionIdPrefix`. */
   idempotencyKey: string;
+  retentionIdPrefix: "review:" | "watch:";
   assertOwnerCurrent: () => Promise<void>;
   presentation?: Record<string, unknown>;
   signal?: AbortSignal;
 }) {
+  if (!params.idempotencyKey.startsWith(params.retentionIdPrefix)) {
+    throw new Error("review_publication_key_outside_namespace");
+  }
   const assertActive = () => params.signal?.throwIfAborted();
   const agentId = params.owner.agentId ?? "cellect-fi-user";
   let accountId: string | undefined;
@@ -134,7 +142,7 @@ export async function publishPersonalReviewReport(params: {
     idempotencyKey: params.idempotencyKey,
     deliveryIntentId: params.idempotencyKey,
     completionRetention: {
-      idPrefix: "review:",
+      idPrefix: params.retentionIdPrefix,
       maxAgeMs: 30 * 24 * 60 * 60_000,
       maxEntries: 2_000,
     },
