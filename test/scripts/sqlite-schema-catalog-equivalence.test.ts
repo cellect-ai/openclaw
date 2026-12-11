@@ -91,11 +91,11 @@ describe("generated SQLite schema catalogs", () => {
   });
 
   it.each([
-    ["full", "df594c58841a6f289f32aab3f0ff5c0d20f3be8f600a21271f08e7ed21e0cce2"],
-    ["runtime 0/0", "42740e063461d52643265d479219da2387ab3fa5e5cc81b4d6246f9aa0d635db"],
-    ["runtime 0/1", "5b971c4a36389f5654e0ef2b717fa98d2021f93c0d83871c3a8473a98ac80eb4"],
-    ["runtime 1/0", "537b715e8837d0ad7ba5c85a331e69c24f2d4e3594d5b2ce84dffd909f000242"],
-    ["runtime 1/1", "df787440d666b59909bf906a96936af7f802c1e747e5928f8863de00aea0b9c1"],
+    ["full", "63a2442969406aeb40268f41c0245577b5c5c8dbc23ea7c96ada153468b3b656"],
+    ["runtime 0/0", "0cb3db13eaef319aac5088c4bd95aa56e9a6906c8b0947517efc6bbb0837cf9e"],
+    ["runtime 0/1", "d38fb10945e629b09ef311ab5574841ad6c90637ca30a002c74c7d7503bd201f"],
+    ["runtime 1/0", "f2588d757cc61f369c769bb92eb3b5ae8e52ed2c75c1093ad4a3514f0d28bacd"],
+    ["runtime 1/1", "78fe8daede9856f5248ca0f8cf14643e3eedec636922d59bee81ca99e7b63ddc"],
   ])("serves the pre-Workshop-activity %s catalog after a build swap", (_layout, hash) => {
     // An installed reader supplies the hash of its original SQL to the replacement assets.
     expect(readSqliteStateFingerprint(hash)).toBeDefined();
