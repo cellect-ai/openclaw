@@ -54,6 +54,7 @@ export const fiReviewAnnounceHandlers: GatewayRequestHandlers = {
           owner,
           resultText: owner.presentation?.body ?? params.resultText,
           idempotencyKey: key,
+          retentionIdPrefix: "review:",
           signal,
           assertOwnerCurrent: beforeDelivery,
           ...(owner.presentation ? { presentation: owner.presentation.openUI } : {}),

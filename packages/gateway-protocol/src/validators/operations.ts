@@ -560,3 +560,7 @@ export const validateFiReviewAnnounceParams = createProtocolValidator(
   S.FiReviewAnnounceParamsSchema,
   Checks.isFiReviewAnnounceParams,
 );
+export const validateFiWatchAnnounceParams = createProtocolValidator(
+  S.FiWatchAnnounceParamsSchema,
+  Checks.isFiWatchAnnounceParams,
+);

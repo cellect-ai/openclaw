@@ -1843,6 +1843,11 @@ export function isFiReviewAnnounceParams(
 ): value is import("typebox").Static<
   typeof import("../../schema-modules.js").FiReviewAnnounceParamsSchema
 >;
+export function isFiWatchAnnounceParams(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema-modules.js").FiWatchAnnounceParamsSchema
+>;
 export function isSessionPortalListParams(
   value: unknown,
 ): value is import("typebox").Static<

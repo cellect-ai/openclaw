@@ -26,7 +26,11 @@ export function isPersonalReviewHookSessionKey(sessionKey: string | undefined | 
 // watch with an `fwa:` receipt. A purpose of its own, like a review receipt.
 const WATCH_SESSION =
   /^(?:agent:(?:cellect-fi-user|cellect-fi-admin):)?hook:fi-watch:[a-f0-9]{40}$/i;
-const WATCH_ATTESTATION = /^fwa:[A-Za-z0-9_-]{1,100}:[A-Za-z0-9_-]{43}$/;
+const WATCH_ATTESTATION = /^fwa:([A-Za-z0-9_-]{1,100}):[A-Za-z0-9_-]{43}$/;
+/** The wake job an `fwa:` receipt names; undefined for any other purpose's receipt. */
+export function agentWatchAttestationJobId(value: string): string | undefined {
+  return value.length <= MAX_ATTESTATION_LENGTH ? WATCH_ATTESTATION.exec(value)?.[1] : undefined;
+}
 export function isAgentWatchHookSessionKey(sessionKey: string | undefined | null): boolean {
   return typeof sessionKey === "string" && WATCH_SESSION.test(sessionKey);
 }

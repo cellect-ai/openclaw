@@ -45,4 +45,6 @@ export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
   ["mcp.authStatus", "mcp-auth-status", "operator.read", "2026.11"],
   ["worktrees.sessionOwners", "worktrees", "operator.write", "2026.12"],
   ["chat.videoUpload", "chat", "operator.write", "2026.12", OWN_SESSION_WRITE],
+  // An agent watch wake's update, posted by the owner's agent (Fi's fwa: receipt).
+  ["fi.watch.announce", "fi-watch", "operator.admin", "2026.12"],
 ] as const satisfies readonly CoreGatewayMethodSpecRow[];

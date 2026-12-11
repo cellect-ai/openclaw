@@ -138,4 +138,5 @@ export {
   isCatalogSearchKeywordsParams,
   isFiShadowAnnounceParams,
   isFiReviewAnnounceParams,
+  isFiWatchAnnounceParams,
 } from "./predicates.js";

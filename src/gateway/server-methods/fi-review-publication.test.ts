@@ -63,6 +63,7 @@ function publish() {
     owner,
     resultText: report,
     idempotencyKey: key,
+    retentionIdPrefix: "review:",
     assertOwnerCurrent: current,
   });
 }
@@ -191,6 +192,7 @@ it("publishes a structured review through the durable owner and records its tran
       owner,
       resultText: report,
       idempotencyKey: key,
+      retentionIdPrefix: "review:",
       assertOwnerCurrent: current,
       presentation,
     });
@@ -342,6 +344,7 @@ it("posts an owner's or admin's report with the admin agent's bot into their adm
     owner: { ...owner, agentId: "cellect-fi-admin" },
     resultText: report,
     idempotencyKey: `review:${"b".repeat(64)}`,
+    retentionIdPrefix: "review:",
     assertOwnerCurrent: current,
   }).catch(() => undefined);
   expect(roomRead).toHaveBeenCalledWith(
