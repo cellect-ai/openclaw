@@ -218,7 +218,7 @@ export function createPersonalAgentTools(
             Type.Object(
               {
                 placement: Type.Union([Type.Literal("inline"), Type.Literal("workspace")]),
-                program: Type.String({ minLength: 1, maxLength: 8192 }),
+                program: Type.String({ minLength: 1, maxLength: 16384 }),
               },
               { additionalProperties: false },
             ),

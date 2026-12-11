@@ -39,7 +39,7 @@ describe("splitMatrixOpenUIFence", () => {
     ["two views", `${headline}\n${fenced(program)}\n${fenced(program)}`],
     ["an unterminated view", `${headline}\n\`\`\`openui\n${program}`],
     ["an empty program", `${headline}\n${fenced("  ")}`],
-    ["an oversized program", `${headline}\n${fenced(largeProgram(8193))}`],
+    ["an oversized program", `${headline}\n${fenced(largeProgram(16385))}`],
     ["a nested fence", `${headline}\n${fenced(`${program}\n\`\`\`js`)}`],
     ["an unknown placement", `${headline}\n${fenced(program, "openui sidebar")}`],
     ["a view quoted inside another code block", `~~~md\n${fenced(program)}\n~~~`],
@@ -48,7 +48,11 @@ describe("splitMatrixOpenUIFence", () => {
   });
 
   it("accepts a program at the threads-kit length limit", () => {
-    const max = largeProgram(8192);
+    const deskSized = largeProgram(8200);
+    expect(splitMatrixOpenUIFence(`${headline}\n${fenced(deskSized)}`)?.openUI.program).toBe(
+      deskSized,
+    );
+    const max = largeProgram(16384);
     expect(splitMatrixOpenUIFence(`${headline}\n${fenced(max)}`)?.openUI.program).toBe(max);
   });
 });
@@ -108,7 +112,7 @@ describe("resolveMatrixOpenUIDraftText", () => {
   });
 
   it("keeps ordinary drafts and views that cannot be lifted unchanged", () => {
-    const oversized = `${headline}\n${fenced(largeProgram(9000))}`;
+    const oversized = `${headline}\n${fenced(largeProgram(17000))}`;
     expect(resolveMatrixOpenUIDraftText(headline, { cfg })).toBe(headline);
     expect(resolveMatrixOpenUIDraftText(oversized, { cfg })).toBe(oversized);
   });
