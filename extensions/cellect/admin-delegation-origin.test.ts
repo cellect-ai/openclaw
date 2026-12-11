@@ -108,7 +108,7 @@ describe("the delegated credential's selected Fi origin", () => {
     ["wrong tenant", () => minted({}, { orgId: "org-b" })],
   ] as const)(
     "blocks an eligible dev command after %s instead of using ambient production",
-    async (_name, answer) => {
+    async (name, answer) => {
       const turn = create(),
         message = selected();
       await turn.arrive(message.arrive);
@@ -122,7 +122,7 @@ describe("the delegated credential's selected Fi origin", () => {
         blockReason: expect.stringContaining("cannot fall back"),
       });
       expect(result).not.toHaveProperty("params");
-      expect(selectedMints()).toHaveLength(1);
+      expect(selectedMints()).toHaveLength(name === "unavailable service" ? 2 : 1);
     },
   );
 

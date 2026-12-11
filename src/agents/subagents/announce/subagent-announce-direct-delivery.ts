@@ -342,9 +342,9 @@ async function sendSubagentAnnounceDirectlyBound(
       if (steer.status === "accepted") {
         return { delivered: true, path: "steered" };
       }
-      if (steer.status === "indeterminate") {
-        // The input was consumed without a confirmed commit; it is never replayed,
-        // even if the source retired after native acceptance.
+      if (steer.status === "indeterminate" && params.steerActiveRequester) {
+        // Shadow steering consumed admission without a confirmed commit; it is never
+        // replayed, even if the source retired after native acceptance.
         return {
           delivered: false,
           path: "steered",
@@ -355,6 +355,10 @@ async function sendSubagentAnnounceDirectlyBound(
       // Otherwise steering consumed admission; its outcome counts while the owner is current.
       if (!isCompletionDeliveryAllowed()) {
         return { delivered: false, path: "none", reason: "source_owner_changed" };
+      }
+      if (steer.status === "indeterminate") {
+        // The input was consumed without a confirmed commit; it is never replayed.
+        return { delivered: false, path: "steered", error: steer.errorMessage };
       }
       if (!isCompletionAdmissionAllowed()) {
         return { delivered: false, path: "none", reason: "source_owner_changed" };

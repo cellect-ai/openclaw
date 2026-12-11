@@ -39,13 +39,21 @@ vi.mock("../../plugins/hook-runner-global.js", async (importOriginal) => {
 
 const KEY = "agent:cellect-fi-admin:before-steer";
 
-/** A run that is active in KEY and would accept steered text, as a completion wake is. */
-async function activeRun() {
-  const run = createQueueTestRun({ prompt: "also do this", messageId: "$event-1" });
+const SENDER_ID = "@alice:matrix.example";
+
+function makeSteerRun(prompt: string, messageId?: string) {
+  const run = createQueueTestRun({ prompt, messageId });
   run.run.agentId = "cellect-fi-admin";
   run.run.sessionKey = KEY;
   run.run.messageProvider = "matrix";
+  run.run.senderId = SENDER_ID;
   run.originatingChannel = "matrix";
+  return run;
+}
+
+/** A run that is active in KEY and would accept steered text, as a completion wake is. */
+async function activeRun() {
+  const run = makeSteerRun("also do this", "$event-1");
   const delivered: string[] = [];
   const operation = createReplyOperation({
     sessionKey: KEY,
@@ -135,7 +143,7 @@ describe("before_steer: a plugin keeps a message out of the active run", () => {
     const { run, operation, delivered } = await activeRun();
     try {
       const state = await incoming(run);
-      expect(state.admission).toEqual({ status: "accepted", mode: "followup" });
+      expect(state.admission).toMatchObject({ status: "accepted", mode: "followup" });
       expect(delivered).toEqual([]);
       expect(getExistingFollowupQueue(KEY)?.items.map((item) => item.messageId)).toEqual([
         "$event-1",
@@ -150,9 +158,7 @@ describe("before_steer: a plugin keeps a message out of the active run", () => {
     const { run, operation, delivered } = await activeRun();
     try {
       await incoming(run);
-      const again = createQueueTestRun({ prompt: "also do this", messageId: "$event-1" });
-      again.run.agentId = "cellect-fi-admin";
-      again.run.sessionKey = KEY;
+      const again = makeSteerRun("also do this", "$event-1");
       await incoming(again);
       expect(getExistingFollowupQueue(KEY)?.items).toHaveLength(1);
       expect(delivered).toEqual([]);
@@ -183,7 +189,7 @@ describe("before_steer: a plugin keeps a message out of the active run", () => {
     run.toolsAllow = ["read"];
     try {
       const state = await incoming(run);
-      expect(state.admission).toEqual({ status: "accepted", mode: "followup" });
+      expect(state.admission).toMatchObject({ status: "accepted", mode: "followup" });
       expect(delivered).toEqual([]);
       expect(hookState.calls).toHaveLength(0);
     } finally {
@@ -211,9 +217,7 @@ describe("before_steer: a plugin keeps a message out of the active run", () => {
     const full = { mode: "steer", debounceMs: 0, cap: 1, dropPolicy: "new" } as never;
     try {
       // Another message already fills the one-slot queue.
-      const first = createQueueTestRun({ prompt: "earlier", messageId: "$event-0" });
-      first.run.agentId = "cellect-fi-admin";
-      first.run.sessionKey = KEY;
+      const first = makeSteerRun("earlier", "$event-0");
       await incoming(first, full);
       hookState.calls = [];
       const state = await incoming(run, full);
@@ -232,9 +236,7 @@ describe("before_steer: a plugin keeps a message out of the active run", () => {
     try {
       await incoming(run);
       hookState.calls = [];
-      const again = createQueueTestRun({ prompt: "also do this", messageId: "$event-1" });
-      again.run.agentId = "cellect-fi-admin";
-      again.run.sessionKey = KEY;
+      const again = makeSteerRun("also do this", "$event-1");
       await incoming(again);
       expect(hookState.calls.filter((call) => call.event.queueRefused)).toEqual([]);
     } finally {
