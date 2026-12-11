@@ -877,3 +877,129 @@ describe("redactMessageMatrix", () => {
   });
 });
 /* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
+
+describe("Matrix OpenUI replies", () => {
+  const headline = "Two lanes need you today. The lender call moved to Thursday.";
+  const viewProgram = (length: number) => {
+    const head = 'root = View("Desk briefing", [Paragraph("';
+    const tail = '")])';
+    return head + "x".repeat(length - head.length - tail.length) + tail;
+  };
+  const program = viewProgram(8000);
+  const fence = (body: string) => ["```openui workspace", body, "```"].join("\n");
+  const view = (body = program) => ({ version: 1, placement: "workspace", program: body });
+  const eventBytes = (content: Record<string, unknown>) =>
+    Buffer.byteLength(JSON.stringify(content), "utf8");
+  const sentContents = () =>
+    sendMessage.mock.calls.map(([, content], index) =>
+      requireRecord(content, `sent content ${index}`),
+    );
+
+  beforeEach(() => {
+    resolveTextChunkLimitMock.mockReturnValue(4000);
+    chunkMarkdownTextWithModeMock.mockImplementation(splitTextAtLimit);
+  });
+
+  it("sends a headline and an 8K view as one event carrying the whole program", async () => {
+    await send(`${headline}\n\n${fence(program)}`);
+
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    const content = sentContent();
+    expect(content.body).toBe(headline);
+    expect(content.formatted_body).not.toContain("openui");
+    expect(content["com.cellect.openui"]).toEqual(view());
+    expect(eventBytes(content)).toBeLessThan(40_000);
+  });
+
+  it("keeps the view whole on the first event when the remaining text is chunked", async () => {
+    const tail = "More context follows. ".repeat(220);
+    await send(`${headline}\n\n${fence(program)}\n\n${tail}`);
+
+    const contents = sentContents();
+    expect(contents.length).toBeGreaterThan(1);
+    expect(contents[0]?.["com.cellect.openui"]).toEqual(view());
+    expect(String(contents[0]?.body)).toMatch(/^Two lanes need you today\./u);
+    for (const content of contents.slice(1)) {
+      expect(content).not.toHaveProperty("com.cellect.openui");
+    }
+    for (const content of contents) {
+      expect(String(content.body)).not.toContain("```openui");
+      expect(String(content.body)).not.toContain('Paragraph("');
+      expect(eventBytes(content)).toBeLessThan(40_000);
+    }
+  });
+
+  it("falls back to ordinary chunked text when the program is too large to lift", async () => {
+    const oversized = viewProgram(9000);
+    await send(`${headline}\n\n${fence(oversized)}`);
+
+    const contents = sentContents();
+    expect(contents.length).toBeGreaterThan(1);
+    expect(contents.some((content) => "com.cellect.openui" in content)).toBe(false);
+    expect(contents.map((content) => String(content.body)).join("")).toContain("x".repeat(4000));
+  });
+
+  it("does not attach a second view beside a host-verified one", async () => {
+    const verified = view('root = View("Scheduled briefing", [])');
+    await send(`${headline}\n\n${fence('root = View("Live", [])')}`, {
+      extraContent: { "com.cellect.openui": verified },
+    });
+
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(sentContent()["com.cellect.openui"]).toBe(verified);
+    expect(String(sentContent().body)).toContain("```openui");
+  });
+
+  it("puts the view in an edit's replacement only, once", async () => {
+    await edit(`${headline}\n\n${fence(program)}`, { includeMentions: false });
+
+    const content = sentContent();
+    expect(content.body).toBe(`* ${headline}`);
+    expect(content).not.toHaveProperty("com.cellect.openui");
+    expect(newContent(content).body).toBe(headline);
+    expect(newContent(content)["com.cellect.openui"]).toEqual(view());
+    expect(eventBytes(content)).toBeLessThan(40_000);
+  });
+
+  it("streams only the headline and attaches the view on the final edit", async () => {
+    vi.useFakeTimers();
+    const stream = createMatrixDraftStream({ roomId: "!room:example", client, cfg: {} });
+    try {
+      const full = `${headline}\n\n${fence(program)}`;
+      for (const cut of [headline.length + 20, 2000, 6000, full.length - 2]) {
+        stream.update(full.slice(0, cut));
+        await stream.flush();
+      }
+      stream.update(full);
+      await stream.flush();
+
+      const drafts = sentContents();
+      expect(drafts).toHaveLength(1);
+      expect(drafts[0]?.body).toBe(headline);
+      expect(drafts[0]).not.toHaveProperty("com.cellect.openui");
+      expect(stream.mustDeliverFinalNormally()).toBe(false);
+      expect(stream.matchesPreparedText(full)).toBe(false);
+
+      await editMessageMatrix("room:!room:example", stream.eventId()!, full, {
+        client,
+        cfg: {},
+        includeMentions: false,
+        streamPhase: "answer",
+      });
+      const final = sentContent(1);
+      expect(final["m.relates_to"]).toEqual({ rel_type: "m.replace", event_id: "$evt1" });
+      expect(newContent(final)["com.cellect.openui"]).toEqual(view());
+      expect(newContent(final)).not.toHaveProperty("org.matrix.msc4357.live");
+      expect(
+        sentContents().filter(
+          (content) =>
+            "com.cellect.openui" in content ||
+            "com.cellect.openui" in requireRecord(content["m.new_content"] ?? {}, "replacement"),
+        ),
+      ).toHaveLength(1);
+    } finally {
+      await stream.discardPending();
+      vi.useRealTimers();
+    }
+  });
+});

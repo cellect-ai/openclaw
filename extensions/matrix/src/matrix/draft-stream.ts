@@ -2,6 +2,7 @@ import { createFinalizableDraftLifecycle } from "openclaw/plugin-sdk/channel-out
 import type { CoreConfig } from "../types.js";
 import type { MatrixClient } from "./sdk.js";
 import { editMessageMatrix, prepareMatrixSingleText, sendSingleTextMessageMatrix } from "./send.js";
+import { resolveMatrixOpenUIDraftText } from "./send/openui.js";
 import { MsgType, type MatrixStreamPhase } from "./send/types.js";
 
 const DEFAULT_THROTTLE_MS = 1000;
@@ -48,7 +49,8 @@ export function createMatrixDraftStream(params: {
     // Capture before the first await. A newer throttled update may change the
     // pending phase while this send is in flight, but it must not relabel this frame.
     const streamPhase = pendingPhase;
-    const trimmed = text.trimEnd();
+    // A draft never shows an OpenUI program; the final edit attaches the view once.
+    const trimmed = resolveMatrixOpenUIDraftText(text, { cfg, accountId }).trimEnd();
     if (!trimmed.trim()) {
       return false;
     }

@@ -127,6 +127,14 @@ describe("matrixOutbound cfg threading", () => {
     expect(chunkTextForOutbound("😀😀", 1.5)).toEqual(["😀", "😀"]);
   });
 
+  it("hands a reply with one OpenUI view to the Matrix send whole", () => {
+    const chunker = matrixOutbound.chunker!;
+    const view = `Ready.\n\`\`\`openui\nroot = View("${"x".repeat(60)}")\n\`\`\``;
+    expect(chunker(view, 20)).toEqual([view]);
+    const unterminated = "Ready.\n```openui\nroot = View(";
+    expect(chunker(unterminated, 20).length).toBeGreaterThan(1);
+  });
+
   it("preserves Matrix compatibility behavior", () => {
     expect(chunkTextForOutbound("", 5)).toEqual([""]);
     expect(chunkTextForOutbound("", 0.5)).toEqual([""]);

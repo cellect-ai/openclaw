@@ -31,6 +31,7 @@ import {
   sendMessageMatrix,
   sendPollMatrix,
 } from "./matrix/send.js";
+import { splitMatrixOpenUIFence } from "./matrix/send/openui.js";
 import {
   MATRIX_REPLY_TO_TRIGGER_CONTENT_KEY,
   MATRIX_STREAM_PHASE_CONTENT_KEY,
@@ -324,7 +325,10 @@ async function sendMatrixOutbound(
 
 export const matrixOutbound: ChannelOutboundAdapter = {
   deliveryMode: "direct",
-  chunker: (text, limit) => chunkMarkdownTextWithMode(text, limit, "length"),
+  // A reply with an OpenUI view stays whole; the Matrix send lifts the view and
+  // chunks only the remaining text, or chunks all of it when the view cannot be lifted.
+  chunker: (text, limit) =>
+    splitMatrixOpenUIFence(text) ? [text] : chunkMarkdownTextWithMode(text, limit, "length"),
   chunkerMode: "markdown",
   textChunkLimit: 4000,
   presentationCapabilities: matrixPresentationCapabilities,
