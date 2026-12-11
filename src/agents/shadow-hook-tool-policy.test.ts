@@ -4,6 +4,7 @@ import { applyEmbeddedAttemptToolsAllow } from "./embedded-agent-runner/run/atte
 import {
   SHADOW_HOOK_TOOL_ALLOWLIST,
   REVIEW_HOOK_TOOL_ALLOWLIST,
+  WATCH_HOOK_TOOL_ALLOWLIST,
   capBackgroundHookToolsAllow,
   capShadowHookToolsAllow,
   shadowHookRunParams,
@@ -74,6 +75,26 @@ describe("Fi shadow hook tool cap", () => {
       disableToolSearch: true,
       forceCodeModeTools: false,
     });
+  });
+  it("caps watch wakes on either tier to the operation tool alone", () => {
+    const bare = `hook:fi-watch:${"c".repeat(40)}`;
+    for (const session of [
+      bare,
+      `agent:cellect-fi-user:${bare}`,
+      `agent:cellect-fi-admin:${bare}`,
+    ]) {
+      expect(capBackgroundHookToolsAllow([session], ["*"])).toEqual([...WATCH_HOOK_TOOL_ALLOWLIST]);
+      expect(
+        shadowHookRunParams(session, {
+          toolsAllow: ["*"],
+          toolExecutionAllow: ["exec", "message"],
+        }),
+      ).toMatchObject({
+        toolsAllow: ["cellect_operation"],
+        toolExecutionAllow: [],
+        disableMessageTool: true,
+      });
+    }
   });
   it("cuts any request to the two shadow tools", () => {
     expect(capShadowHookToolsAllow(undefined)).toEqual([...SHADOW_HOOK_TOOL_ALLOWLIST]);

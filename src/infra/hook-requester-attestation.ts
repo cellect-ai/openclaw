@@ -22,10 +22,22 @@ const REVIEW_ATTESTATION = /^pra:[A-Za-z0-9_-]{1,100}:[A-Za-z0-9_-]{43}$/;
 export function isPersonalReviewHookSessionKey(sessionKey: string | undefined | null): boolean {
   return typeof sessionKey === "string" && REVIEW_SESSION.test(sessionKey);
 }
+// Agent watch wakes: Fi wakes the watch owner's own tier for one work-item
+// watch with an `fwa:` receipt. A purpose of its own, like a review receipt.
+const WATCH_SESSION =
+  /^(?:agent:(?:cellect-fi-user|cellect-fi-admin):)?hook:fi-watch:[a-f0-9]{40}$/i;
+const WATCH_ATTESTATION = /^fwa:[A-Za-z0-9_-]{1,100}:[A-Za-z0-9_-]{43}$/;
+export function isAgentWatchHookSessionKey(sessionKey: string | undefined | null): boolean {
+  return typeof sessionKey === "string" && WATCH_SESSION.test(sessionKey);
+}
+/** Review and watch runs name the Fi tier they run on; any other agent is refused. */
+function isTieredHookSessionKey(sessionKey: string | undefined | null): boolean {
+  return isPersonalReviewHookSessionKey(sessionKey) || isAgentWatchHookSessionKey(sessionKey);
+}
 export function isAttestedBackgroundHookSessionKey(sessionKey: string | undefined | null): boolean {
   return (
     isShadowHookSessionKey(sessionKey) ||
-    isPersonalReviewHookSessionKey(sessionKey) ||
+    isTieredHookSessionKey(sessionKey) ||
     isGuestHookSessionKey(sessionKey)
   );
 }
@@ -52,7 +64,10 @@ export function isShadowHookSessionKey(sessionKey: string | undefined | null): b
 export function parseHookRequesterAttestation(value: unknown): string | undefined {
   return typeof value === "string" &&
     value.length <= MAX_ATTESTATION_LENGTH &&
-    (ATTESTATION.test(value) || REVIEW_ATTESTATION.test(value) || GUEST_ATTESTATION.test(value))
+    (ATTESTATION.test(value) ||
+      REVIEW_ATTESTATION.test(value) ||
+      WATCH_ATTESTATION.test(value) ||
+      GUEST_ATTESTATION.test(value))
     ? value
     : undefined;
 }
@@ -64,6 +79,9 @@ function attestationPurposeMatches(
 ): boolean {
   if (isPersonalReviewHookSessionKey(sessionKey)) {
     return REVIEW_ATTESTATION.test(receipt);
+  }
+  if (isAgentWatchHookSessionKey(sessionKey)) {
+    return WATCH_ATTESTATION.test(receipt);
   }
   if (isGuestHookSessionKey(sessionKey)) {
     return GUEST_ATTESTATION.test(receipt);
@@ -86,7 +104,7 @@ export function hookRequesterScopeAllowed(
   return Boolean(
     receipt &&
     attestationPurposeMatches(sessionKey, receipt) &&
-    (!isPersonalReviewHookSessionKey(sessionKey) ||
+    (!isTieredHookSessionKey(sessionKey) ||
       (REVIEW_AGENT_IDS.includes(value.effectiveAgentId) &&
         reviewKeyAgentMatches(sessionKey, value.effectiveAgentId))),
   );
@@ -157,18 +175,20 @@ export function normalizeHookRequesterAttestation(
       },
     };
   }
-  if (isPersonalReviewHookSessionKey(sessionKey)) {
+  if (isTieredHookSessionKey(sessionKey)) {
+    const review = isPersonalReviewHookSessionKey(sessionKey);
+    const namespace = review ? "hook:fi-review:" : "hook:fi-watch:";
     const knob = shadowHookDeliveryKnob(payload);
     if (knob) {
-      return { ok: false, error: `${knob} is not accepted on a hook:fi-review: session` };
+      return { ok: false, error: `${knob} is not accepted on a ${namespace} session` };
     }
     if (raw === undefined) {
-      return { ok: false, error: "requesterAttestation is required on a hook:fi-review: session" };
+      return { ok: false, error: `requesterAttestation is required on a ${namespace} session` };
     }
     if (
       typeof raw !== "string" ||
       raw.length > MAX_ATTESTATION_LENGTH ||
-      !REVIEW_ATTESTATION.test(raw)
+      !(review ? REVIEW_ATTESTATION : WATCH_ATTESTATION).test(raw)
     ) {
       return { ok: false, error: "requesterAttestation is malformed" };
     }
@@ -214,7 +234,7 @@ export function normalizeHookRequesterAttestation(
     return {
       ok: false,
       error:
-        "requesterAttestation is only accepted on a hook:fi-shadow:, hook:fi-review: or hook:fi-guest: session",
+        "requesterAttestation is only accepted on a hook:fi-shadow:, hook:fi-review:, hook:fi-watch: or hook:fi-guest: session",
     };
   }
   const attestation = parseHookRequesterAttestation(raw);

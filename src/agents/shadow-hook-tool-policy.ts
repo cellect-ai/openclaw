@@ -7,6 +7,7 @@
 // request is honoured, a wider one (including `*` or a group) is cut down.
 
 import {
+  isAgentWatchHookSessionKey,
   isShadowHookSessionKey,
   isAttestedBackgroundHookSessionKey,
   isGuestHookSessionKey,
@@ -40,6 +41,9 @@ const ADMIN_REVIEW_HOOK_TOOL_ALLOWLIST: readonly string[] = [
   "fi_workbook",
 ];
 
+/** A watch wake reads and records its one watch through Fi's operation tool, on the watch's own token. */
+export const WATCH_HOOK_TOOL_ALLOWLIST: readonly string[] = ["cellect_operation"];
+
 /** A guest turn reaches the outside person's own data through one requester-bound API tool. */
 export const GUEST_HOOK_TOOL_ALLOWLIST: readonly string[] = ["access_api", "guest_api"];
 
@@ -68,9 +72,11 @@ export function capBackgroundHookToolsAllow(
       ? adminReview
         ? ADMIN_REVIEW_HOOK_TOOL_ALLOWLIST
         : REVIEW_HOOK_TOOL_ALLOWLIST
-      : isGuestHookSessionKey(key)
-        ? GUEST_HOOK_TOOL_ALLOWLIST
-        : capShadowHookToolsAllow(undefined, key),
+      : isAgentWatchHookSessionKey(key)
+        ? WATCH_HOOK_TOOL_ALLOWLIST
+        : isGuestHookSessionKey(key)
+          ? GUEST_HOOK_TOOL_ALLOWLIST
+          : capShadowHookToolsAllow(undefined, key),
   );
   const allow = (purposes[0] ?? SHADOW_HOOK_TOOL_ALLOWLIST).filter((tool) =>
     purposes.every((scope) => scope.includes(tool)),
