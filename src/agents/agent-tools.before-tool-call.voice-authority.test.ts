@@ -3,6 +3,7 @@
  * before_tool_call wrapper decides whether the tool body runs.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { onTrustedToolExecutionEvent } from "../infra/diagnostic-events.js";
 import { resetGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import {
   authorizeClientVoiceConfirmation,
@@ -94,37 +95,51 @@ describe("spoken confirmation authority reaches the final tool effect", () => {
     const runId = "run-code-mode";
     bindVoiceRuns([runId]);
     const ctx = { runId, agentId: "main", sessionKey: "agent:main:voice" };
-    const executeScript = vi.fn().mockResolvedValue({ content: [], details: { sessions: [] } });
-    const script = wrapToolWithBeforeToolCallHook(
-      markCodeModeControlTool({
-        name: "exec",
-        label: "Code Mode",
-        description: "Run a Code Mode script",
-        parameters: { type: "object", properties: {} },
-        execute: executeScript,
-      }),
-      ctx,
-    );
-    const result = await script.execute("script-1", {
-      code: "const x = await sessions_list({}); return x;",
+    const startedEvents: Array<{ toolCallId?: string; mutatingAction?: boolean }> = [];
+    const unsubscribe = onTrustedToolExecutionEvent((event) => {
+      if (event.type === "tool.execution.started" && event.runId === runId) {
+        startedEvents.push({ toolCallId: event.toolCallId, mutatingAction: event.mutatingAction });
+      }
     });
-    expect(result.details).toEqual({ sessions: [] });
-    expect(executeScript).toHaveBeenCalledOnce();
+    try {
+      const executeScript = vi.fn().mockResolvedValue({ content: [], details: { sessions: [] } });
+      const script = wrapToolWithBeforeToolCallHook(
+        markCodeModeControlTool({
+          name: "exec",
+          label: "Code Mode",
+          description: "Run a Code Mode script",
+          parameters: { type: "object", properties: {} },
+          execute: executeScript,
+        }),
+        ctx,
+      );
+      const result = await script.execute("script-1", {
+        code: "const x = await sessions_list({}); return x;",
+      });
+      expect(result.details).toEqual({ sessions: [] });
+      expect(executeScript).toHaveBeenCalledOnce();
 
-    const executeShell = vi.fn().mockResolvedValue({ content: [], details: { ok: true } });
-    const shell = wrapToolWithBeforeToolCallHook(
-      {
-        name: "exec",
-        label: "Shell",
-        description: "Run a shell command",
-        parameters: { type: "object", properties: {} },
-        execute: executeShell,
-      },
-      ctx,
-    );
-    const ran = await shell.execute("shell-1", { command: "touch voice-confirmation-marker" });
-    expect(ran.details).toEqual({ ok: true });
-    expect(executeShell).toHaveBeenCalledOnce();
+      const executeShell = vi.fn().mockResolvedValue({ content: [], details: { ok: true } });
+      const shell = wrapToolWithBeforeToolCallHook(
+        {
+          name: "exec",
+          label: "Shell",
+          description: "Run a shell command",
+          parameters: { type: "object", properties: {} },
+          execute: executeShell,
+        },
+        ctx,
+      );
+      const ran = await shell.execute("shell-1", { command: "touch voice-confirmation-marker" });
+      expect(ran.details).toEqual({ ok: true });
+      expect(executeShell).toHaveBeenCalledOnce();
+      expect(startedEvents).toEqual([
+        { toolCallId: "script-1", mutatingAction: false },
+        { toolCallId: "shell-1", mutatingAction: true },
+      ]);
+    } finally {
+      unsubscribe();
+    }
   });
 
   it("lets only the run that bound a challenge reused across runs execute", async () => {

@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
-import { ClientVoiceMutationDigestOwner } from "./client-voice-mutation-digest-owner.js";
+import {
+  ClientVoiceMutationDigestOwner,
+  formatMutationDigest,
+} from "./client-voice-mutation-digest-owner.js";
 
 const flushMicrotasks = () => vi.advanceTimersByTimeAsync(0);
 
@@ -296,5 +299,32 @@ describe("client voice mutation digest owner", () => {
     expect(attempts[2]?.context).toBe(3);
     attempts[2]?.completion.resolve(true);
     await flushMicrotasks();
+  });
+
+  it("omits opaque shell tools from formatted mutation digests while preserving real mutations", () => {
+    const shellEffects = ["exec", "bash", "sandbox_exec", "gateway_exec", "node_exec"].map(
+      (toolName, index) => ({
+        runId: "run-1",
+        toolCallId: `shell-${index}`,
+        toolName,
+        startedAt: index,
+        status: "succeeded" as const,
+        finishedAt: index + 1,
+      }),
+    );
+    expect(formatMutationDigest(shellEffects)).toBeUndefined();
+    expect(
+      formatMutationDigest([
+        ...shellEffects,
+        {
+          runId: "run-1",
+          toolCallId: "msg-1",
+          toolName: "message",
+          startedAt: 10,
+          status: "succeeded",
+          finishedAt: 11,
+        },
+      ]),
+    ).toBe("Voice call changes\n- message: succeeded");
   });
 });

@@ -4,6 +4,10 @@ import { buildToolMutationState } from "../agents/tool-mutation.js";
 /** Shell on a voice consult has the same authority as shell from a typed message. */
 const VOICE_SHELL_TOOLS = new Set(["bash", "exec", "gateway_exec", "node_exec", "sandbox_exec"]);
 
+export function isVoiceShellTool(toolName: string): boolean {
+  return VOICE_SHELL_TOOLS.has(toolName.trim().toLowerCase());
+}
+
 export function stableToolFingerprint(toolName: string, params: unknown): string {
   const normalize = (value: unknown): unknown => {
     if (Array.isArray(value)) {
