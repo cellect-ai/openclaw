@@ -1,5 +1,6 @@
 import type { OpenClawPluginApi, OpenClawPluginToolContext } from "openclaw/plugin-sdk/core";
 import { registerShadowRequesterIdentity } from "openclaw/plugin-sdk/session-key-runtime";
+import { assertMailWakeResponseClaims } from "./mail-wake-claims.js";
 import { mailWakeDelegationContext } from "./mail-wake-context.js";
 import { projectedMatrixRun } from "./projected-matrix-runs.js";
 import { RECONCILE_FULL_REFRESH_BUDGET } from "./reconciliation-batch.js";
@@ -7,6 +8,7 @@ import { mintedRequesterEmail } from "./requester-proof.js";
 import { postReviewGrant } from "./review-grant-retry.js";
 import { reviewRunAgent, reviewToolAttestation } from "./review-requester.js";
 import { shadowToolAttestation } from "./shadow-requester.js";
+import { watchRunAgent, watchRunClaimed, watchToolAttestation } from "./watch-requester.js";
 import {
   parseMatrixAccountEnvironments,
   rememberWebchatContext,
@@ -364,7 +366,9 @@ export type RequesterIdentity =
   | { channel: "webchat"; appContextToken: string }
   /** A Fi shadow turn: Fi names the member from the attestation it minted. */
   | { channel: "shadow" }
-  | { channel: "personal-agent-review" };
+  | { channel: "personal-agent-review" }
+  /** A Fi agent watch wake: Fi names the owner and the one watch from its `fwa:` receipt. */
+  | { channel: "agent-watch" };
 
 /**
  * The trusted requester of this Fi-user turn, as the channel proved it.
@@ -440,6 +444,29 @@ export async function exchange(
       ...connection,
       baseUrl: connection.baseUrl.replace(/\/+$/, ""),
     };
+  }
+  // A watch wake is background work for one watch: only its own receipt, never
+  // a live requester, room or private conversation, can stand behind it.
+  if (watchRunClaimed(context)) {
+    const watchAttestation = watchToolAttestation(context);
+    const agentId = watchRunAgent(context);
+    if (!watchAttestation || !agentId || options.privateConversation) {
+      throw new Error("This watch wake has no valid Fi watch attestation");
+    }
+    if (agentId === FI_ADMIN_DELEGATION_AGENT_ID && config.adminAgentId.toLowerCase() !== agentId) {
+      throw new Error("This runtime does not run the admin agent this watch wakes");
+    }
+    const delegation = await lookupDelegation(
+      config,
+      { watchAttestation, sessionKey: context.sessionKey ?? "" },
+      { agentId, signal: AbortSignal.timeout(15_000) },
+    );
+    context.assertInvocationCurrent?.();
+    // Only a token Fi marks as a watch wake's: it reaches reads and that watch's verbs, never an ordinary member token.
+    if (!delegation?.fi?.token || delegation.requester?.channel !== "watch") {
+      throw new Error("Fi did not issue a watch-scoped credential for this watch wake");
+    }
+    return { delegation, config, identity: { channel: "agent-watch" } };
   }
   const reviewAttestation = reviewToolAttestation(context);
   if (reviewAttestation) {
@@ -686,75 +713,6 @@ export async function lookupDelegation(
     turn.markBrief();
   }
   return delegation as Delegation;
-}
-
-/** Compatibility check on a token returned by the trusted Fi server, not a
- * signature verifier. Fi still authenticates the signature on every use. A
- * server rollback must not turn a source-bound wake into an ordinary token. */
-function assertMailWakeResponseClaims(
-  delegation: Partial<Delegation>,
-  environment: "dev" | "staging" | "prod" | undefined,
-  agentId: typeof FI_USER_AGENT_ID | typeof FI_ADMIN_DELEGATION_AGENT_ID,
-): void {
-  const refuse = () => {
-    throw new Error("Fi returned no compatible source-bound mail credential");
-  };
-  const token = delegation.fi?.token;
-  if (typeof token !== "string" || token.length > 16384) {
-    return refuse();
-  }
-  const parts = token.split(".");
-  const [encodedHeader, encodedClaims] = parts;
-  if (
-    parts.length !== 3 ||
-    !encodedHeader ||
-    !encodedClaims ||
-    parts.some((part) => !/^[A-Za-z0-9_-]+$/.test(part))
-  ) {
-    return refuse();
-  }
-  let header: Record<string, unknown>, claims: Record<string, unknown>;
-  try {
-    header = JSON.parse(Buffer.from(encodedHeader, "base64url").toString("utf8"));
-    claims = JSON.parse(Buffer.from(encodedClaims, "base64url").toString("utf8"));
-  } catch {
-    return refuse();
-  }
-  const now = Math.floor(Date.now() / 1000);
-  const ttl = agentId === FI_ADMIN_DELEGATION_AGENT_ID ? 600 : 300;
-  if (
-    !header ||
-    Array.isArray(header) ||
-    !claims ||
-    Array.isArray(claims) ||
-    header.alg !== "HS256" ||
-    claims.iss !== "fi-openclaw-user-delegation" ||
-    claims.aud !== "fi-openclaw-user-api" ||
-    claims.wake_session !== true ||
-    typeof claims.wake_message_id !== "string" ||
-    !/^[^\s]{1,512}$/.test(claims.wake_message_id) ||
-    claims.agent_id !== agentId ||
-    claims.org_slug !== delegation.user?.orgSlug ||
-    typeof claims.sub !== "string" ||
-    claims.sub.toLowerCase() !== delegation.user?.email?.trim().toLowerCase() ||
-    !environment ||
-    claims.env !== environment ||
-    typeof claims.cred !== "string" ||
-    !claims.cred.trim() ||
-    !Number.isSafeInteger(claims.exp) ||
-    !Number.isSafeInteger(claims.iat) ||
-    typeof claims.exp !== "number" ||
-    typeof claims.iat !== "number" ||
-    claims.exp <= now ||
-    claims.exp > now + ttl + 30 ||
-    claims.iat > now + 30 ||
-    claims.exp <= claims.iat ||
-    claims.exp - claims.iat > ttl ||
-    typeof delegation.fi?.expiresAt !== "number" ||
-    Math.abs(delegation.fi.expiresAt - claims.exp) > 1
-  ) {
-    return refuse();
-  }
 }
 
 /** How long a Fi without the resolve-only route is remembered, so each turn does not pay a failed call. */

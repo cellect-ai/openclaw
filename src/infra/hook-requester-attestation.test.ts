@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   hookRequesterScopeAllowed,
+  isAgentWatchHookSessionKey,
   isGuestHookSessionKey,
   isShadowHookSessionKey,
   isPersonalReviewHookSessionKey,
@@ -112,6 +113,75 @@ describe("personal review purpose isolation", () => {
       ).ok,
     ).toBe(false);
     expect(normalizeHookRequesterAttestation({}, REVIEW).ok).toBe(false);
+  });
+});
+
+const WATCH = `hook:fi-watch:${"c".repeat(40)}`;
+const WATCH_ATTESTATION = `fwa:job-1:${"C".repeat(43)}`;
+
+describe("agent watch purpose isolation", () => {
+  it("transports a watch receipt only in its exact active watch run", () => {
+    expect(isAgentWatchHookSessionKey(WATCH)).toBe(true);
+    expect(
+      normalizeHookRequesterAttestation({ requesterAttestation: WATCH_ATTESTATION }, WATCH),
+    ).toEqual({ ok: true, value: { requesterAttestation: WATCH_ATTESTATION } });
+    const release = registerHookRequesterAttestation({
+      runId: "watch-1",
+      sessionKey: WATCH,
+      attestation: WATCH_ATTESTATION,
+    });
+    expect(lookupHookRequesterAttestation("watch-1", WATCH)).toBe(WATCH_ATTESTATION);
+    expect(lookupHookRequesterAttestation("watch-1", REVIEW)).toBeUndefined();
+    release();
+    expect(lookupHookRequesterAttestation("watch-1", WATCH)).toBeUndefined();
+  });
+  it("refuses swapped purposes, delivery knobs, a missing receipt and other agents", () => {
+    for (const [effective, allowed] of [
+      ["cellect-fi-user", true],
+      ["cellect-fi-admin", true],
+      ["cellect-main", false],
+    ] as const) {
+      expect(
+        hookRequesterScopeAllowed(
+          { requesterAttestation: WATCH_ATTESTATION, effectiveAgentId: effective },
+          WATCH,
+        ),
+      ).toBe(allowed);
+    }
+    expect(
+      hookRequesterScopeAllowed(
+        { requesterAttestation: WATCH_ATTESTATION, effectiveAgentId: "cellect-fi-admin" },
+        `agent:cellect-fi-user:${WATCH}`,
+      ),
+    ).toBe(false);
+    expect(hookRequesterScopeAllowed({ effectiveAgentId: "cellect-fi-user" }, WATCH)).toBe(false);
+    for (const [sessionKey, requesterAttestation] of [
+      [WATCH, REVIEW_ATTESTATION],
+      [WATCH, ATTESTATION],
+      [REVIEW, WATCH_ATTESTATION],
+      [SHADOW, WATCH_ATTESTATION],
+      [WATCH.replace("hook:", "agent:other:hook:"), WATCH_ATTESTATION],
+    ] as const) {
+      expect(normalizeHookRequesterAttestation({ requesterAttestation }, sessionKey).ok).toBe(
+        false,
+      );
+      registerHookRequesterAttestation({
+        runId: "wrong-watch",
+        sessionKey,
+        attestation: requesterAttestation,
+      });
+      expect(lookupHookRequesterAttestation("wrong-watch", sessionKey)).toBeUndefined();
+    }
+    expect(
+      normalizeHookRequesterAttestation(
+        { requesterAttestation: WATCH_ATTESTATION, channel: "slack" },
+        WATCH,
+      ),
+    ).toEqual({ ok: false, error: "channel is not accepted on a hook:fi-watch: session" });
+    expect(normalizeHookRequesterAttestation({}, WATCH)).toEqual({
+      ok: false,
+      error: "requesterAttestation is required on a hook:fi-watch: session",
+    });
   });
 });
 

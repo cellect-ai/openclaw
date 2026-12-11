@@ -22,7 +22,11 @@ import {
 } from "./admin-action.js";
 import { registerAdminDelegation } from "./admin-delegation.js";
 import { CELLECT_TOOL_HOOK_TIMEOUT_MS } from "./admin-delegation.shared.js";
-import { createAdminOperationTool, MEMBER_OPERATION_FLAVOR } from "./admin-operation-tool.js";
+import {
+  createAdminOperationTool,
+  MEMBER_OPERATION_FLAVOR,
+  WATCH_MEMBER_OPERATION_FLAVOR,
+} from "./admin-operation-tool.js";
 import { projectSlackChannelThread } from "./channel-projection-publisher.js";
 import {
   registerSlackChannelProjection,
@@ -89,6 +93,7 @@ import { reviewRunAgent, reviewRunClaimed, reviewToolAttestation } from "./revie
 import { registerSlackOperatorTurn } from "./slack-operator-turn.js";
 import { registerSourceReplyAuthorization } from "./source-reply-authorization.js";
 import { withDeprecatedToolAliases, withoutDeprecatedAlias } from "./tool-aliases.js";
+import { watchRunAgent, watchRunClaimed, watchToolAttestation } from "./watch-requester.js";
 import { createWorkbookTool } from "./workbook-tool.js";
 import {
   delegatedWorkbookTransport,
@@ -623,6 +628,30 @@ export default definePluginEntry({
                 ),
               ]
             : personal;
+        }
+        // A watch wake reads and records its one watch through Fi's operation
+        // tool on the watch's own token, on the owner's tier; nothing else.
+        if (watchRunClaimed(context)) {
+          if (!watchToolAttestation(context)) {
+            return null;
+          }
+          const admin = watchRunAgent(context) === FI_ADMIN_DELEGATION_AGENT_ID;
+          if (
+            admin &&
+            configFromRuntime(api).adminAgentId.toLowerCase() !== FI_ADMIN_DELEGATION_AGENT_ID
+          ) {
+            return null;
+          }
+          return [
+            withoutDeprecatedAlias(
+              createAdminOperationTool(
+                context,
+                () => undefined,
+                () => exchange(api, context),
+                admin ? undefined : WATCH_MEMBER_OPERATION_FLAVOR,
+              ),
+            ),
+          ];
         }
         // Inbound email is untrusted and the turn reads private data, so a
         // shadow turn only reads Fi as its member: nothing that sends, shares,
