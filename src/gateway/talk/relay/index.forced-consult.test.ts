@@ -652,6 +652,50 @@ describe("talk realtime gateway relay", () => {
     stopRelay({ relaySessionId: session.relaySessionId, connId: "conn-1" });
   });
 
+  it("cancels a checking-backchannel forced consult when the native consult rewrites noisy ASR", async () => {
+    vi.useFakeTimers();
+
+    const { session, captured, events } = await createEventRelay(
+      makeRelayTransport({
+        supportsToolResultContinuation: true,
+        sendUserMessage: vi.fn(),
+        triggerGreeting: vi.fn(),
+        submitToolResult: vi.fn(),
+      }),
+      { controlSource: "delegation" },
+    );
+
+    captured.request?.onTranscript?.("user", "So on 46 calls", true);
+    captured.request?.onEvent?.({
+      direction: "server",
+      type: "response.created",
+      responseId: "response-checking-backchannel-asr",
+    });
+    captured.request?.onTranscript?.("assistant", "Let me check that for you.", true);
+    captured.request?.onToolCall?.({
+      itemId: "native-consult-item",
+      callId: "native-consult-call",
+      name: "openclaw_agent_consult",
+      args: {
+        question: "On 46 Coles (T51), verify whether the Bullani balance letter was received.",
+      },
+    });
+
+    await vi.advanceTimersByTimeAsync(250);
+
+    const consultCalls = eventPayloads(
+      events,
+      (payload) => payload.type === "toolCall" && payload.name === "openclaw_agent_consult",
+    );
+    expect(consultCalls).toHaveLength(1);
+    expect(consultCalls[0]?.forced).toBeUndefined();
+    expect(consultCalls[0]?.args).toEqual({
+      question: "On 46 Coles (T51), verify whether the Bullani balance letter was received.",
+    });
+
+    stopRelay({ relaySessionId: session.relaySessionId, connId: "conn-1" });
+  });
+
   it.each([false, true])(
     "cancels a scheduled checking consult when a newer user transcript arrives (final=%s)",
     async (final) => {

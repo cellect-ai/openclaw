@@ -250,11 +250,13 @@ export function createRealtimeVoiceForcedConsultCoordinator<TContext = unknown>(
     ): RealtimeVoiceForcedConsultNativeMatch<TContext> {
       const question = readRealtimeVoiceConsultQuestion(args);
       recordRecentNativeConsult(question);
-      // Native calls win over scheduled forced calls when they match a pending
-      // question; the pending timer is cleared and the handle remains for dedupe.
-      const pending = [...state.values()].findLast(
-        (candidate) => candidate.pending && matchesQuestion(candidate, question),
-      );
+      // Native calls win over scheduled forced calls. Prefer a matching question,
+      // and fall back to a sole pending timer because realtime providers routinely
+      // rewrite noisy ASR transcripts (e.g. "46 calls" -> "46 Coles (T51)").
+      const pendingCandidates = [...state.values()].filter((candidate) => candidate.pending);
+      const pending =
+        pendingCandidates.findLast((candidate) => matchesQuestion(candidate, question)) ??
+        (pendingCandidates.length === 1 ? pendingCandidates[0] : undefined);
       if (pending) {
         // Clear the timer before matcher callbacks; publish the consumed state afterward.
         pending.timer?.clear();

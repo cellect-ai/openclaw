@@ -99,3 +99,28 @@ it("clears an existing timer when an explicit handle id is reused", () => {
   expect(stale.run).not.toHaveBeenCalled();
   expect(current.run).toHaveBeenCalledWith(current.handle);
 });
+
+it("cancels a sole pending forced consult when a native consult rewrites noisy ASR", () => {
+  const { run } = schedule("So on 46 calls", "forced-asr");
+  const rewritten = "On 46 Coles (T51), verify whether the Bullani balance letter was received.";
+  expect(coordinator.recordNativeConsult({ question: rewritten }, "native-call")).toMatchObject({
+    kind: "pending",
+    handle: { id: "forced-asr" },
+  });
+  vi.advanceTimersByTime(250);
+  expect(run).not.toHaveBeenCalled();
+  expect(coordinator.hasRecent("So on 46 calls")).toBe(true);
+  expect(coordinator.hasRecent(rewritten)).toBe(true);
+});
+
+it("does not cancel an unrelated pending timer when multiple pending timers exist", () => {
+  const first = schedule("check status", "forced-1");
+  const second = schedule("check billing", "forced-2");
+  expect(coordinator.recordNativeConsult({ question: "unrelated topic" }, "native-call")).toEqual({
+    kind: "none",
+    question: "unrelated topic",
+  });
+  vi.advanceTimersByTime(250);
+  expect(first.run).toHaveBeenCalledOnce();
+  expect(second.run).toHaveBeenCalledOnce();
+});
