@@ -309,6 +309,7 @@ export function ensureOpenClawIdInvitePlaceholder(
   input: { name: string; role: string; reuseProfileIds: readonly string[] },
   options: UserProfileMutationOptions,
 ): UserProfile {
+  ensureUserProfilesSchema(options);
   ensureUserProfileRoleSchema(options);
   return runUserProfileWriteTransaction(
     ({ db }) => {
