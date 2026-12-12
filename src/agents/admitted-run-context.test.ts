@@ -7,12 +7,18 @@ import {
   withSessionSourceValidation,
 } from "../config/sessions/session-source-authority.js";
 import {
+  clearAgentRunContext,
+  registerAgentRunContext,
   rotateAgentRunRegistryLifecycleGeneration,
   validateAgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
 import * as gateway from "../plugins/runtime/gateway-context-binding.js";
 import * as run from "./admitted-run-context.js";
 import { wrapRunWithTestPreparedAdmission } from "./admitted-run-context.test-support.js";
+import {
+  createCronCreatorAuthorityCapability,
+  runWithCronCreatorAuthorityCapability,
+} from "./cron-creator-authority-context.js";
 
 const enabledConfig = { logging: { audit: { enabled: true, executionIdentity: true } } };
 const facts = {
@@ -319,4 +325,90 @@ it.each(["hook failure", "outer close"])("closes authority on %s during admissio
     hook.resolve();
     prepared.close();
   }
+});
+
+it("resolves live requesterContinuation before prepared.admit(), preserves exact reference identity after admit(), and revokes on close()", async () => {
+  const runId = "run-exec-pre-admission-1";
+  const sessionKey = "agent:cellect-fi-admin:slack:channel:c0bjlaws49h:thread:1796672920.645759";
+  const sessionId = "83240692-7f0e-4e22-b5cf-897ff0bd9a93";
+  const agentId = "cellect-fi-admin";
+  const roomId = "!0BlcCrMXlaDRxy8eyx:matrix.cellect.ai";
+  const eventId = "$iscm_oq-tNnMP-DqrVAWAacuFDDlnR1dVSOrlczUr0c";
+  const senderId = "@alex:matrix.cellect.ai";
+  const accountId = "shapeadminprod";
+
+  registerAgentRunContext(runId, { sessionKey, sessionId, agentId });
+  onTestFinished(() => clearAgentRunContext(runId));
+
+  const prepared = prepareRun({
+    runId,
+    facts: { ...facts, runId, agentId },
+  });
+
+  const capability = createCronCreatorAuthorityCapability(
+    runId,
+    { kind: "unknown" },
+    undefined,
+    () => true,
+    undefined,
+    {
+      isCurrent: () => true,
+      sourceTurnId: "matrix-turn-1",
+      channel: "matrix",
+      accountId,
+      senderId,
+      chatId: roomId,
+      eventId,
+    },
+  );
+  expect(capability).toBeDefined();
+
+  await runWithCronCreatorAuthorityCapability(capability!, async () => {
+    const beforeAdmit = run.resolveAdmittedRunRequesterContinuation({
+      runId,
+      sessionKey,
+      sessionId,
+    });
+    expect(beforeAdmit).toMatchObject({
+      runId,
+      agentId,
+      sessionKey,
+      sessionId,
+      sourceTurnId: "matrix-turn-1",
+      channel: "matrix",
+      accountId,
+      senderId,
+      chatId: roomId,
+      eventId,
+    });
+    expect(() => beforeAdmit?.assertCurrent()).not.toThrow();
+
+    await prepared.admit("embedded");
+    const afterAdmit = run.resolveAdmittedRunRequesterContinuation({
+      runId,
+      sessionKey,
+      sessionId,
+    });
+    expect(afterAdmit).toBe(beforeAdmit);
+    expect(() => afterAdmit?.assertCurrent()).not.toThrow();
+
+    prepared.close();
+    expect(() => afterAdmit?.assertCurrent()).toThrow(/no longer active/i);
+  });
+});
+
+it("returns undefined pre-admission when no live requester continuation capability is active", () => {
+  const runId = "run-exec-orphan-1";
+  const sessionKey = "agent:cellect-fi-admin:slack:channel:c0bjlaws49h:thread:1796672920.645759";
+  const sessionId = "83240692-7f0e-4e22-b5cf-897ff0bd9a93";
+  registerAgentRunContext(runId, { sessionKey, sessionId, agentId: "cellect-fi-admin" });
+  onTestFinished(() => clearAgentRunContext(runId));
+
+  expect(
+    run.resolveAdmittedRunRequesterContinuation({
+      runId,
+      sessionKey,
+      sessionId,
+    }),
+  ).toBeUndefined();
 });
