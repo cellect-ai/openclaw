@@ -259,6 +259,7 @@ export function bindRequesterOwnerIdentity(params: {
   sessionId?: string;
   agentId?: string;
   commandOwnerOnly?: boolean;
+  allowPreAdmission?: boolean;
 }):
   | {
       isCurrent: () => boolean;
@@ -276,6 +277,7 @@ export function bindRequesterOwnerIdentity(params: {
   const caller = getGatewayToolCallerIdentity();
   const context = params.runId ? getAgentRunContext(params.runId) : undefined;
   const authority = caller?.approvalAuthority ?? context?.delegatedAuthority;
+  const requireAuthority = !params.allowPreAdmission || Boolean(authority);
   if (
     !scope ||
     !owner ||
@@ -293,16 +295,22 @@ export function bindRequesterOwnerIdentity(params: {
     context?.sessionKey !== params.sessionKey ||
     context.sessionId !== params.sessionId ||
     context.agentId !== params.agentId ||
-    !authority ||
-    authority.operationalRunInstance.runId !== params.runId ||
-    !validateAgentRunDelegatedAuthority(authority)
+    (requireAuthority &&
+      (!authority ||
+        authority.operationalRunInstance.runId !== params.runId ||
+        !validateAgentRunDelegatedAuthority(authority)))
   ) {
     return undefined;
   }
   const runId = params.runId;
+  let latchedAuthority = authority;
   const isCurrent = () => {
     try {
       caller?.receiptAuthority?.();
+      const liveAuthority = caller?.approvalAuthority ?? context.delegatedAuthority;
+      if (liveAuthority && !latchedAuthority) {
+        latchedAuthority = liveAuthority;
+      }
       return (
         scope.active &&
         !scope.signal.aborted &&
@@ -310,7 +318,10 @@ export function bindRequesterOwnerIdentity(params: {
         owner.isCurrent() &&
         !caller?.approvalSignals?.some((signal) => signal.aborted) &&
         getAgentRunContext(runId) === context &&
-        validateAgentRunDelegatedAuthority(authority)
+        (!latchedAuthority ||
+          (liveAuthority === latchedAuthority &&
+            latchedAuthority.operationalRunInstance.runId === runId &&
+            validateAgentRunDelegatedAuthority(latchedAuthority)))
       );
     } catch {
       return false;

@@ -36,7 +36,10 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-operator-authority.types.js";
-import { bindRequesterOwnerIdentity } from "./cron-creator-authority-context.js";
+import {
+  resolvePostAdmissionRequesterContinuation,
+  resolvePreAdmissionRequesterContinuation,
+} from "./admitted-run-requester-continuation.js";
 import {
   createOperationalRunInstanceRef,
   type OperationalRunInstanceRef,
@@ -396,34 +399,29 @@ export function resolveAdmittedRunRequesterContinuation(params: {
   const context = authority && admittedContextsByAuthority.get(authority);
   const lease = context && delegatedAuthorityLeases.get(context);
   if (context && lease && !lease.requesterContinuation && current) {
-    // The native yield owner retains the original requester independently of the old
-    // foreground run. Resolve only in that exact admitted continuation's live scope.
-    const owner = bindRequesterOwnerIdentity({ ...params, agentId: current.agentId });
-    if (
-      owner?.sourceTurnId &&
-      owner.channel &&
-      owner.senderId &&
-      current.agentId &&
-      params.runId &&
-      params.sessionKey &&
-      params.sessionId
-    ) {
-      bindAdmittedRunRequesterContinuation(context, {
-        runId: params.runId,
-        agentId: current.agentId,
-        sessionKey: params.sessionKey,
-        sessionId: params.sessionId,
-        sourceTurnId: owner.sourceTurnId,
-        channel: owner.channel,
-        senderId: owner.senderId,
-        accountId: owner.accountId,
-        chatId: owner.chatId,
-        eventId: owner.eventId,
-        assertCurrent: owner.assertCurrent,
-      });
+    const adopted = resolvePostAdmissionRequesterContinuation({
+      ...params,
+      current,
+      bind: (source) => bindAdmittedRunRequesterContinuation(context, source),
+    });
+    if (adopted) {
+      lease.requesterContinuation = adopted;
     }
   }
-  const proof = lease?.requesterContinuation;
+  const proof =
+    lease?.requesterContinuation ??
+    (!authority && current && params.runId && params.sessionKey && params.sessionId
+      ? resolvePreAdmissionRequesterContinuation({
+          current,
+          runId: params.runId,
+          sessionKey: params.sessionKey,
+          sessionId: params.sessionId,
+          isAuthorityActive: (bound) => {
+            const admitted = admittedContextsByAuthority.get(bound);
+            return Boolean(admitted && getAdmittedRunDelegatedAuthority(admitted) === bound);
+          },
+        })
+      : undefined);
   if (
     !proof ||
     proof.runId !== params.runId ||
