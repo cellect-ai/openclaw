@@ -990,7 +990,7 @@ describe("Matrix OpenUI replies", () => {
   });
 
   it("falls back to ordinary chunked text when the program is too large to lift", async () => {
-    const oversized = viewProgram(9000);
+    const oversized = viewProgram(17_000);
     await send(`${headline}\n\n${fence(oversized)}`);
 
     const contents = sentContents();
