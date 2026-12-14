@@ -356,3 +356,72 @@ test("shared write permission denial preserves the existing unknown-outcome retr
   await assert.rejects(h.tool.execute("retry", input), /may already have been applied/);
   assert.equal(h.calls.filter((value) => value.method === "PATCH").length, 1);
 });
+
+function txnIdentity(agentId, claimsPatch = {}, patch = {}) {
+  const iat = Math.floor(Date.now() / 1000),
+    exp = iat + 600;
+  const claims = {
+    iss: FI,
+    aud: "fi-openclaw-user-api",
+    sub: OWNER,
+    email: OWNER,
+    org: ORG,
+    env: "prod",
+    scope: `agent:${agentId} workspace:read`,
+    act: { sub: agentId, act: { client_id: "gateway-credential:test-cred" } },
+    tctx: { slack_user_id: SENDER },
+    iat,
+    exp,
+    jti: "txn-jti-1",
+    ...claimsPatch,
+  };
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  return {
+    ok: true,
+    user: { email: OWNER, orgId: ORG, orgSlug: "fixture", role: "owner" },
+    requester: { channel: "slack", email: OWNER },
+    fi: {
+      token: `${encode({ alg: "ES256", kid: "k1", typ: "txntoken+jwt" })}.${encode(claims)}.synthetic`,
+      expiresAt: claims.exp,
+    },
+    ...patch,
+  };
+}
+
+for (const agentId of ["cellect-fi-user", "cellect-fi-admin"]) {
+  test(`${agentId} accepts an issued ES256 txntoken+jwt Slack delegation proof`, async (t) => {
+    const h = await registered(t, agentId);
+    h.authorize(async () => Response.json(txnIdentity(agentId)));
+    const result = await h.tool.execute("txn-account", { action: "account" });
+    assert.equal(result.details.mailbox, OWNER);
+    assert.ok(h.proofs.length >= 2);
+  });
+}
+
+for (const mismatch of ["org", "agent", "sender", "subject", "issuer", "scope", "expiry"]) {
+  test(`an issued txntoken+jwt Slack proof with ${mismatch} mismatch never reaches Microsoft`, async (t) => {
+    const h = await registered(t);
+    h.authorize(async () => {
+      const claims =
+        mismatch === "org"
+          ? { org: "other-org" }
+          : mismatch === "agent"
+            ? { act: { sub: "cellect-fi-user" }, scope: "agent:cellect-fi-user workspace:read" }
+            : mismatch === "sender"
+              ? { tctx: { slack_user_id: "UOTHERUSER123" } }
+              : mismatch === "subject"
+                ? { sub: OTHER }
+                : mismatch === "issuer"
+                  ? { iss: "https://other.example/fi" }
+                  : mismatch === "scope"
+                    ? { scope: "workspace:read" }
+                    : { exp: Math.floor(Date.now() / 1000) - 1 };
+      return Response.json(txnIdentity("cellect-fi-admin", claims));
+    });
+    await assert.rejects(
+      h.tool.execute("txn-mismatch", { action: "account" }),
+      /could not verify this Slack account owner/,
+    );
+    assert.equal(h.calls.length, 0);
+  });
+}

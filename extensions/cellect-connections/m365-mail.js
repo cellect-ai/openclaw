@@ -104,24 +104,43 @@ async function resolveFiSlackRequester(readFi, context, deps) {
   }
   // The authenticated Fi response is the authority. Its token's claims only
   // cross-check response binding; the token is never used, stored or returned.
-  let claims;
+  let header, claims;
   try {
     const parts = result?.fi?.token?.split(".");
     if (parts?.length !== 3) throw new Error("Malformed delegation");
+    header = JSON.parse(Buffer.from(parts[0], "base64url").toString("utf8"));
     claims = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
   } catch {
     throw new M365MailRefusal("Fi returned an invalid Slack requester proof");
   }
   assertCurrent();
   const now = Date.now() / 1000;
+  // Fi mints either a legacy HS256 delegation JWT or an issued ES256 Transaction
+  // Token (`txntoken+jwt`) with RFC 8693 `act.sub`, `org`, and `tctx.slack_user_id`.
+  const isTxnGrant =
+    header?.typ === "txntoken+jwt" ||
+    (header?.alg === "ES256" && typeof claims?.act?.sub === "string");
+  const tokenAgentId = isTxnGrant ? claims?.act?.sub : claims?.agent_id;
+  const tokenSlackUserId = isTxnGrant ? claims?.tctx?.slack_user_id : claims?.slack_user_id;
+  const tokenOrgMatches = isTxnGrant
+    ? typeof claims?.org === "string" && claims.org === result.user?.orgId
+    : claims?.org_slug === result.user?.orgSlug;
+  const tokenIssuerMatches = isTxnGrant
+    ? typeof claims?.iss === "string" && claims.iss.replace(/\/+$/, "") === baseUrl
+    : claims?.iss === "fi-openclaw-user-delegation";
+  const tokenScopeMatches =
+    !isTxnGrant ||
+    (typeof claims?.scope === "string" &&
+      claims.scope.split(/\s+/).includes(`agent:${tokenAgentId}`));
   if (
-    !proof.accepts({ ok: result?.ok, agentId: claims?.agent_id, orgId: result?.user?.orgId }) ||
+    !proof.accepts({ ok: result?.ok, agentId: tokenAgentId, orgId: result?.user?.orgId }) ||
     result.requester?.channel !== "slack" ||
     !EMAIL.test(result.user?.email ?? "") ||
     claims.sub !== result.user.email ||
-    claims.slack_user_id !== sender ||
-    claims.org_slug !== result.user.orgSlug ||
-    claims.iss !== "fi-openclaw-user-delegation" ||
+    tokenSlackUserId !== sender ||
+    !tokenOrgMatches ||
+    !tokenIssuerMatches ||
+    !tokenScopeMatches ||
     claims.aud !== "fi-openclaw-user-api" ||
     !Number.isSafeInteger(claims.exp) ||
     !Number.isSafeInteger(claims.iat) ||
