@@ -112,13 +112,18 @@ describe("legacy prepared batch without a propagated runId", () => {
       type: "deliveryQueue.loadPublications",
       input: {},
     });
-  const recover = (deliver = vi.fn(async () => [])) =>
-    recoverPendingDeliveries({
+  const recover = (deliver = vi.fn(async () => [])) => {
+    const log = createRecoveryLog();
+    return recoverPendingDeliveries({
       cfg: {},
       stateDir: tmpDir(),
-      log: createRecoveryLog(),
+      log,
       deliver: asDeliverFn(deliver),
-    }).then((result) => ({ result, deliver }));
+    }).then((result) => {
+      console.log("DBG", JSON.stringify([result, log.warn.mock.calls, log.info.mock.calls, log.error.mock.calls]).slice(0, 1500));
+      return { result, deliver };
+    });
+  };
 
   it("class a: acks provider evidence when publication.runId equals sourceRunId", async () => {
     const { id, evidence } = await legacyRow();
