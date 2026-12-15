@@ -129,4 +129,77 @@ describe("Slack-origin Fi chat pointer", () => {
       expect(postChatPointer).not.toHaveBeenCalled();
     },
   );
+
+  it("reports whether an expected Slack file id or message ts is present in the read snapshot", async () => {
+    const postChatPointer = vi.fn();
+    const readThread = vi
+      .fn()
+      .mockResolvedValueOnce({
+        workspaceId: "T123",
+        channelId: "C123",
+        rootMessageId: "1700000000.000001",
+        memberSenderIds: ["U111"],
+        messages: [{ messageId: "1700000000.000001", senderId: "U111", content: "hi", bot: false }],
+      })
+      .mockResolvedValueOnce({
+        workspaceId: "T123",
+        channelId: "C123",
+        rootMessageId: "1700000000.000001",
+        memberSenderIds: ["U111"],
+        messages: [
+          { messageId: "1700000000.000001", senderId: "U111", content: "hi", bot: false },
+          {
+            messageId: "1700000005.000002",
+            senderId: "U222",
+            content:
+              "Done\n📎 [budget.xlsx](https://example.slack.com/files/U222/F0CSPDQ477T/budget.xlsx)",
+            bot: true,
+          },
+        ],
+      });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ status: "existing" }),
+      }),
+    );
+    const api = {
+      logger: { warn: vi.fn(), info: vi.fn() },
+      runtime: {
+        channel: {
+          runtimeContexts: {
+            get: ({ channelId }: { channelId: string }) =>
+              channelId === "slack"
+                ? { readThread, postChatPointer, botUserId: "U222" }
+                : undefined,
+          },
+        },
+      },
+    } as unknown as OpenClawPluginApi;
+
+    const observed: boolean[] = [];
+    await projectSlackChannelThread({
+      api,
+      sessionKey: "agent:cellect-fi-admin:slack:channel:c123:thread:1700000000.000001",
+      accountId: "fi-admin",
+      discover: true,
+      baseUrl: "https://fi.example",
+      token: "test-token",
+      expectedMessageId: "F0CSPDQ477T",
+      onExpectedMessageObserved: (seen) => observed.push(seen),
+    });
+    await projectSlackChannelThread({
+      api,
+      sessionKey: "agent:cellect-fi-admin:slack:channel:c123:thread:1700000000.000001",
+      accountId: "fi-admin",
+      discover: true,
+      baseUrl: "https://fi.example",
+      token: "test-token",
+      expectedMessageId: "F0CSPDQ477T",
+      onExpectedMessageObserved: (seen) => observed.push(seen),
+    });
+
+    expect(observed).toEqual([false, true]);
+  });
 });

@@ -7,6 +7,16 @@ import { isSlackDirectSessionKey, recoverSlackDirectProjection } from "./direct-
 import { projectionFailureKind } from "./projection-failure.js";
 
 const MATRIX_ROOM_ID = /![^:\s]+:[^\s]+/;
+const SLACK_FILE_ID = /^F[A-Z0-9]+$/i;
+const SLACK_ASYNC_MATERIALIZE_DELAYS_MS = [2_500, 5_000, 10_000] as const;
+const SLACK_FILE_WAKE_FOLLOWUP_DELAY_MS = 3_000;
+
+function scheduleUnrefTimer(fn: () => void, delayMs: number): void {
+  const timer = setTimeout(fn, delayMs);
+  if (typeof timer === "object" && timer !== null && "unref" in timer) {
+    (timer as { unref?: () => void }).unref?.();
+  }
+}
 
 export type SlackProjectionMessage = {
   content: string;
@@ -101,6 +111,13 @@ export function registerSlackChannelProjection(
       return;
     }
     const sessionKey = event.sessionKey ?? context.sessionKey;
+    const accountId = context.accountId;
+    const messageId =
+      typeof event.messageId === "string" && event.messageId.trim()
+        ? event.messageId.trim()
+        : typeof context.messageId === "string" && context.messageId.trim()
+          ? context.messageId.trim()
+          : undefined;
     reconciler.noteActivity(sessionKey);
     const { baseUrl, token } = connection();
     if (!sessionKey || !token) {
@@ -108,31 +125,70 @@ export function registerSlackChannelProjection(
     }
     if (/^agent:[^:]+:slack:(channel|group):[cg][a-z0-9]+$/i.test(sessionKey)) {
       reconciler.wake(sessionKey);
+      if (messageId && SLACK_FILE_ID.test(messageId)) {
+        scheduleUnrefTimer(() => reconciler.wake(sessionKey), SLACK_FILE_WAKE_FOLLOWUP_DELAY_MS);
+      }
       return;
     }
     if (isSlackDirectSessionKey(sessionKey)) {
       reconciler.wake(sessionKey, "direct");
+      if (messageId && SLACK_FILE_ID.test(messageId)) {
+        scheduleUnrefTimer(
+          () => reconciler.wake(sessionKey, "direct"),
+          SLACK_FILE_WAKE_FOLLOWUP_DELAY_MS,
+        );
+      }
       return;
     }
-    void projectSlackChannelThread({
-      api,
-      token,
-      baseUrl,
-      sessionKey,
-      accountId: context.accountId,
-      discover: true,
-    })
-      .then((projected) => {
-        if (projected) {
-          reconciler.channelProjectionSucceeded(sessionKey);
-        }
+    // Slack's `files.completeUploadExternal` returns a file id (`F...`) before
+    // the resulting `file_share` message is materialized in `conversations.replies`.
+    // Re-read on a short bounded backoff if the delivered message/file is not yet
+    // visible in the immediate snapshot instead of declaring convergence early.
+    const projectAfterDelivery = (attempt: number) => {
+      const current = connection();
+      if (!current.token) {
+        return;
+      }
+      let observed: boolean | undefined;
+      void projectSlackChannelThread({
+        api,
+        token: current.token,
+        baseUrl: current.baseUrl,
+        sessionKey,
+        accountId,
+        discover: true,
+        ...(messageId
+          ? {
+              expectedMessageId: messageId,
+              onExpectedMessageObserved: (seen) => {
+                observed = seen;
+              },
+            }
+          : {}),
       })
-      .catch((error: unknown) => {
-        api.logger.warn(
-          `fi-user: channel projection failed after Slack delivery kind=${projectionFailureKind(error)} session=${sessionKey}`,
-        );
-        reconciler.retryChannelProjection(sessionKey);
-      });
+        .then((projected) => {
+          if (!projected) {
+            return;
+          }
+          if (!messageId || observed !== false) {
+            reconciler.channelProjectionSucceeded(sessionKey);
+            return;
+          }
+          const delayMs = SLACK_ASYNC_MATERIALIZE_DELAYS_MS[attempt];
+          if (delayMs !== undefined) {
+            scheduleUnrefTimer(() => projectAfterDelivery(attempt + 1), delayMs);
+            return;
+          }
+          reconciler.retryChannelProjection(sessionKey);
+        })
+        .catch((error: unknown) => {
+          api.logger.warn(
+            `fi-user: channel projection failed after Slack delivery kind=${projectionFailureKind(error)} session=${sessionKey}`,
+          );
+          reconciler.retryChannelProjection(sessionKey);
+        });
+    };
+    projectAfterDelivery(0);
   });
   return {
     /** A failed immediate snapshot is live work, not periodic ACL maintenance. */

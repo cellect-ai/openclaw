@@ -86,6 +86,10 @@ export type ChannelProjectionParams = {
   membershipOnly?: boolean;
   /** Periodic full refresh: a failed source read leaves readers untouched. */
   refresh?: boolean;
+  /** Optional delivered Slack message ts or file id expected to appear in the snapshot. */
+  expectedMessageId?: string;
+  /** Reports whether `expectedMessageId` was already present in the read Slack snapshot. */
+  onExpectedMessageObserved?: (observed: boolean) => void;
   onResult?: (status: "created" | "existing" | "skipped") => void;
 };
 
@@ -218,6 +222,13 @@ async function publishSlackThreadSnapshot(
     throw new Error("Slack requester is not a current channel member");
   }
   const { messages, ...source } = snapshot;
+  const expectedId = params.expectedMessageId?.trim();
+  if (expectedId && params.onExpectedMessageObserved) {
+    const observed = /^F[A-Z0-9]+$/i.test(expectedId)
+      ? messages.some((message) => message.content.includes(expectedId))
+      : messages.some((message) => message.messageId === expectedId);
+    params.onExpectedMessageObserved(observed);
+  }
   const config = params.api.runtime.config?.current?.() ?? params.api.config;
   const botAgents = new Map<string, Set<string>>();
   for (const binding of config?.bindings ?? []) {

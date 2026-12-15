@@ -6,15 +6,17 @@ import { registerSlackChannelProjection } from "./channel-projection-registratio
 const projection = vi.hoisted(() => ({
   project: vi.fn(),
   retryChannelProjection: vi.fn(),
+  channelProjectionSucceeded: vi.fn(),
+  wake: vi.fn(),
   recoverDirect: vi.fn(),
 }));
 
 vi.mock("./channel-projection.js", () => ({
   registerSlackProjectionReconciler: () => ({
     retryChannelProjection: projection.retryChannelProjection,
-    wake: vi.fn(),
+    wake: projection.wake,
     noteActivity: vi.fn(),
-    channelProjectionSucceeded: vi.fn(),
+    channelProjectionSucceeded: projection.channelProjectionSucceeded,
   }),
 }));
 
@@ -30,8 +32,11 @@ vi.mock("./direct-projection.js", () => ({
 
 describe("Slack projection sync retry handoff", () => {
   beforeEach(() => {
+    vi.useRealTimers();
     projection.project.mockReset();
     projection.retryChannelProjection.mockReset();
+    projection.channelProjectionSucceeded.mockReset();
+    projection.wake.mockReset();
     projection.recoverDirect.mockReset();
   });
 
@@ -112,5 +117,106 @@ describe("Slack projection sync retry handoff", () => {
       { error: "Unsupported Slack channel session" },
       expect.any(Object),
     );
+  });
+
+  it("re-projects on bounded backoff when a Slack file upload is not yet materialized in the immediate snapshot", async () => {
+    vi.useFakeTimers();
+    const handlers = new Map<
+      string,
+      (event: Record<string, unknown>, context: Record<string, unknown>) => Promise<void> | void
+    >();
+    const api = {
+      config: {},
+      logger: { warn: vi.fn(), info: vi.fn() },
+      registerGatewayMethod: vi.fn(),
+      on: vi.fn(
+        (
+          event: string,
+          handler: (
+            event: Record<string, unknown>,
+            context: Record<string, unknown>,
+          ) => Promise<void> | void,
+        ) => {
+          handlers.set(event, handler);
+        },
+      ),
+    } as unknown as OpenClawPluginApi;
+    registerSlackChannelProjection(api, () => ({ baseUrl: "https://fi.example", token: "test" }));
+    const onSent = handlers.get("message_sent");
+    expect(onSent).toBeDefined();
+
+    const sessionKey = "agent:cellect-fi-admin:slack:channel:c123:thread:1700000000.000001";
+    projection.project
+      .mockImplementationOnce(
+        async (params: { onExpectedMessageObserved?: (seen: boolean) => void }) => {
+          params.onExpectedMessageObserved?.(false);
+          return true;
+        },
+      )
+      .mockImplementationOnce(
+        async (params: { onExpectedMessageObserved?: (seen: boolean) => void }) => {
+          params.onExpectedMessageObserved?.(true);
+          return true;
+        },
+      );
+
+    await onSent!(
+      { success: true, content: "Done", messageId: "F0CSPDQ477T", sessionKey },
+      { channelId: "slack", accountId: "fi-admin", sessionKey },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(projection.project).toHaveBeenCalledTimes(1);
+    expect(projection.channelProjectionSucceeded).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(projection.project).toHaveBeenCalledTimes(2);
+    expect(projection.channelProjectionSucceeded).toHaveBeenCalledWith(sessionKey);
+    expect(projection.retryChannelProjection).not.toHaveBeenCalled();
+  });
+
+  it("falls back to retryChannelProjection if an uploaded Slack file still has not materialized after bounded retries", async () => {
+    vi.useFakeTimers();
+    const handlers = new Map<
+      string,
+      (event: Record<string, unknown>, context: Record<string, unknown>) => Promise<void> | void
+    >();
+    const api = {
+      config: {},
+      logger: { warn: vi.fn(), info: vi.fn() },
+      registerGatewayMethod: vi.fn(),
+      on: vi.fn(
+        (
+          event: string,
+          handler: (
+            event: Record<string, unknown>,
+            context: Record<string, unknown>,
+          ) => Promise<void> | void,
+        ) => {
+          handlers.set(event, handler);
+        },
+      ),
+    } as unknown as OpenClawPluginApi;
+    registerSlackChannelProjection(api, () => ({ baseUrl: "https://fi.example", token: "test" }));
+    const onSent = handlers.get("message_sent");
+    expect(onSent).toBeDefined();
+
+    const sessionKey = "agent:cellect-fi-admin:slack:channel:c123:thread:1700000000.000001";
+    projection.project.mockImplementation(
+      async (params: { onExpectedMessageObserved?: (seen: boolean) => void }) => {
+        params.onExpectedMessageObserved?.(false);
+        return true;
+      },
+    );
+
+    await onSent!(
+      { success: true, content: "Done", messageId: "F0CSPDQ477T", sessionKey },
+      { channelId: "slack", accountId: "fi-admin", sessionKey },
+    );
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(projection.project).toHaveBeenCalledTimes(4);
+    expect(projection.channelProjectionSucceeded).not.toHaveBeenCalled();
+    expect(projection.retryChannelProjection).toHaveBeenCalledWith(sessionKey);
   });
 });
