@@ -120,7 +120,6 @@ describe("legacy prepared batch without a propagated runId", () => {
       log,
       deliver: asDeliverFn(deliver),
     }).then((result) => {
-      console.log("DBG", JSON.stringify([result, log.warn.mock.calls, log.info.mock.calls, log.error.mock.calls]).slice(0, 1500));
       return { result, deliver };
     });
   };
