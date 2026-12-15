@@ -40,7 +40,9 @@ export function stageDeliveryPublicationInDatabase(
       part.publication?.kind === "final" &&
       (part.publication.receiptRequired === true || part.publication.channel !== undefined),
   );
-  if (!publications.length || params.suppressed) return;
+  if (!publications.length || params.suppressed) {
+    return;
+  }
   assertDeliveryPublicationOwner(params.entry);
   const byPayload = new Map<number, DeliveryPublicationEvidence>();
   for (const part of params.evidenceByPayload ?? []) {
@@ -72,8 +74,9 @@ export function stageDeliveryPublicationInDatabase(
         "no_visible_payload",
         "adapter_returned_no_send",
       ].includes(part.reason)
-    )
+    ) {
       throw new Error("Delivery publication has ambiguous payload suppression");
+    }
     suppressed.add(part.sourceIndex);
   }
   const grouped = new Map<
@@ -83,7 +86,9 @@ export function stageDeliveryPublicationInDatabase(
   for (const part of publications.toSorted((a, b) => a.sourceIndex - b.sourceIndex)) {
     const publication = part.publication!;
     assertPublicationOwner(params.entry, publication);
-    if (suppressed.has(part.sourceIndex)) continue;
+    if (suppressed.has(part.sourceIndex)) {
+      continue;
+    }
     // Aggregate reconciliation can identify a single accepted payload only.
     // Batch sends retain the native outcome's source index; never guess a split.
     const evidence =
@@ -91,7 +96,9 @@ export function stageDeliveryPublicationInDatabase(
       (accepted.length === 1 && params.evidenceByPayload === undefined
         ? params.evidence
         : undefined);
-    if (!evidence) throw new Error("Delivery publication lacks exact final provider evidence");
+    if (!evidence) {
+      throw new Error("Delivery publication lacks exact final provider evidence");
+    }
     assertPublicationEvidence(params.entry, publication, evidence);
     const previous = grouped.get(publication.publicationId);
     if (previous) {
@@ -99,14 +106,17 @@ export function stageDeliveryPublicationInDatabase(
         throw new Error("Delivery publication identity changed within its prepared batch");
       }
       const combined = mergeDeliveryPublicationEvidence([previous.evidence, evidence]);
-      if (!combined) throw new Error("Delivery publication lost its grouped provider evidence");
+      if (!combined) {
+        throw new Error("Delivery publication lost its grouped provider evidence");
+      }
       previous.evidence = combined;
-    } else
+    } else {
       grouped.set(publication.publicationId, {
         publication,
         evidence,
         sourceIndex: part.sourceIndex,
       });
+    }
   }
   for (const { publication, evidence, sourceIndex } of grouped.values()) {
     stagePublication(database, params, publication, evidence, sourceIndex);
@@ -128,8 +138,9 @@ function assertPublicationOwner(entry: QueuedDelivery, publication: ReplyPublica
     (publication.accountId !== undefined &&
       publication.accountId !== (entry.accountId ?? "default")) ||
     !entry.to.replace(/^(?:channel|user|room):/, "").trim()
-  )
+  ) {
     throw new Error("Delivery publication evidence does not match its durable owner");
+  }
 }
 
 function assertPublicationEvidence(
@@ -186,8 +197,9 @@ function stagePublication(
     id,
   ) as QueuedDeliveryPublication | null;
   if (existing) {
-    if (existing.projectionJson !== projectionJson)
+    if (existing.projectionJson !== projectionJson) {
       throw new Error("Delivery publication custody conflicts with an existing receipt");
+    }
     return;
   }
   if (
@@ -206,8 +218,9 @@ function stagePublication(
       },
       database,
     )
-  )
+  ) {
     throw new Error("Delivery publication custody could not be committed");
+  }
 }
 
 export function loadDeliveryPublicationsInDatabase(
@@ -243,8 +256,12 @@ export function finishDeliveryPublicationInDatabase(
     OUTBOUND_PUBLICATION_QUEUE_NAME,
     input.id,
   ) as QueuedDeliveryPublication | null;
-  if (!current) return true;
-  if (current.projectionJson !== input.projectionJson) return false;
+  if (!current) {
+    return true;
+  }
+  if (current.projectionJson !== input.projectionJson) {
+    return false;
+  }
   deleteDeliveryQueueEntryInDatabase(database, OUTBOUND_PUBLICATION_QUEUE_NAME, input.id);
   return true;
 }

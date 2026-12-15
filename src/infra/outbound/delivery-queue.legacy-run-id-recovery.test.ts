@@ -104,7 +104,9 @@ describe("legacy prepared batch without a propagated runId", () => {
       [{ channel: "slack", messageId: "event" }],
       destination,
     );
-    if (!evidence) throw new Error("evidence required");
+    if (!evidence) {
+      throw new Error("evidence required");
+    }
     return { id, evidence };
   }
   const projections = () =>
@@ -166,7 +168,7 @@ describe("legacy prepared batch without a propagated runId", () => {
     expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
     expect(readQueueStatus(tmpDir(), id)).toBe("failed");
     // The owner must not be moved to unknown: that would owe the user a notice.
-    const session = await sessions.loadSessionEntry({
+    const session = sessions.loadSessionEntry({
       sessionKey,
       storePath: path.join(tmpDir(), "sessions.json"),
       env: resolveDeliveryQueueStateEnv(tmpDir()),

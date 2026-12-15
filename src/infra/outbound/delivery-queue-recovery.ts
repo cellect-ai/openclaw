@@ -588,7 +588,9 @@ async function drainQueuedEntry(
         opts.log.info(`Delivery entry ${entry.id} reconciled unknown_after_send as already sent`);
         return "recovered";
       } catch (ackErr) {
-        if (ackErr instanceof DeliveryPublicationPendingError) throw ackErr;
+        if (ackErr instanceof DeliveryPublicationPendingError) {
+          throw ackErr;
+        }
         if (getErrnoCode(ackErr) === "ENOENT") {
           return "already-gone";
         }
@@ -606,7 +608,9 @@ async function drainQueuedEntry(
         ? undefined
         : resolveUnknownSendReplay(entry, reconciliation);
     // Required source publications never inherit the ordinary final-text blind retry.
-    if (requiredPublication && unknownSendReplay === "blind") unknownSendReplay = undefined;
+    if (requiredPublication && unknownSendReplay === "blind") {
+      unknownSendReplay = undefined;
+    }
     if (unknownSendReplay) {
       reconciledPlatformSendAttemptId = entry.platformSendAttemptId;
       reconciledPlatformSendStartedAt = entry.platformSendStartedAt;
@@ -920,7 +924,9 @@ async function drainQueuedEntry(
         });
         postSendState = "acked";
       } catch (ackErr) {
-        if (ackErr instanceof DeliveryPublicationPendingError) throw ackErr;
+        if (ackErr instanceof DeliveryPublicationPendingError) {
+          throw ackErr;
+        }
         const ackError = `failed to ack recovered delivery: ${formatErrorMessage(ackErr)}`;
         if (results.length > 0) {
           await owner.fail(failDeliveryAfterPlatformSend, ackError);
@@ -947,7 +953,9 @@ async function drainQueuedEntry(
     return "recovered";
   } catch (err) {
     const publicationPending = findDeliveryPublicationPendingError(err);
-    if (publicationPending) throw publicationPending;
+    if (publicationPending) {
+      throw publicationPending;
+    }
     if (isOutboundDeliveryAdmissionClosedError(err)) {
       await restoreDeliveryAttemptBeforeDispatch(
         entry,
@@ -1105,7 +1113,9 @@ async function processQueuedRecovery(
   // retry exhaustion and reconciliation adapters that may resend transactions.
   const custody = inspectDeliveryCustody(entry, stateContext.stateDir, log);
   if (custody !== "proven") {
-    if (custody === "rejected" && context.kind === "startup") context.summary.failed += 1;
+    if (custody === "rejected" && context.kind === "startup") {
+      context.summary.failed += 1;
+    }
     return "continue";
   }
   if (opts.shouldContinue?.() === false) {

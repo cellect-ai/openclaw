@@ -42,7 +42,9 @@ export function captureDeliveryPublicationOwner(
   entry: QueuedDelivery,
   normalizedTarget: string,
 ): DeliveryPublicationOwner {
-  if (!normalizedTarget.trim()) throw new Error("Delivery publication target is empty");
+  if (!normalizedTarget.trim()) {
+    throw new Error("Delivery publication target is empty");
+  }
   return {
     version: 1,
     normalizedTarget,
@@ -53,7 +55,9 @@ export function captureDeliveryPublicationOwner(
 
 /** Pure worker-safe validation: no channel registry or provider code lookup. */
 export function assertDeliveryPublicationOwner(entry: QueuedDelivery): void {
-  if (!requiresDeliveryPublicationOwner(entry)) return;
+  if (!requiresDeliveryPublicationOwner(entry)) {
+    return;
+  }
   const fact = entry.publicationOwner;
   if (
     !fact ||
