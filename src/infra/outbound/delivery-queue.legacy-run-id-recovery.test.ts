@@ -151,7 +151,7 @@ describe("legacy prepared batch without a propagated runId", () => {
   it("class c: a stale lifecycle owner settles the row without projection or resend", async () => {
     const { id } = await legacyRow({ owner: "stale" });
     const { result, deliver } = await recover();
-        expect(result.recovered).toBe(1);
+    expect(result.recovered).toBe(1);
     expect(deliver).not.toHaveBeenCalled();
     expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
     expect(await loadPendingDelivery(id, tmpDir())).toBeNull();
