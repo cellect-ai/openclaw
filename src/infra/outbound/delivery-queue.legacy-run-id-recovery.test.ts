@@ -96,7 +96,7 @@ describe("legacy prepared batch without a propagated runId", () => {
       tmpDir(),
     );
     setQueuedEntryState(tmpDir(), id, {
-      retryCount: 3,
+      retryCount: 0,
       platformSendStartedAt: Date.now(),
       recoveryState: "unknown_after_send",
     });
