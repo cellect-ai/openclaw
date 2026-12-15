@@ -1,15 +1,20 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   bindReplyPublication,
   requireReplyPublicationReceipt,
 } from "../../auto-reply/reply-publication.js";
+import * as sessions from "../../config/sessions/session-accessor.js";
+import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
 import { captureDeliveryQueueStateContext } from "../delivery-queue-sqlite.js";
+import { resolveDeliveryQueueStateEnv } from "../delivery-queue-state-context.js";
 import { executeDeliveryQueueOperation } from "../delivery-queue-worker-store.js";
 import { captureDeliveryPublicationEvidence } from "./delivery-queue-publication-evidence.js";
 import { recoverPendingDeliveries } from "./delivery-queue-recovery.js";
 import { enqueueDelivery, loadPendingDelivery } from "./delivery-queue-storage.js";
 import {
   asDeliverFn,
+  createPendingFinalFixture,
   createRecoveryLog,
   installDeliveryQueueTmpDirHooks,
   loadPendingDeliveries,
@@ -21,24 +26,39 @@ import { createUnmodifiedPreparedOutboundBatch } from "./prepared-batch.js";
 // Rows enqueued before fork commit 03452563fca have a final publication with a
 // runId while the prepared batch has none; sourceRunId on the lifecycle owner
 // is the same run.
-const m = vi.hoisted(() => ({ adapter: vi.fn(), mark: vi.fn(), settle: vi.fn() }));
+const m = vi.hoisted(() => ({ adapter: vi.fn() }));
 vi.mock("./channel-resolution.js", () => ({ resolveOutboundChannelMessageAdapter: m.adapter }));
-vi.mock("./delivery-completion.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./delivery-completion.js")>()),
-  markDurableDeliveryQueued: m.mark,
-  settleDurableDelivery: m.settle,
-}));
 
 describe("legacy prepared batch without a propagated runId", () => {
   const { tmpDir } = installDeliveryQueueTmpDirHooks();
   const context = () => captureDeliveryQueueStateContext(tmpDir());
+  afterEach(() => {
+    closeOpenClawAgentDatabasesForTest();
+  });
   beforeEach(() => {
     m.adapter.mockReset();
-    m.mark.mockReset();
-    m.settle.mockReset();
   });
 
-  async function legacyRow(opts: { batchRunId?: string; sourceRunId?: string } = {}) {
+  const sessionKey = "session";
+  // A real session store: "stale" has no matching delivery plan, "delivered" is terminal.
+  async function ownerState(state: "stale" | "delivered") {
+    const storePath = path.join(tmpDir(), "sessions.json");
+    const { completion, entry } = createPendingFinalFixture(storePath, "d1", sessionKey, {
+      now: Date.now(),
+      stale: state === "stale",
+      state: state as never,
+      context: { channel: "slack", to: "channel:C1" },
+    });
+    await sessions.replaceSessionEntry(
+      { sessionKey, storePath, env: resolveDeliveryQueueStateEnv(tmpDir()) },
+      { ...entry, pendingFinalDelivery: { ...entry.pendingFinalDelivery, sourceRunId: "run" } },
+    );
+    return completion;
+  }
+
+  async function legacyRow(
+    opts: { batchRunId?: string; sourceRunId?: string; owner?: "stale" | "delivered" } = {},
+  ) {
     const destination = { channel: "slack", to: "channel:C1", accountId: "source" };
     const payload = { text: "legacy final" };
     bindReplyPublication(
@@ -54,6 +74,7 @@ describe("legacy prepared batch without a propagated runId", () => {
     );
     requireReplyPublicationReceipt(payload);
     const batch = createUnmodifiedPreparedOutboundBatch([payload]);
+    const owned = opts.owner ? await ownerState(opts.owner) : undefined;
     const id = await enqueueDelivery(
       {
         ...destination,
@@ -66,8 +87,9 @@ describe("legacy prepared batch without a propagated runId", () => {
           deliveryId: "d1",
           intentId: "i1",
           sessionId: "s1",
-          sessionKey: "session",
+          sessionKey,
           storePath: "/nonexistent/sessions.json",
+          ...owned,
           sourceRunId: opts.sourceRunId ?? "run",
         },
       },
@@ -123,11 +145,9 @@ describe("legacy prepared batch without a propagated runId", () => {
   });
 
   it("class c: a stale lifecycle owner settles the row without projection or resend", async () => {
-    const { id } = await legacyRow();
-    m.mark.mockResolvedValue({ state: "stale" });
+    const { id } = await legacyRow({ owner: "stale" });
     const { result, deliver } = await recover();
-    expect(m.mark).toHaveBeenCalled();
-    expect(result.recovered).toBe(1);
+        expect(result.recovered).toBe(1);
     expect(deliver).not.toHaveBeenCalled();
     expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
     expect(await loadPendingDelivery(id, tmpDir())).toBeNull();
@@ -135,23 +155,27 @@ describe("legacy prepared batch without a propagated runId", () => {
   });
 
   it("class b: delivered owner without provider proof goes terminal once, never resent", async () => {
-    const { id } = await legacyRow();
-    m.mark.mockResolvedValue({ state: "delivered" });
+    const { id } = await legacyRow({ owner: "delivered" });
     m.adapter.mockReturnValue(undefined);
     const first = await recover();
     expect(first.deliver).not.toHaveBeenCalled();
     expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
     expect(readQueueStatus(tmpDir(), id)).toBe("failed");
     // The owner must not be moved to unknown: that would owe the user a notice.
-    expect(m.settle).not.toHaveBeenCalled();
+    const session = await sessions.loadSessionEntry({
+      sessionKey,
+      storePath: path.join(tmpDir(), "sessions.json"),
+      env: resolveDeliveryQueueStateEnv(tmpDir()),
+    });
+    expect(session?.pendingDeliveryNotice).toBeUndefined();
+    expect(session?.pendingFinalDelivery?.deliveries?.[0]?.state).toBe("delivered");
     const second = await recover();
     expect(second.deliver).not.toHaveBeenCalled();
     expect(await projections()).toEqual([]);
   });
 
   it("class b control: a row with its own runId keeps ambiguous custody pending", async () => {
-    const { id } = await legacyRow({ batchRunId: "run" });
-    m.mark.mockResolvedValue({ state: "delivered" });
+    const { id } = await legacyRow({ batchRunId: "run", owner: "delivered" });
     m.adapter.mockReturnValue(undefined);
     const { deliver } = await recover();
     expect(deliver).not.toHaveBeenCalled();
