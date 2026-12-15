@@ -59,7 +59,10 @@ import {
   type LiveFinalDeliveryResult,
 } from "./delivery-queue-parked.js";
 import { captureDeliveryPublicationEvidence } from "./delivery-queue-publication-evidence.js";
-import { assertDeliveryPublicationOwner } from "./delivery-queue-publication-owner.js";
+import {
+  assertDeliveryPublicationOwner,
+  hasLegacyUnpropagatedRunId,
+} from "./delivery-queue-publication-owner.js";
 import {
   flushDeliveryPublications,
   DeliveryPublicationPendingError,
@@ -272,6 +275,8 @@ export async function settleQueuedFailure(
     rejectionError?: string;
     /** Operator-asserted unsent: never run adapter unknown-send cleanup (no channel access). */
     skipUnknownSendCleanup?: true;
+    /** Legacy cleanup: leave the lifecycle owner alone (an unknown state would owe a user notice). */
+    skipOwnerSettlement?: true;
     /** Explicit settlement outcome; overrides the entry-derived one (never beats rejectionError). */
     outcome?: "unknown";
     events?: readonly IndexedMessageSentEvent[];
@@ -306,7 +311,7 @@ export async function settleQueuedFailure(
     }
     // Failed custody forbids sends even after a restart. Keep the completion
     // payload until its idempotent owner projection succeeds, then compact once.
-    if (entry.deliveryCompletion) {
+    if (entry.deliveryCompletion && !params.skipOwnerSettlement) {
       await settleDurableDelivery(
         entry.deliveryCompletion,
         settlement.outcome === "failed" && settlement.rejectionError !== undefined
@@ -430,7 +435,15 @@ async function resolveCompletedOwnerBeforeRecovery(
   try {
     const suppressReceipt =
       operation.state !== "delivered" && typeof opts.entry.completionRetention === "object";
-    await opts.owner.ack(suppressReceipt ? { suppressCompletionReceipt: true } : undefined);
+    // Only a delivered owner can carry a provider receipt. Any other settled state
+    // has no evidence to project, so it must not be staged as a publication.
+    await opts.owner.ack(
+      suppressReceipt
+        ? { suppressCompletionReceipt: true }
+        : operation.state !== "delivered"
+          ? { suppressPublication: true }
+          : undefined,
+    );
   } catch (error) {
     const errMsg = `failed to ack owner-${operation.state} delivery: ${formatErrorMessage(error)}`;
     parkUnackableDelivery(stateContext.stateDir, opts.entry.id, errMsg);
@@ -608,6 +621,20 @@ async function drainQueuedEntry(
           "needs_review: source final publication lacks a complete authenticated provider receipt; preserving ambiguous journal custody";
         opts.log.warn(`Delivery entry ${entry.id} ${error}`);
         opts.onFailed?.(entry, error);
+        if (hasLegacyUnpropagatedRunId(entry)) {
+          // Pre-fix rows can never gain a receipt. Stop re-inspecting them every restart:
+          // terminal unknown, never resent. The owner is left untouched so it cannot owe a notice.
+          return settleQueuedFailure(
+            {
+              ...opts,
+              error,
+              outcome: "unknown",
+              skipUnknownSendCleanup: true,
+              skipOwnerSettlement: true,
+            },
+            stateContext,
+          );
+        }
         try {
           await owner.fail(failDelivery, error);
         } catch (failErr) {

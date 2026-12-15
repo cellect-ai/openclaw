@@ -68,3 +68,36 @@ export function assertDeliveryPublicationOwner(entry: QueuedDelivery): void {
     );
   }
 }
+
+/**
+ * Rows enqueued before the durable runId propagation fix (2026-12-04) carry a
+ * final publication with a runId while the prepared batch has none. The
+ * lifecycle completion's sourceRunId is the same run, so it vouches for the
+ * publication. Never matches when either side is missing or the batch has its own runId.
+ */
+export function isLegacyUnpropagatedRunId(
+  entry: QueuedDelivery,
+  publicationRunId: string | undefined,
+): boolean {
+  const sourceRunId =
+    entry.deliveryCompletion && "sourceRunId" in entry.deliveryCompletion
+      ? entry.deliveryCompletion.sourceRunId
+      : undefined;
+  return (
+    entry.preparedBatch.runId === undefined &&
+    publicationRunId !== undefined &&
+    sourceRunId !== undefined &&
+    publicationRunId === sourceRunId
+  );
+}
+
+/** Legacy signature for a whole entry: every accepted final publication matches the lifecycle run. */
+export function hasLegacyUnpropagatedRunId(entry: QueuedDelivery): boolean {
+  const finals = acceptedPreparedOutboundEntries(entry.preparedBatch).filter(
+    (part) => part.publication?.kind === "final",
+  );
+  return (
+    finals.length > 0 &&
+    finals.every((part) => isLegacyUnpropagatedRunId(entry, part.publication?.runId))
+  );
+}

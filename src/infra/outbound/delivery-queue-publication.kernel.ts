@@ -8,7 +8,10 @@ import {
   upsertDeliveryQueueEntryInDatabase,
 } from "../delivery-queue-sqlite.kernel.js";
 import { mergeDeliveryPublicationEvidence } from "./delivery-queue-publication-evidence.js";
-import { assertDeliveryPublicationOwner } from "./delivery-queue-publication-owner.js";
+import {
+  assertDeliveryPublicationOwner,
+  isLegacyUnpropagatedRunId,
+} from "./delivery-queue-publication-owner.js";
 import { OUTBOUND_PUBLICATION_QUEUE_NAME } from "./delivery-queue-publication.types.js";
 import type {
   DeliveryPublicationEvidence,
@@ -117,7 +120,9 @@ function assertPublicationOwner(entry: QueuedDelivery, publication: ReplyPublica
     !Number.isSafeInteger(publication.publishedAtMs) ||
     (publication.receiptRequired &&
       (!publication.runId?.trim() || !publication.sessionKey?.trim())) ||
-    (publication.runId !== undefined && publication.runId !== entry.preparedBatch.runId) ||
+    (publication.runId !== undefined &&
+      publication.runId !== entry.preparedBatch.runId &&
+      !isLegacyUnpropagatedRunId(entry, publication.runId)) ||
     (publication.sessionKey !== undefined && publication.sessionKey !== entry.session?.key) ||
     publication.channel !== entry.channel ||
     (publication.accountId !== undefined &&
