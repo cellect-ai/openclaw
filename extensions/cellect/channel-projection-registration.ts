@@ -119,7 +119,7 @@ export function registerSlackChannelProjection(
           ? context.messageId.trim()
           : undefined;
     reconciler.noteActivity(sessionKey);
-    const { baseUrl, token } = connection();
+    const { token } = connection();
     if (!sessionKey || !token) {
       return;
     }

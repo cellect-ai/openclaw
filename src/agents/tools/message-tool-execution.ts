@@ -807,6 +807,7 @@ function* createMessageToolSteps(
             });
             return jsonResult({ path, bytes: Buffer.byteLength(content) });
           }
+          const sandboxRoot = options?.sandboxRoot;
           if (
             sandboxRoot &&
             result.kind === "action" &&

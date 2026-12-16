@@ -102,6 +102,7 @@ export type GatewayToolCallerIdentity = {
 
 export type GatewayToolCallerSource = {
   agentSessionKey?: string;
+  fsPolicy?: { readOnly?: boolean };
   gatewayUiCommandTarget?: GatewayUiCommandTarget;
   agentChannel?: string;
   currentMessagingTarget?: string;

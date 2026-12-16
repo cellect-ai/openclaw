@@ -10,7 +10,7 @@ import {
   expectSinglePayloadText,
   expectSingleToolErrorPayload,
 } from "./payloads.test-helpers.js";
-import { createToolFailureWarningPayload } from "./tool-error-warning.js";
+import { buildFailureWarning, createToolFailureWarningPayload } from "./tool-error-warning.js";
 
 const HINT =
   " I stopped there. Check any partial results before asking me to try again, or tell me to take a different route.";

@@ -264,6 +264,7 @@ export function completeDeliveryQueueEntryInDatabase(
     id,
     current,
     now,
+    undefined,
     completionReceipt,
   );
 }

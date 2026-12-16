@@ -35,9 +35,11 @@ import { FailoverError } from "./failover-error.js";
 import { markFallbackCandidateSkipped } from "./fallback-skip-cache.js";
 import { resetFallbackSkipCacheForTest } from "./fallback-skip-cache.test-support.js";
 import {
+  AgentHarnessPreflightError,
   AgentHarnessSessionSupersededError,
   AgentHarnessToolPolicyError,
   MissingAgentHarnessError,
+  recordAgentHarnessPreflightOwner,
 } from "./harness/errors.js";
 import { prepareAgentHarnessNativeToolPolicies } from "./harness/execution-environment.js";
 import { clearAgentHarnesses, registerAgentHarness } from "./harness/registry.js";

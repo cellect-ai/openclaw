@@ -873,7 +873,6 @@ async function drainQueuedEntry(
       );
     if (
       publicationCapture.incompletePayloadSend ||
-      adapterReturnedNoIdentity ||
       payloadOutcomes.some(hasMissingDeliveryIdentity) ||
       (entry.cronRunReceipt &&
         results.length > 0 &&

@@ -152,6 +152,7 @@ describe("delivery-queue storage", () => {
           id,
           pending,
           Date.now() - completionRetention.maxAgeMs - 1,
+          undefined,
           { platformMessageId: "expired-provider-part" },
         );
         upsertDeliveryQueueEntryInDatabase(
