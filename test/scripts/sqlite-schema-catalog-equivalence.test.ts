@@ -113,11 +113,11 @@ describe("generated SQLite schema catalogs", () => {
   });
 
   it.each([
-    ["full", "67f44246fa105b4fd3b35c746c90a45cfeb25a2c42267b3167f653249c79d698"],
-    ["runtime 0/0", "e6d30202c860978255f4bbf626fbe7e3faf153aa8265209337f96df157283cb0"],
-    ["runtime 0/1", "f2e053ad7604ae15e5a34978176ec85d2518032642cce0f2a47d5a669d88caf4"],
-    ["runtime 1/0", "70d4911da3a20eea5722d511ecba901aa2b2038fe796e1a08a70526746823ac2"],
-    ["runtime 1/1", "bc824158b3f37196bed2b9fdff4845fb8d2f975fd7aff836e48280515dcfe1ec"],
+    ["full", "03e244ef911e18bdccb4a837e8c325e46dc4e5deb41ff56f312948f6d1ea8bf7"],
+    ["runtime 0/0", "55b8152dcb4a085bae4792d63ddb6917f89d3cef582bc58ac0a189b846207582"],
+    ["runtime 0/1", "792c9e9ec411a83bf2359185d3fd536c4529070f3be370971ce9144f3db4840c"],
+    ["runtime 1/0", "39c4da3092b0c60ff0bc15587d39019d78de1c9798455c61a5ce900c31fbc1b7"],
+    ["runtime 1/1", "1cb4b00316820ac0f0c33e67b83b0151dab36f5da6c25972891661700b9e3c59"],
   ])("serves the pre-session-inbox %s catalog after a build swap", (_layout, hash) => {
     expect(readSqliteStateFingerprint(hash)).toBeDefined();
     expect(readSqliteStateCatalog(hash)).toBeDefined();
