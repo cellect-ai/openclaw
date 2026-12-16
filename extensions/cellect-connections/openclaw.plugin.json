@@ -1,0 +1,174 @@
+{
+  "id": "cellect-connections",
+  "legacyPluginIds": ["cellect-requester-google"],
+  "activation": {
+    "onStartup": true
+  },
+  "enabledByDefault": false,
+  "name": "Cellect Connections",
+  "description": "A person's own mail, calendar and drive sources, bound to the verified Slack or Fi/Matrix requester of a Cellect agent. Named cross-account reads require the existing audited owner entitlement.",
+  "contracts": {
+    "tools": [
+      "requester_gmail",
+      "requester_gdrive",
+      "m365_mail",
+      "cellect_mail",
+      "m365_shadow_mail",
+      "rfi_prepare_draft",
+      "co_prepare_draft",
+      "m365_review_read"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "agents",
+      "requesters"
+    ],
+    "properties": {
+      "personalMail": {
+        "type": "object", "additionalProperties": false,
+        "required": ["enabled", "orgId", "environment", "agentId", "model"],
+        "properties": {
+          "enabled": {"type": "boolean"},
+          "orgId": {"type": "string", "minLength": 1},
+          "environment": {"type": "string", "enum": ["prod", "staging", "dev"]},
+          "agentId": {"type": "string", "minLength": 1},
+          "model": {"type": "string", "minLength": 1}
+        }
+      },
+      "m365Mail": {
+        "type": "object", "additionalProperties": false,
+        "required": ["agents", "connections", "requesters", "superadminOwners", "crossMailboxDomains", "auditLog"],
+        "properties": {
+          "agents": {"type": "array", "items": {"type": "string"}},
+          "requesters": {"type": "object", "additionalProperties": {"type": "string", "format": "email"}},
+          "superadminOwners": {"type": "array", "items": {"type": "string", "format": "email"}},
+          "crossMailboxDomains": {"type": "array", "items": {"type": "string"}},
+          "superadminConnections": {"type": "object", "additionalProperties": {
+            "type": "object", "additionalProperties": false,
+            "required": ["clientId", "tenantId", "tokenCachePath"],
+            "properties": {"clientId": {"type": "string", "minLength": 1}, "tenantId": {"type": "string", "minLength": 1}, "tokenCachePath": {"type": "string", "pattern": "^/"}}
+          }},
+          "auditLog": {"type": "string", "minLength": 1},
+          "connections": {"type": "object", "additionalProperties": {
+            "type": "object", "additionalProperties": false,
+            "required": ["clientId", "tenantId", "tokenCachePath"],
+            "properties": {"clientId": {"type": "string", "minLength": 1}, "tenantId": {"type": "string", "minLength": 1}, "tokenCachePath": {"type": "string", "pattern": "^/"}}
+          }}
+        }
+      },
+      "ownedAccountProfiles": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["aliases", "googleAccounts", "approval"],
+          "properties": {
+            "aliases": {"type": "array", "items": {"type": "string", "format": "email"}},
+            "googleAccounts": {"type": "array", "items": {"type": "string", "format": "email"}},
+            "forwarding": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["from", "to"], "properties": {"from": {"type": "string", "format": "email"}, "to": {"type": "string", "format": "email"}}}},
+            "mailWriting": {"type": "object", "additionalProperties": false, "required": ["source", "instructions", "externalSignoff"], "properties": {
+              "source": {"type": "string", "minLength": 1, "maxLength": 300},
+              "instructions": {"type": "string", "minLength": 1, "maxLength": 2000},
+              "externalSignoff": {"type": "string", "minLength": 1, "maxLength": 300}
+            }},
+            "approval": {"type": "object", "additionalProperties": false, "required": ["method", "approvedBy", "approvedAt", "source"], "properties": {"method": {"const": "operator-approved"}, "approvedBy": {"type": "string", "format": "email"}, "approvedAt": {"type": "string"}, "source": {"type": "string"}}}
+          }
+        }
+      },
+      "gamBinary": {
+        "type": "string",
+        "minLength": 1
+      },
+      "gamConfigDir": {
+        "type": "string",
+        "minLength": 1
+      },
+      "auditLog": {
+        "type": "string",
+        "minLength": 1
+      },
+      "agents": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "minItems": 0
+      },
+      "requesters": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string",
+          "format": "email"
+        }
+      },
+      "crossAccess": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "tenantDomains": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "tenantAdminReads": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["orgId", "orgSlug"],
+        "properties": {
+          "orgId": {"type": "string", "minLength": 1},
+          "orgSlug": {"type": "string", "minLength": 1},
+          "gmailDomains": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+        }
+      },
+      "cellectMail": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "mailbox",
+          "ownerSlackId",
+          "clientId",
+          "tenantId",
+          "tokenCachePath",
+          "auditLog"
+        ],
+        "properties": {
+          "mailbox": {
+            "type": "string",
+            "format": "email"
+          },
+          "ownerSlackId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "clientId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "tenantId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "tokenCachePath": {
+            "type": "string",
+            "minLength": 1
+          },
+          "auditLog": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}
