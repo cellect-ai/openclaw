@@ -1,5 +1,5 @@
 import type { OpenClawPluginApi, OpenClawPluginToolContext } from "openclaw/plugin-sdk/core";
-import { registerShadowRequesterIdentity } from "openclaw/plugin-sdk/session-key-runtime";
+import { registerShadowRequesterIdentity } from "openclaw/plugin-sdk/gateway-runtime";
 import { assertMailWakeResponseClaims } from "./mail-wake-claims.js";
 import { mailWakeDelegationContext } from "./mail-wake-context.js";
 import { projectedMatrixRun } from "./projected-matrix-runs.js";

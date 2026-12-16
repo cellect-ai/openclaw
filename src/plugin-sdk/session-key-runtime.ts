@@ -17,7 +17,3 @@ export {
   registerGuestTurnCompletionHandler,
   type GuestTurnCompletion,
 } from "../infra/guest-turn-completion.js";
-export {
-  lookupShadowRequesterIdentity,
-  registerShadowRequesterIdentity,
-} from "../infra/shadow-requester-identity.js";
