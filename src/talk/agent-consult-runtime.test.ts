@@ -1099,7 +1099,17 @@ describe("realtime voice agent consult root admission", () => {
     runEmbeddedAgent.mockImplementationOnce(async () => {
       throw new Error("provider exploded");
     });
-    await expect(runConsult(runtime)).rejects.toThrow("provider exploded");
+    await expect(runConsult(runtime)).resolves.toEqual({
+      text: "I couldn't complete that check just now. Please ask me to try again.",
+    });
+    expect(getActiveGatewayRootWorkCount()).toBe(0);
+
+    runEmbeddedAgent.mockImplementationOnce(async () => {
+      throw new Error("Talk caller source authority is no longer active");
+    });
+    await expect(runConsult(runtime)).rejects.toThrow(
+      "Talk caller source authority is no longer active",
+    );
     expect(getActiveGatewayRootWorkCount()).toBe(0);
   });
 

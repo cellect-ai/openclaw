@@ -10,6 +10,7 @@ import {
   normalizeOptionalString,
   readNonBlankString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { formatSlackFileReferenceList } from "../file-reference.js";
 import type { SlackAttachment, SlackFile } from "../types.js";
 import {
@@ -192,7 +193,14 @@ export async function resolveSlackThreadStarter(
   if (cached && !params.refresh) {
     const now = asDateTimestampMs(Date.now());
     if (now !== undefined && cached.expiresAt > now) {
-      const value = cached.pending ? await cached.pending : cached.value;
+      const value = cached.pending
+        ? await racePromiseWithAbortSignal(cached.pending, params.signal, (signal) => {
+            if (THREAD_STARTER_CACHE.get(cacheKey) === cached) {
+              THREAD_STARTER_CACHE.delete(cacheKey);
+            }
+            return signal.reason;
+          })
+        : cached.value;
       return THREAD_STARTER_CACHE.get(cacheKey) === cached ? value : null;
     }
     THREAD_STARTER_CACHE.delete(cacheKey);
@@ -243,15 +251,21 @@ export async function resolveSlackThreadStarter(
       if (THREAD_STARTER_CACHE.get(cacheKey) === owner) {
         THREAD_STARTER_CACHE.delete(cacheKey);
       }
-      params.signal?.throwIfAborted();
-      logVerbose(
-        `slack thread starter fetch failed channel=${params.channelId} ts=${params.threadTs}: ${formatErrorMessage(err)}`,
-      );
+      if (!params.signal?.aborted) {
+        logVerbose(
+          `slack thread starter fetch failed channel=${params.channelId} ts=${params.threadTs}: ${formatErrorMessage(err)}`,
+        );
+      }
       return null;
     }
   })();
   owner.pending = pending;
-  const value = await pending;
+  const value = await racePromiseWithAbortSignal(pending, params.signal, (signal) => {
+    if (THREAD_STARTER_CACHE.get(cacheKey) === owner) {
+      THREAD_STARTER_CACHE.delete(cacheKey);
+    }
+    return signal.reason;
+  });
   return THREAD_STARTER_CACHE.get(cacheKey) === owner ? value : null;
 }
 

@@ -623,8 +623,11 @@ export async function handleSlackAction(
             overLimitReason,
           };
         };
+        const currentChannelProvider = normalizeOptionalLowercaseString(
+          context?.currentChannelProvider,
+        );
         const currentSlackChannelId =
-          normalizeOptionalLowercaseString(context?.currentChannelProvider) === "slack"
+          !currentChannelProvider || currentChannelProvider === "slack"
             ? context?.currentChannelId
             : undefined;
         const resolveFileShareTarget = async (

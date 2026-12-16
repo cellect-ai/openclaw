@@ -20,7 +20,7 @@ import {
   writePersistedAuthProfileStoreRaw as writeStore,
 } from "./sqlite.js";
 import { createAuthOwnerTestFixtures } from "./store-state-owner.test-support.js";
-import type { AuthProfileCredential } from "./types.js";
+import type { AuthProfileCredential, OAuthCredential } from "./types.js";
 
 const { seedRoot, apiKey } = createAuthOwnerTestFixtures();
 let root: Awaited<ReturnType<typeof seedRoot>>;
@@ -174,7 +174,7 @@ it("preserves authorization lifetime across same-account access-only OAuth broke
       expires: Date.now() + 60_000,
       accountId: "115664308146771261787",
       email: "lyashok@gmail.com",
-    } as unknown as AuthProfileCredential;
+    } as unknown as OAuthCredential;
     await upsert({ agentDir: root.agentDir, profileId, credential: initial });
     const authority = await captureMcpAuthProfileAuthorization({
       profileId,
@@ -223,7 +223,7 @@ it("retires authorization when access-only OAuth changes account or when a refre
     expires: Date.now() + 60_000,
     accountId: "acct-a",
     email: "a@example.com",
-  } as unknown as AuthProfileCredential;
+  } as unknown as OAuthCredential;
   await upsert({ agentDir: root.agentDir, profileId, credential: initial });
   withTransaction(root.agentDir, (database) =>
     enroll(database.db, "agent", {

@@ -127,15 +127,10 @@ it.each(
         disposition.endsWith("first") ? "second-id" : "first-id",
       ]);
     }
-    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
-    try {
-      await recover();
-    } finally {
-      clock.mockRestore();
-    }
+    await recover();
     expect(send).toHaveBeenCalledTimes(2);
     const pending = await loadPendingDeliveries(tmpDir);
-    if (mode === "recovery" && disposition.startsWith("unidentified")) {
+    if (disposition !== "complete") {
       expect(pending).toEqual([
         expect.objectContaining({
           id: completion.deliveryId,

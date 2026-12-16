@@ -75,7 +75,7 @@ describe("embedded run tool warnings", () => {
         { toolName, meta: "private command", error: "private output\nCommand exited with code 7" },
         { verboseLevel: "off" },
       ),
-    ).toBe(`⚠️ ${label} failed (exit 7)`);
+    ).toBe(`⚠️ ${label} failed (exit 7).${HINT}`);
   });
 
   it("does not add synthetic completion text", () => {

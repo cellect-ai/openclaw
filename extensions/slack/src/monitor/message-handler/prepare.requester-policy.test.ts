@@ -505,13 +505,24 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       channel: "C123",
       channel_type: "channel",
       user: "U1",
-      text: "please stop",
+      text: "/stop",
       ts: "1.000",
     } as SlackMessageEvent);
 
     assertPrepared(prepared);
     expect(prepared.ctxPayload.InboundEventKind).toBe("user_request");
-    expect(prepared.ctxPayload.CommandBody).toBe("please stop");
+    expect(prepared.ctxPayload.CommandBody).toBe("/stop");
+
+    const plainChat = await prepareMessageWith(slackCtx, defaultAccount, {
+      channel: "C123",
+      channel_type: "channel",
+      user: "U1",
+      text: "please stop",
+      ts: "2.000",
+    } as SlackMessageEvent);
+
+    assertPrepared(plainChat);
+    expect(plainChat.ctxPayload.InboundEventKind).toBe("room_event");
   });
 
   it("keeps the original deny behavior when the ephemeral notice fails", async () => {

@@ -81,7 +81,7 @@ import { runReconciledSentCommitHooks } from "./delivery-queue-recovery-commit-h
 import { recoveryCoordinator, recoveryLaneKey } from "./delivery-queue-recovery-coordinator.js";
 import { buildRecoveryDeliverParams } from "./delivery-queue-recovery-params.js";
 import {
-  canReplayAmbiguousFinalText,
+  canAttemptLiveFinalRecovery,
   isPermanentDeliveryError,
   recoveryPlatformAttemptId,
   resolveMaxRetries,
@@ -544,7 +544,6 @@ async function drainQueuedEntry(
     if (reconciliation?.status === "sent") {
       try {
         const result = buildReconciledSentResult(entry, reconciliation);
-        const evidence = captureDeliveryPublicationEvidence([result], entry);
         const acceptedEntries = acceptedPreparedOutboundEntries(entry.preparedBatch);
         const acceptedEntry = acceptedEntries.length === 1 ? acceptedEntries[0] : undefined;
         const batch = entry.cronRunReceipt
@@ -575,6 +574,7 @@ async function drainQueuedEntry(
             ? settleQueuedFailure({ ...opts, error }, stateContext)
             : recordRecoveryFailure(owner, error);
         }
+        const evidence = captureDeliveryPublicationEvidence([result], entry);
         if (entry.deliveryCompletion) {
           await settleDurableDelivery(
             entry.deliveryCompletion,
@@ -1275,7 +1275,7 @@ export async function recoverLiveFinalDelivery(
   stateContext: DeliveryQueueStateContext,
 ): Promise<LiveFinalDeliveryResult> {
   const entry = await loadUnfinishedDelivery(params.entryId, params.stateDir, stateContext);
-  if (!entry || !canReplayAmbiguousFinalText(entry) || entry.settlement) {
+  if (!entry || !canAttemptLiveFinalRecovery(entry) || entry.settlement) {
     return { status: "not-attempted" };
   }
   const eligibility = isDeliveryRecoveryRetryEligible(entry, Date.now());
