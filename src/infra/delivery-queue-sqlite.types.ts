@@ -90,6 +90,8 @@ export type DeliveryQueueEntryState = {
   producerClaimId?: string;
   attemptCount?: number;
   completionRetention?: DeliveryQueueCompletionRetention;
+  /** Minimal provider identity retained only for a producer that must finish downstream work. */
+  completionReceipt?: Readonly<{ platformMessageId: string }>;
   cronRunReceipt?: CronRunDeliveryReceipt;
   retainOnFailure?: true;
   acknowledgedAt?: number;
@@ -124,7 +126,7 @@ export function hasLiveDeliveryQueueClaim(
 }
 
 export function projectDeliveryQueueTerminalEntry(
-  entry: Pick<DeliveryQueueEntryState, "id" | "retryCount">,
+  entry: Pick<DeliveryQueueEntryState, "id" | "retryCount" | "completionReceipt">,
   terminalAt: number,
   terminal: "completed" | "failed",
   completionRetention?: DeliveryQueueCompletionRetention,
@@ -143,6 +145,7 @@ export function projectDeliveryQueueTerminalEntry(
     retryCount,
     ...(terminal === "completed" ? { acknowledgedAt: terminalAt } : { failedAt: terminalAt }),
     ...(completionRetention ? { completionRetention } : {}),
+    ...(entry.completionReceipt ? { completionReceipt: entry.completionReceipt } : {}),
     ...(recoveryState ? { recoveryState } : {}),
   };
 }

@@ -4,6 +4,8 @@ export type ResponsePrefixContext = {
   provider?: string;
   thinkingLevel?: string;
   identityName?: string;
+  /** Channel-native mention for the inbound sender (for example, `<@U123>` on Slack). */
+  senderMention?: string;
 };
 
 const TEMPLATE_VAR_PATTERN = /\{([a-zA-Z][a-zA-Z0-9.]*)\}/g;
@@ -15,7 +17,11 @@ const TEMPLATE_FIELDS: Readonly<Record<string, keyof ResponsePrefixContext>> = {
   think: "thinkingLevel",
   "identity.name": "identityName",
   identityname: "identityName",
+  "sender.mention": "senderMention",
+  sendermention: "senderMention",
 };
+/** Matches a template variable left in a resolved prefix; such a prefix must not be sent. */
+export const UNRESOLVED_RESPONSE_PREFIX_VAR_PATTERN = /\{[a-zA-Z][a-zA-Z0-9.]*\}/;
 
 export function resolveResponsePrefixTemplate(
   template: string | undefined,

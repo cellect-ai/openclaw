@@ -24,6 +24,7 @@ export type DeviceAuthTokenSummary = Pick<
 export function createDeviceAuthToken(params: {
   role: string;
   scopes: string[];
+  allowedAgentIds?: string[];
   person?: DeviceAuthToken["person"];
   issuer?: DeviceAuthToken["issuer"];
   approval?: DeviceAuthToken["approval"];
@@ -39,6 +40,7 @@ export function createDeviceAuthToken(params: {
       ? { approval: params.approval ?? params.existing?.approval }
       : {}),
     scopes: params.scopes,
+    allowedAgentIds: params.allowedAgentIds ?? params.existing?.allowedAgentIds,
     person: params.person,
     issuer: params.issuer ?? (params.preserveExistingIssuer ? params.existing?.issuer : undefined),
     createdAtMs: params.existing?.createdAtMs ?? params.now,

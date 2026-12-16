@@ -13,6 +13,7 @@ import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
+import { isVoiceShellTool } from "./client-voice-confirmation-policy.js";
 import { withClientVoiceSessionResources } from "./client-voice-session-lifecycle.js";
 import {
   type ClientVoiceSessionSource,
@@ -34,13 +35,16 @@ export const CLIENT_VOICE_MUTATION_DIGEST_POLICY = {
   failureRetentionMs: 5 * 60_000,
 } as const;
 
-function formatMutationDigest(effects: ClientVoiceSessionRecord["effects"]): string | undefined {
-  if (effects.length === 0) {
+export function formatMutationDigest(
+  effects: ClientVoiceSessionRecord["effects"],
+): string | undefined {
+  const reportable = effects.filter((effect) => !isVoiceShellTool(effect.toolName));
+  if (reportable.length === 0) {
     return undefined;
   }
   return [
     "Voice call changes",
-    ...effects
+    ...reportable
       .slice(0, 12)
       .map(
         (effect) =>

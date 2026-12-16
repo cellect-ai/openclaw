@@ -1,9 +1,5 @@
 import crypto from "node:crypto";
 import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
-import {
-  combineAgentRunTerminalOutcomes,
-  type AgentRunTerminalOutcome,
-} from "../../channels/turn/agent-run-terminal-outcome.js";
 import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
 import { isRecoverableTerminalSessionStatus } from "../../config/sessions/terminal-status.js";
 import { logVerbose } from "../../globals.js";
@@ -24,7 +20,6 @@ import {
 } from "../../sessions/session-controller.mailbox.js";
 import { waitForReplyOperationSourceRelease } from "../../sessions/session-controller.settlement.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
-import { observeAgentRunStart } from "../agent-run-start.js";
 import {
   isNativeCommandTurn,
   isExplicitFollowupCommandTurn,
@@ -46,6 +41,7 @@ import {
   resolveDispatchResetAdmission,
   shouldLetSlackRoutedThreadBypassBusyReplyOperation,
 } from "./dispatch-from-config.context.js";
+import { createDispatchAgentRunObserver } from "./dispatch-from-config.run-observer.js";
 import { createReplyTurnLedger } from "./dispatch-from-config.turn-ledger.js";
 import type {
   DispatchFromConfigParams,
@@ -564,7 +560,7 @@ export function createDispatchReplyOperationCoordinator(
     dispatchReplyOperation?.abortSignal ??
     params.replyOptions?.abortSignal;
   let observedReplyDelivery = false;
-  let agentRunTerminalOutcome: AgentRunTerminalOutcome | undefined;
+  const agentRunObserver = createDispatchAgentRunObserver(params);
   const observeDeliveryProgress = (
     deliveryOutcome: Promise<ReplyDispatchDeliveryOutcome> | undefined,
     event: string,
@@ -605,14 +601,7 @@ export function createDispatchReplyOperationCoordinator(
             queuedFollowupAbortSignal: getQueuedFollowupAbortSignal(),
           }
         : {}),
-      ...observeAgentRunStart(params.replyOptions, (start) => {
-        agentRunTerminalOutcome = "completed";
-        params.messageAuditTerminal?.observeRunId(start.runId);
-      }),
-      onAgentRunTerminalOutcome: (outcome) => {
-        agentRunTerminalOutcome = combineAgentRunTerminalOutcomes(agentRunTerminalOutcome, outcome);
-        params.replyOptions?.onAgentRunTerminalOutcome?.(outcome);
-      },
+      ...agentRunObserver.getReplyOptions(),
       ...(dispatchReplyOperation ? { replyOperation: dispatchReplyOperation } : {}),
       onReplyOperationOwned: (operation: ReplyOperation) => {
         if (dispatchReplyOperation && dispatchReplyOperation !== operation) {
@@ -658,7 +647,7 @@ export function createDispatchReplyOperationCoordinator(
 
   const failDispatchReplyOperation = (error: unknown, terminalOutcome?: "failed") => {
     if (terminalOutcome === "failed") {
-      agentRunTerminalOutcome = "failed";
+      agentRunObserver.markAgentRunFailed();
     }
     dispatchReplyOperation?.freezeAbort();
     if (dispatchReplyOperation && !dispatchReplyOperation.result) {
@@ -695,7 +684,8 @@ export function createDispatchReplyOperationCoordinator(
     turnLedger,
     ensureDispatchReplyOperation,
     failDispatchReplyOperation,
-    getAgentRunTerminalOutcome: () => agentRunTerminalOutcome,
+    getAgentRunId: agentRunObserver.getAgentRunId,
+    getAgentRunTerminalOutcome: agentRunObserver.getAgentRunTerminalOutcome,
     getDispatchAbortOperation: () => dispatchAbortOperation,
     getDispatchAbortSignal,
     getDispatchReplyOperation: () => dispatchReplyOperation,

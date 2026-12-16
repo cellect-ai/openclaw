@@ -10,7 +10,7 @@ import { getAgentRunLifecycleGeneration } from "../../infra/agent-run-registry.j
 import type { SessionControllerInput } from "../../sessions/session-controller.mailbox.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
-import { captureActiveCronManagementAuthority } from "../cron-creator-authority-context.js";
+import { captureActiveRequesterContinuationAuthority } from "../cron-creator-authority-context.js";
 import type { FollowupRequesterAuthority } from "./completion/session-followup-completion.types.js";
 import { isSubagentDeliveryWithheld } from "./registry/subagent-delivery-state.js";
 import type { SubagentRunRecord } from "./registry/subagent-registry.types.js";
@@ -31,6 +31,7 @@ import {
 type RequesterCronAuthority = {
   managementEntitlement?: CronCreatorAuthorityCapability["managementEntitlement"];
   personalProfileId?: string;
+  requesterOwner?: CronCreatorAuthorityCapability["requesterOwner"];
   requesterSessionKey: string;
   requesterSessionId: string;
   requesterAgentId: string;
@@ -113,6 +114,7 @@ function discard(authority: RequesterCronAuthority): void {
 function isCurrent(authority: RequesterCronAuthority): boolean {
   if (
     !authority.active ||
+    authority.requesterOwner?.isCurrent() === false ||
     authority.lifecycleGeneration !== getAgentRunLifecycleGeneration() ||
     !state.bySession.get(authority.requesterSessionKey)?.has(authority)
   ) {
@@ -193,7 +195,7 @@ export function prepareRequesterCronAuthority(params: {
   if (!requesterAgentId) {
     return undefined;
   }
-  const capture = captureActiveCronManagementAuthority({
+  const capture = captureActiveRequesterContinuationAuthority({
     runId: params.requesterTurnRunId,
     sessionKey: params.requesterSessionKey,
     agentId: requesterAgentId,
@@ -206,6 +208,7 @@ export function prepareRequesterCronAuthority(params: {
     sessionKey: params.requesterSessionKey,
     agentId: requesterAgentId,
     allowMissing: true,
+    followLifecycle: true,
   });
   let readyFacts: SessionFactsRead<PreparedSessionMutationFacts> | undefined;
   void preparedFacts.then(
@@ -269,6 +272,7 @@ export function prepareRequesterCronAuthority(params: {
         requesterSessionId: capture.sessionId,
         managementEntitlement: capture.managementEntitlement,
         personalProfileId: capture.personalProfileId,
+        requesterOwner: capture.requesterOwner,
         lifecycleGeneration: capture.lifecycleGeneration,
         sessionLifecycleRevision: session.entry.lifecycleRevision,
         sessionFacts,
@@ -420,6 +424,11 @@ type RequesterCronAuthorityDispatch = {
   isCurrent: () => boolean;
   consumed: boolean;
   pause?: { entry: SubagentRunRecord; scope?: CronCreatorAuthorityCapability; released?: true };
+  earlyPartition?: {
+    batch: readonly SubagentRunRecord[];
+    scope?: CronCreatorAuthorityCapability;
+    released?: true;
+  };
 };
 const activeDispatch = new AsyncLocalStorage<RequesterCronAuthorityDispatch>();
 
@@ -430,6 +439,7 @@ async function withRequesterCronAuthority<T>(
     requesterAgentId?: string;
     batch: readonly SubagentRunRecord[];
     rearmGeneration: number | undefined;
+    earlyPartition?: true;
     runId: string;
     isCurrent: () => boolean;
   },
@@ -441,6 +451,8 @@ async function withRequesterCronAuthority<T>(
     isSubagentPausedByYield(child) && child.requesterSettleWake?.pauseNotice
       ? { entry: child }
       : undefined;
+  const earlyPartition: RequesterCronAuthorityDispatch["earlyPartition"] =
+    !pause && params.earlyPartition === true ? { batch: [...params.batch] } : undefined;
   if (
     !authority ||
     authority.kind !== "yield" ||
@@ -449,9 +461,15 @@ async function withRequesterCronAuthority<T>(
     authority.requesterAgentId !== params.requesterAgentId ||
     authority.rearmGeneration === undefined ||
     authority.rearmGeneration !== params.rearmGeneration ||
+    (earlyPartition && !authority.requesterOwner) ||
     !(pause
       ? authority.batch.some((entry) => isSameSubagentRunOwner(entry, pause.entry))
-      : sameRequesterSettleBatch(authority.batch, params.batch))
+      : earlyPartition
+        ? earlyPartition.batch.length > 0 &&
+          earlyPartition.batch.every((member) =>
+            authority.batch.some((entry) => isSameSubagentRunOwner(entry, member)),
+          )
+        : sameRequesterSettleBatch(authority.batch, params.batch))
   ) {
     return await run();
   }
@@ -467,7 +485,12 @@ async function withRequesterCronAuthority<T>(
               isSubagentPausedByYield(pausedEntry) &&
               Boolean(pausedEntry.requesterSettleWake?.pauseNotice) &&
               params.isCurrent())
-        : authority.runScopeBound === true || params.isCurrent())
+        : earlyPartition
+          ? !earlyPartition.released &&
+            (earlyPartition.scope
+              ? earlyPartition.scope.active && !earlyPartition.scope.signal.aborted
+              : params.isCurrent())
+          : authority.runScopeBound === true || params.isCurrent())
     );
   };
   if (!current()) {
@@ -480,6 +503,7 @@ async function withRequesterCronAuthority<T>(
     isCurrent: current,
     consumed: false,
     pause,
+    earlyPartition,
   };
   try {
     return await activeDispatch.run(dispatch, run);
@@ -496,6 +520,7 @@ export function captureRequesterContinuationCaller(params: {
   requesterAgentId?: string;
   batch: readonly SubagentRunRecord[];
   rearmGeneration: number | undefined;
+  earlyPartition?: true;
   runId: string;
   isCurrent: () => boolean;
   deliveryRoute?: DeliveryContext;
@@ -534,6 +559,134 @@ export function captureRequesterFollowupContinuationCaller(
     : undefined;
 }
 
+export type PreparedRequesterFollowupAuthority = {
+  assertCurrent(): void;
+  bind(params: { entry: SubagentRunRecord; runs: ReadonlyMap<string, SubagentRunRecord> }): void;
+  release(): void;
+};
+
+/** Capture requester owner authority before registering a non-yielded child that wakes its parent. */
+export async function prepareRequesterFollowupAuthority(params: {
+  requesterTurnRunId: string;
+  requesterAgentId?: string;
+  requesterSessionKey: string;
+  requesterSessionId: string;
+  sourceSessionKey: string;
+}): Promise<PreparedRequesterFollowupAuthority | undefined> {
+  const requesterAgentId = params.requesterAgentId;
+  if (!requesterAgentId) {
+    return undefined;
+  }
+  const capture = captureActiveRequesterContinuationAuthority({
+    runId: params.requesterTurnRunId,
+    sessionKey: params.requesterSessionKey,
+    agentId: requesterAgentId,
+  });
+  if (!capture?.requesterOwner || capture.sessionId !== params.requesterSessionId) {
+    return undefined;
+  }
+  const sessionFacts = await prepareSessionMutationFacts({
+    cfg: getRuntimeConfig(),
+    sessionKey: params.requesterSessionKey,
+    agentId: requesterAgentId,
+    allowMissing: true,
+    followLifecycle: true,
+  });
+  let factsReleased = false;
+  const releaseFacts = () => {
+    if (factsReleased) {
+      return;
+    }
+    factsReleased = true;
+    sessionFacts.release();
+  };
+  try {
+    if (!capture.isActive()) {
+      releaseFacts();
+      return undefined;
+    }
+    const initial = sessionFacts.readCurrent(getRuntimeConfig()).target;
+    if (
+      !initial?.entry ||
+      initial.entry.sessionId !== params.requesterSessionId ||
+      initial.entry.archivedAt !== undefined
+    ) {
+      releaseFacts();
+      return undefined;
+    }
+    const sessionLifecycleRevision = initial.entry.lifecycleRevision;
+    const isSessionCurrent = () => {
+      try {
+        const current = sessionFacts.readCurrent(getRuntimeConfig()).target;
+        return Boolean(
+          current?.entry &&
+          current.entry.sessionId === params.requesterSessionId &&
+          current.entry.lifecycleRevision === sessionLifecycleRevision &&
+          current.entry.archivedAt === undefined,
+        );
+      } catch {
+        return false;
+      }
+    };
+    const authority: RequesterCronAuthority = {
+      kind: "followup",
+      requesterTurnRunId: params.requesterTurnRunId,
+      requesterAgentId,
+      requesterSessionKey: params.requesterSessionKey,
+      requesterSessionId: params.requesterSessionId,
+      sourceSessionKey: params.sourceSessionKey,
+      requesterOwner: capture.requesterOwner,
+      managementEntitlement: capture.managementEntitlement,
+      personalProfileId: capture.personalProfileId,
+      lifecycleGeneration: capture.lifecycleGeneration,
+      sessionLifecycleRevision,
+      isFollowupCurrent: isSessionCurrent,
+      releaseFollowup: releaseFacts,
+      active: true,
+    };
+    const session = state.bySession.get(params.requesterSessionKey) ?? new Set();
+    session.add(authority);
+    state.bySession.set(params.requesterSessionKey, session);
+    return {
+      assertCurrent: () => {
+        if (!capture.isActive() || !isCurrent(authority)) {
+          throw new Error("Requester followup authority retired before spawn registration");
+        }
+      },
+      bind({ entry, runs }) {
+        if (
+          authority.binding ||
+          authority.admittedRunId !== undefined ||
+          !capture.isActive() ||
+          !isCurrent(authority) ||
+          !isSameSubagentRunOwner(runs.get(entry.runId), entry) ||
+          entry.requesterSessionKey !== authority.requesterSessionKey ||
+          entry.requesterAgentId !== authority.requesterAgentId ||
+          entry.completionRequesterSessionId !== authority.requesterSessionId ||
+          entry.childSessionKey !== authority.sourceSessionKey
+        ) {
+          throw new Error("Requester followup authority does not own this child completion");
+        }
+        const key = getSubagentRunRuntimeKey(entry);
+        const previous = state.byEntry.get(key);
+        if (previous && previous !== authority) {
+          discard(previous);
+        }
+        authority.binding = { entry, runs };
+        state.byEntry.set(key, authority);
+      },
+      release: () => {
+        if (authority.admittedRunId === undefined && !authority.binding) {
+          discard(authority);
+        }
+      },
+    };
+  } catch (error) {
+    releaseFacts();
+    throw error;
+  }
+}
+
 export function captureRequesterFollowupAuthority(params: {
   requesterTurnRunId: string;
   requesterAgentId: string;
@@ -543,14 +696,16 @@ export function captureRequesterFollowupAuthority(params: {
   isCurrent: () => boolean;
   release: () => void;
 }): FollowupRequesterAuthority | undefined {
-  const capture = captureActiveCronManagementAuthority({
+  const capture = captureActiveRequesterContinuationAuthority({
     runId: params.requesterTurnRunId,
     sessionKey: params.requesterSessionKey,
     agentId: params.requesterAgentId,
   });
   if (
     !capture ||
-    (!capture.personalProfileId && capture.managementEntitlement?.source !== "channel-owner") ||
+    (!capture.requesterOwner &&
+      !capture.personalProfileId &&
+      capture.managementEntitlement?.source !== "channel-owner") ||
     capture.sessionId !== params.requesterSessionId
   ) {
     return undefined;
@@ -558,6 +713,7 @@ export function captureRequesterFollowupAuthority(params: {
   const authority: RequesterCronAuthority = {
     kind: "followup",
     ...params,
+    requesterOwner: capture.requesterOwner,
     managementEntitlement: capture.managementEntitlement,
     personalProfileId: capture.personalProfileId,
     lifecycleGeneration: capture.lifecycleGeneration,
@@ -622,6 +778,7 @@ export function consumeRequesterCronAuthorityAdmission(params: RequesterAdmissio
       callerOrigin: { kind: "unknown" };
       managementEntitlement?: CronCreatorAuthorityCapability["managementEntitlement"];
       personalProfileId?: string;
+      requesterOwner?: CronCreatorAuthorityCapability["requesterOwner"];
       isCurrent: () => boolean;
       bindRunScope: (scope: CronCreatorAuthorityCapability) => void;
       release?: () => void;
@@ -638,17 +795,24 @@ export function consumeRequesterCronAuthorityAdmission(params: RequesterAdmissio
     return undefined;
   }
   dispatch.consumed = true;
-  if (!dispatch.authority.managementEntitlement && !dispatch.authority.personalProfileId) {
+  const managementEntitlement = dispatch.earlyPartition
+    ? undefined
+    : dispatch.authority.managementEntitlement;
+  const personalProfileId = dispatch.earlyPartition
+    ? undefined
+    : dispatch.authority.personalProfileId;
+  if (!managementEntitlement && !personalProfileId && !dispatch.authority.requesterOwner) {
     return undefined;
   }
-  if (!dispatch.pause) {
+  if (!dispatch.pause && !dispatch.earlyPartition) {
     dispatch.authority.admittedRunId = params.runId;
   }
   return {
     runId: params.runId,
     callerOrigin: { kind: "unknown" },
-    managementEntitlement: dispatch.authority.managementEntitlement,
-    personalProfileId: dispatch.authority.personalProfileId,
+    managementEntitlement,
+    personalProfileId,
+    requesterOwner: dispatch.authority.requesterOwner,
     isCurrent: dispatch.isCurrent,
     ...(dispatch.pause
       ? {
@@ -658,16 +822,26 @@ export function consumeRequesterCronAuthorityAdmission(params: RequesterAdmissio
             }
           },
         }
-      : { release: () => discard(dispatch.authority) }),
+      : dispatch.earlyPartition
+        ? {
+            release: () => {
+              if (dispatch.earlyPartition) {
+                dispatch.earlyPartition.released = true;
+              }
+            },
+          }
+        : { release: () => discard(dispatch.authority) }),
     bindRunScope: (scope) => {
       if (
         dispatch.authority.runScopeBound ||
         dispatch.pause?.scope ||
+        dispatch.earlyPartition?.scope ||
         !dispatch.isCurrent() ||
         scope.runId !== params.runId ||
         scope.isCurrent !== dispatch.isCurrent ||
-        scope.managementEntitlement !== dispatch.authority.managementEntitlement ||
-        scope.personalProfileId !== dispatch.authority.personalProfileId ||
+        scope.managementEntitlement !== managementEntitlement ||
+        scope.personalProfileId !== personalProfileId ||
+        scope.requesterOwner !== dispatch.authority.requesterOwner ||
         scope.callerOrigin.kind !== "unknown" ||
         !scope.active ||
         scope.signal.aborted
@@ -676,6 +850,11 @@ export function consumeRequesterCronAuthorityAdmission(params: RequesterAdmissio
       }
       if (dispatch.pause) {
         dispatch.pause.scope = scope;
+        return;
+      }
+      if (dispatch.earlyPartition) {
+        // Early partitions prove the original requester without retiring the cohort's final authority.
+        dispatch.earlyPartition.scope = scope;
         return;
       }
       dispatch.authority.runScopeBound = true;

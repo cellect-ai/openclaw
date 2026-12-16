@@ -12,6 +12,7 @@ import { collectEntrySpoolPaths } from "./delivery-queue-media-paths.js";
 import { createDeliveryQueueMediaRetentionInDatabase } from "./delivery-queue-media-staging.kernel.js";
 import { outboundDeliveryQueueName } from "./delivery-queue-namespaces.js";
 import { resolveOutboundDeliveryQueueNameInDatabase } from "./delivery-queue-ownership.kernel.js";
+import { stageDeliveryPublicationInDatabase } from "./delivery-queue-publication.kernel.js";
 import type {
   AckDeliveryOptions,
   FailPendingDeliveryResult,
@@ -112,6 +113,14 @@ export function ackDeliveryInDatabase(
         preparedOutboundPayloads(current.preparedBatch),
         stateDir,
       );
+      stageDeliveryPublicationInDatabase(database, {
+        queueName,
+        entry: current,
+        evidence: options?.publicationEvidence,
+        evidenceByPayload: options?.publicationEvidenceByPayload,
+        suppressionsByPayload: options?.publicationSuppressionsByPayload,
+        suppressed: options?.suppressPublication ?? options?.suppressCompletionReceipt,
+      });
       const positive =
         hasExpectedClaim && options?.suppressCompletionReceipt !== true
           ? options?.confirmedDelivery
@@ -145,6 +154,7 @@ export function ackDeliveryInDatabase(
           current,
           Date.now(),
           cronRunReceipt,
+          options?.completionReceipt,
         );
       } else {
         deleteDeliveryQueueEntryInDatabase(database, queueName, id);

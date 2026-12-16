@@ -140,7 +140,7 @@ export const AskUserToolSchema = Type.Object(
     questions: Type.Optional(
       Type.Array(AskUserQuestionSchema, {
         minItems: 1,
-        maxItems: 3,
+        maxItems: 5,
         description: "Ask one question at a time unless the answers are needed together.",
       }),
     ),

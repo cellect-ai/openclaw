@@ -1,6 +1,7 @@
 import type { ActiveEmbeddedRunOwner } from "../../agents/embedded-agent-runner/runs.js";
 import { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { VerifiedRunStopActor } from "../../infra/run-stop-actor.js";
 import {
   captureSessionControllerStop,
   stopSession,
@@ -16,6 +17,8 @@ export async function stopEmbeddedSessionRun(params: {
   assertCurrent: () => void;
   hookContext: SessionStopRequest["hookContext"];
   afterParent?: () => void;
+  stopActor?: VerifiedRunStopActor;
+  preservePendingInputs?: true;
   persist: (owner: ActiveEmbeddedRunOwner) => Promise<void>;
 }): Promise<{
   aborted: boolean;
@@ -31,10 +34,11 @@ export async function stopEmbeddedSessionRun(params: {
     reason: "rpc",
     hookContext: params.hookContext,
     afterParent: params.afterParent,
+    ...(params.preservePendingInputs ? { preservePendingInputs: true } : {}),
     externalParent: {
       stop: () => {
         assertCurrent();
-        parentStatus = embeddedRun.stop();
+        parentStatus = embeddedRun.stop(params.stopActor);
         return parentStatus;
       },
       settled: embeddedRun.waitForSettlement(),
@@ -50,6 +54,7 @@ export async function stopEmbeddedSessionRun(params: {
         assertCurrent,
         beforeKill: applyParentStop,
         stopSource: "client-run",
+        ...(params.preservePendingInputs ? { preservePendingInputs: true } : {}),
       });
       return {
         stopped: descendants?.killed ?? 0,

@@ -35,6 +35,16 @@ export const SystemInfoResultSchema = closedObject({
   nodeVersion: Type.String(),
   pid: Type.Integer(),
   processInstanceId: Type.Optional(Type.String({ minLength: 1 })),
+  /** Resident lifecycle support; absence means unknown, not an unsafe fallback. */
+  lifecycle: Type.Optional(
+    closedObject({
+      idleRequiredHandoff: Type.Literal(true),
+      boundSuspension: Type.Literal(true),
+      voiceCallDrain: Type.Literal(true),
+      shutdownTimeoutMs: Type.Integer({ minimum: 1 }),
+      serviceStopTimeoutMs: Type.Integer({ minimum: 1 }),
+    }),
+  ),
   uptimeMs: Type.Integer(),
   cpuCount: Type.Integer(),
   cpuModel: Type.Optional(Type.String()),

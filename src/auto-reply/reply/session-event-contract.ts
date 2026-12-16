@@ -118,6 +118,8 @@ export type SessionEventOptions = {
   sourceTurnId?: string;
   internalPluginId?: string;
   sourceRunId?: string;
+  /** Captured completion correlation; never execution or sender authority. */
+  origin?: SystemEvent["origin"];
   execResultStored?: boolean;
   completedToolCall?: InputProvenance["completedToolCall"];
   deliveryContext?: DeliveryContext;
@@ -155,6 +157,8 @@ export type SessionEventSourcePolicy = Readonly<
 
 export type ScheduledSessionAutomation = {
   job: CronStoredJob;
+  /** Current candidate's restrict-only projection for a Doctor-converted heartbeat. */
+  legacyHeartbeatExplicitOnly?: boolean;
   occurrence: import("../../cron/scheduled-occurrence.js").ScheduledOccurrence;
   modelFallbackPolicy?: {
     useSubagentFallbacks: boolean;

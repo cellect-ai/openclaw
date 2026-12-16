@@ -8,6 +8,7 @@ import { type ModelRef } from "../agents/model-selection.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions.js";
 import { type SessionCreatedVia } from "../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { ChatRef } from "../sessions/chat-ref.js";
 import type { UserModelAccountSelection } from "./model-account-authority.js";
 
 export type SessionPatchProjectionParams = {
@@ -29,6 +30,8 @@ export type SessionPatchProjectionParams = {
   operatorAuthority?: AdmittedRunOperatorAuthority;
   /** Resolved spawn identity supplied only by the trusted creation owner. */
   preparedModelSelection?: ModelRef;
+  recordFullAccessConsent?: boolean;
+  deferredSelfSnooze?: ChatRef;
 };
 
 export type SessionPatchProjectionResult =

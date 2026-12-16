@@ -222,6 +222,8 @@ export type SubagentRegistrationScope = {
 
 export type RegisterSubagentRunOptions = {
   requesterRunInstance?: OperationalRunInstanceRef;
+  /** Retain the caller's admitted requester authority across spawn preparation. */
+  withRequesterAuthority?: <T>(run: () => T) => T;
   acceptedRunReplay?: true;
   assertCurrent?: () => void;
   assertPublicationCurrent?: () => void;

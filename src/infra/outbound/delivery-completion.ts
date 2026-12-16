@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { notifyNativeFinalDeliveryChanged } from "../../auto-reply/reply/native-final-delivery.js";
 import {
   resolveMessageReceiptPrimaryId,
   resolveReceiptSourceId,
@@ -55,13 +56,20 @@ import {
   type OutboundDeliveryResult,
 } from "./deliver-types.js";
 import {
+  nativeFinalBatchMemberIds,
+  selectNativeFinalMemberEvidence,
+  type NativeFinalMemberEvidence,
+} from "./delivery-completion-members.js";
+import {
   captureDeliveryPlacementEvidence,
   deliveryPlacementMatchesContext,
   resolveDeliveryPlacementEvidence,
   isConcreteDeliveryMessageId,
   type DeliveryPlacementEvidence,
 } from "./delivery-placement-evidence.js";
+import type { DeliveryPublicationEvidence } from "./delivery-queue-publication.types.js";
 import type { DurableDeliveryCompletion } from "./delivery-queue-types.js";
+import { normalizeTargetForProvider } from "./target-normalization.js";
 
 const log = createSubsystemLogger("outbound/delivery-completion");
 
@@ -161,10 +169,35 @@ export async function settlePendingFinalDelivery(
     stateContext?: DeliveryQueueStateContext;
     identifiedResult?: OutboundDeliveryResult;
     batch?: DeliveryEvidenceBatch;
+    finalPhysicalReceipt?: DeliveryPublicationEvidence;
+    requireFinalPhysicalReceipt?: true;
     clearAfterSettled?: true;
   } = {},
 ): Promise<DurableDeliveryCompletionResult> {
+  const memberIds = nativeFinalBatchMemberIds(completion);
+  if (memberIds) {
+    const outcomes = [];
+    for (const deliveryId of memberIds) {
+      outcomes.push(
+        await settlePendingFinalDelivery(
+          { ...completion, memberDeliveryIds: undefined, deliveryId },
+          state === "delivered" ? "unknown" : state,
+          expectedStates,
+          {
+            stateDir: options.stateDir,
+            stateContext: options.stateContext,
+            preserveActivity: options.preserveActivity,
+          },
+        ),
+      );
+    }
+    return (
+      outcomes.find((outcome) => outcome.state === "unknown" || outcome.state === "stale") ??
+      outcomes.at(-1)!
+    );
+  }
   let settled: DurableDeliveryCompletionResult["state"] = "stale";
+  let finalSource: { sourceRunId: string; sourceGeneration: string } | undefined;
   const scope = {
     agentId: completion.agentId,
     sessionKey: completion.sessionKey,
@@ -201,8 +234,27 @@ export async function settlePendingFinalDelivery(
   });
   const live: SessionActorAuthority = {
     assertCurrent() {},
-    authorize(_stage, facts) {
+    authorize(stage, facts) {
       const entry = facts.entry;
+      const sourceMatches = (plan?: { sourceRunId?: string; sourceGeneration?: string }) =>
+        (completion.sourceRunId === undefined || plan?.sourceRunId === completion.sourceRunId) &&
+        (completion.sourceGeneration === undefined ||
+          plan?.sourceGeneration === completion.sourceGeneration);
+      // The commit postimage of this owner's own cleanup has no pending plan; the
+      // transaction stage already matched it, and a retained receipt must still match.
+      const cleared =
+        stage === "commit" && options.clearAfterSettled && !entry?.pendingFinalDelivery;
+      const receipt = entry?.completedFinalDeliveries?.find(
+        (candidate) => candidate.intentId === completion.intentId,
+      );
+      if (
+        cleared
+          ? receipt !== undefined && !sourceMatches(receipt)
+          : !sourceMatches(entry?.pendingFinalDelivery)
+      ) {
+        refused = true;
+        throw new Error("Pending final source identity changed");
+      }
       if (
         authority &&
         (!entry ||
@@ -224,13 +276,19 @@ export async function settlePendingFinalDelivery(
     try {
       outcome = await runSessionActorCommand(actor, live, async (snapshot) => {
         const current = snapshot ?? (options.identifiedResult ? await actor.read(live) : undefined);
+        const capturedEvidence = evidence(current?.entry);
         return actor.deliverySettled(
           {
             commandId: randomUUID(),
             phaseId: randomUUID(),
             expected: current?.version,
-            settlement,
-            evidence: evidence(current?.entry),
+            settlement:
+              options.requireFinalPhysicalReceipt &&
+              state === "delivered" &&
+              !capturedEvidence.result?.finalPlatformMessageId
+                ? { ...settlement, state: "unknown" }
+                : settlement,
+            evidence: capturedEvidence,
           },
           live,
         );
@@ -255,10 +313,20 @@ export async function settlePendingFinalDelivery(
       throw new Error("Pending final delivery returned another settlement");
     }
     settled = outcome.value.state;
+    const postimage = outcome.receipt.postimage.entry;
+    const plan =
+      postimage?.pendingFinalDelivery?.intentId === completion.intentId
+        ? postimage.pendingFinalDelivery
+        : postimage?.completedFinalDeliveries?.find(
+            (candidate) => candidate.intentId === completion.intentId,
+          );
+    if (plan?.sourceRunId && plan.sourceGeneration && plan.projectionConsumers?.length)
+      finalSource = { sourceRunId: plan.sourceRunId, sourceGeneration: plan.sourceGeneration };
     if (outcome.failure) {
       throw new Error(outcome.failure.message);
     }
   });
+  if (finalSource) await notifyNativeFinalDeliveryChanged({ ...completion, ...finalSource });
   return { state: settled };
 }
 
@@ -325,13 +393,44 @@ export function resolveConfirmedDeliveryEvidence(
 }
 
 function resolvePendingFinalResultEvidence(
-  options: { identifiedResult?: OutboundDeliveryResult; batch?: DeliveryEvidenceBatch },
+  options: {
+    identifiedResult?: OutboundDeliveryResult;
+    batch?: DeliveryEvidenceBatch;
+    finalPhysicalReceipt?: DeliveryPublicationEvidence;
+  },
   context: DeliveryContext | undefined,
 ): SessionActorDeliveryEvidence["result"] {
   if (!context?.channel || !context.to || !options.identifiedResult) {
     return undefined;
   }
   const destination = { channel: context.channel, to: context.to, threadId: context.threadId };
+  const physical = options.finalPhysicalReceipt;
+  if (physical !== undefined) {
+    if (
+      physical.destination.channel !== context.channel ||
+      normalizeTargetForProvider(context.channel, physical.destination.to) !==
+        normalizeTargetForProvider(context.channel, context.to) ||
+      (physical.destination.accountId ?? "default") !== (context.accountId ?? "default") ||
+      String(physical.destination.threadId ?? "") !== String(context.threadId ?? "") ||
+      !deliveryPlacementMatchesContext(physical.placement, destination) ||
+      !physical.platformMessageIds.length ||
+      physical.platformMessageIds.some((id) => typeof id !== "string" || !id.trim()) ||
+      physical.platformMessageIds.at(-1) !== physical.platformMessageId ||
+      !physical.primaryPlatformMessageId?.trim() ||
+      !Number.isSafeInteger(physical.resultCount) ||
+      Number(physical.resultCount) <= 0
+    )
+      return undefined;
+    // The producer supplied complete immutable source-index evidence before observers.
+    // Never let mutable aggregate objects replace any part of this receipt.
+    return {
+      channel: context.channel,
+      platformMessageId: physical.primaryPlatformMessageId,
+      finalPlatformMessageId: physical.platformMessageId,
+      resultCount: physical.resultCount,
+      verifiedContext: structuredClone(context),
+    };
+  }
   const matchesPlacement = (placement: DeliveryPlacementEvidence | undefined): boolean =>
     deliveryPlacementMatchesContext(placement, destination);
   const matches = (result: OutboundDeliveryResult): boolean =>
@@ -442,10 +541,15 @@ export async function completeDurableDelivery(
   return settleDurableDelivery(completion, { result, batch }, stateDir, stateContext, target);
 }
 
-type DurableDeliveryTerminalEvidence =
-  | { result: OutboundDeliveryResult; batch?: DeliveryEvidenceBatch }
+type DurableDeliveryTerminalEvidence = (
+  | {
+      result: OutboundDeliveryResult;
+      batch?: DeliveryEvidenceBatch;
+      finalPhysicalReceipt?: DeliveryPublicationEvidence;
+    }
   | { rejectionError: string }
-  | { platformSendStarted: boolean };
+  | { platformSendStarted: boolean }
+) & { memberEvidence?: readonly NativeFinalMemberEvidence[] };
 
 export async function settleDurableDelivery(
   completion: DurableDeliveryCompletion,
@@ -454,6 +558,52 @@ export async function settleDurableDelivery(
   stateContext?: DeliveryQueueStateContext,
   target?: ConversationDeliveryTarget,
 ): Promise<DurableDeliveryCompletionResult> {
+  if (completion.kind === "pending-final") {
+    const members = nativeFinalBatchMemberIds(completion);
+    if (members) {
+      const outcomes = [];
+      for (const [index, deliveryId] of members.entries()) {
+        const member = selectNativeFinalMemberEvidence(
+          evidence.memberEvidence,
+          members.length,
+          index,
+        );
+        // A whole-batch pre-send refusal proves no member crossed transport.
+        const noSend =
+          !member &&
+          (("platformSendStarted" in evidence && !evidence.platformSendStarted) ||
+            "rejectionError" in evidence);
+        const memberState = member?.state ?? (noSend ? "suppressed" : "unknown");
+        const captured = member?.state === "delivered" ? member.receipt : undefined;
+        outcomes.push(
+          await settlePendingFinalDelivery(
+            { ...completion, memberDeliveryIds: undefined, deliveryId },
+            memberState,
+            undefined,
+            {
+              stateDir,
+              stateContext,
+              requireFinalPhysicalReceipt: true,
+              ...(index === members.length - 1 ? { clearAfterSettled: true as const } : {}),
+              ...(captured
+                ? {
+                    identifiedResult: {
+                      channel: captured.destination.channel,
+                      messageId: captured.primaryPlatformMessageId ?? "",
+                    },
+                    finalPhysicalReceipt: captured,
+                  }
+                : {}),
+            },
+          ),
+        );
+      }
+      return (
+        outcomes.find((outcome) => outcome.state === "unknown" || outcome.state === "stale") ??
+        outcomes.at(-1)!
+      );
+    }
+  }
   const state =
     "result" in evidence
       ? "delivered"
@@ -467,7 +617,13 @@ export async function settleDurableDelivery(
     const settled = await settlePendingFinalDelivery(completion, state, undefined, {
       stateDir,
       stateContext,
-      ...("result" in evidence ? { identifiedResult: evidence.result, batch: evidence.batch } : {}),
+      ...("result" in evidence
+        ? {
+            identifiedResult: evidence.result,
+            batch: evidence.batch,
+            finalPhysicalReceipt: evidence.finalPhysicalReceipt,
+          }
+        : {}),
     });
     if ("rejectionError" in evidence && settled.state === "suppressed") {
       enqueueSystemEvent(

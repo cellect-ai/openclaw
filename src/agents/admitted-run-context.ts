@@ -17,9 +17,11 @@ import {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeGatewayOperatorRecoverySnapshot } from "../gateway/operator-run-recovery-source.codec.js";
 import {
+  awaitAgentRunAdmission,
   captureAgentRunDelegatedSourceAssertion,
   claimAgentRunDelegatedAuthority,
   getAgentRunLifecycleGeneration,
+  getAgentRunContext,
   readAgentRunDelegatedAuthorityFailure,
   releaseAgentRunDelegatedAuthority,
   validateAgentRunDelegatedAuthority,
@@ -27,11 +29,16 @@ import {
 } from "../infra/agent-run-registry.js";
 import { scopeOperatorAccessDecisions } from "../infra/operator-access-decision.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
+import type { PluginHookRequesterContinuation } from "../plugins/hook-agent-context.types.js";
 import { prepareGatewayContextBindingOwner } from "../plugins/runtime/gateway-context-binding-owner.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-operator-authority.types.js";
+import {
+  resolvePostAdmissionRequesterContinuation,
+  resolvePreAdmissionRequesterContinuation,
+} from "./admitted-run-requester-continuation.js";
 import {
   createOperationalRunInstanceRef,
   type OperationalRunInstanceRef,
@@ -267,6 +274,7 @@ export type PreparedAgentRunAdmission = Readonly<{
 type DelegatedAuthorityLease = {
   authority: AgentRunDelegatedAuthority;
   foregroundClosed: boolean;
+  requesterContinuation?: PluginHookRequesterContinuation;
   assertSourceCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
 };
@@ -324,6 +332,92 @@ export function getAdmittedRunDelegatedAuthority(
   return lease && !lease.foregroundClosed && validateAgentRunDelegatedAuthority(lease.authority)
     ? lease.authority
     : undefined;
+}
+
+/** Attach the original requester only after native recovery admission proved its exact source. */
+export function bindAdmittedRunRequesterContinuation(
+  context: AdmittedRunContext,
+  source: PluginHookRequesterContinuation,
+): void {
+  const lease = delegatedAuthorityLeases.get(context);
+  if (
+    !lease ||
+    !getAdmittedRunDelegatedAuthority(context) ||
+    source.runId !== context.operationalRunInstance.runId ||
+    lease.requesterContinuation
+  ) {
+    throw new Error("Requester continuation requires its exact admitted run");
+  }
+  const assertSourceCurrent = source.assertCurrent;
+  const authority = lease.authority;
+  const assertCurrent = () => {
+    if (getAdmittedRunDelegatedAuthority(context) !== authority) {
+      throw new Error("Requester continuation is no longer active");
+    }
+    assertSourceCurrent();
+    const current = getAgentRunContext(source.runId);
+    if (
+      getAdmittedRunDelegatedAuthority(context) !== authority ||
+      current?.agentId !== source.agentId ||
+      current.sessionKey !== source.sessionKey ||
+      current.sessionId !== source.sessionId
+    ) {
+      throw new Error("Requester continuation is no longer active");
+    }
+  };
+  // Session facts may be installed by the admission owner after this callback.
+  // Projection and every use below require the complete exact incarnation.
+  assertSourceCurrent();
+  lease.requesterContinuation = Object.freeze({ ...source, assertCurrent });
+}
+
+/** Project current original-source custody, never the session's stored last sender. */
+export function resolveAdmittedRunRequesterContinuation(params: {
+  runId?: string;
+  sessionKey?: string;
+  sessionId?: string;
+}): PluginHookRequesterContinuation | undefined {
+  const current = params.runId ? getAgentRunContext(params.runId) : undefined;
+  const authority = current?.delegatedAuthority;
+  const context = authority && admittedContextsByAuthority.get(authority);
+  const lease = context && delegatedAuthorityLeases.get(context);
+  if (context && lease && !lease.requesterContinuation && current) {
+    const adopted = resolvePostAdmissionRequesterContinuation({
+      ...params,
+      current,
+      bind: (source) => bindAdmittedRunRequesterContinuation(context, source),
+    });
+    if (adopted) {
+      lease.requesterContinuation = adopted;
+    }
+  }
+  const proof =
+    lease?.requesterContinuation ??
+    (!authority && current && params.runId && params.sessionKey && params.sessionId
+      ? resolvePreAdmissionRequesterContinuation({
+          current,
+          runId: params.runId,
+          sessionKey: params.sessionKey,
+          sessionId: params.sessionId,
+          isAuthorityActive: (bound) => {
+            const admitted = admittedContextsByAuthority.get(bound);
+            return Boolean(admitted && getAdmittedRunDelegatedAuthority(admitted) === bound);
+          },
+        })
+      : undefined);
+  if (
+    !proof ||
+    proof.runId !== params.runId ||
+    proof.sessionKey !== params.sessionKey ||
+    proof.sessionId !== params.sessionId ||
+    current?.agentId !== proof.agentId ||
+    current.sessionKey !== proof.sessionKey ||
+    current.sessionId !== proof.sessionId
+  ) {
+    return undefined;
+  }
+  proof.assertCurrent();
+  return proof;
 }
 
 export function readAdmittedRunOperatorAuthority(
@@ -613,6 +707,11 @@ export function prepareAgentRunAdmission(params: {
           bindAdmittedRunDelegatedAuthority(context, assertSourceCurrent, operatorAuthority);
           admittedContext = context;
           try {
+            await awaitAgentRunAdmission(
+              params.facts.runId,
+              getAgentRunContext(params.facts.runId),
+            );
+            assertSourceCurrent?.();
             await params.onAdmitted?.(context);
             if (closed || !getAdmittedRunDelegatedAuthority(context)) {
               throw new Error("prepared execution authority closed during admission");

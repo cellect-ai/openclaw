@@ -64,6 +64,9 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
     groupId: prepared.isRoomish ? message.channel : undefined,
   };
   const reactionMessageTs = prepared.ackReactionMessageTs;
+  const typingReactionMessageTs = prepared.suppressTypingReaction
+    ? undefined
+    : (prepared.ackReactionMessageTs ?? message.ts);
   const messageTs = message.ts ?? message.event_ts;
   const incomingThreadTs = message.thread_ts;
   let didSetStatus = false;
@@ -150,9 +153,9 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
             eventScope: prepared.eventScope,
           });
         }
-        if (typingReaction && message.ts) {
+        if (typingReaction && typingReactionMessageTs) {
           didAddTypingReaction = true;
-          await updateReaction(reactSlackMessage, message.ts, typingReaction).catch(
+          await updateReaction(reactSlackMessage, typingReactionMessageTs, typingReaction).catch(
             (err: unknown) => {
               logVerbose(`slack send: typing reaction failed: ${formatSlackError(err)}`);
             },
@@ -177,9 +180,9 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
             );
           }
         }
-        if (didAddTypingReaction && typingReaction && message.ts) {
+        if (didAddTypingReaction && typingReaction && typingReactionMessageTs) {
           didAddTypingReaction = false;
-          await updateReaction(removeSlackReaction, message.ts, typingReaction).catch(
+          await updateReaction(removeSlackReaction, typingReactionMessageTs, typingReaction).catch(
             (err: unknown) => {
               logVerbose(`slack send: typing reaction removal failed: ${formatSlackError(err)}`);
             },

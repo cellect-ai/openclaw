@@ -82,9 +82,26 @@ type OpenClawPluginToolContextBase = {
   deliveryContext?: DeliveryContext;
   delivery?: OpenClawPluginToolDelivery;
   nativeChannelId?: string;
+  /** Host-supplied platform-native message id for the active inbound turn, not tool arguments. */
+  currentMessageId?: string | number;
   requesterSenderId?: string;
   requesterProfile?: Readonly<{ id: string }>;
   senderIsOwner?: boolean;
+  /**
+   * Opaque Fi shadow-turn attestation forwarded by the authenticated hooks
+   * caller. Present only on the isolated run a `hook:fi-shadow:` hook started.
+   * The gateway does not verify it; Fi does.
+   */
+  hookRequesterAttestation?: string;
+  /** Host-bound opaque receipt for the exact active generic mail-wake run. */
+  hookSourceLockCapability?: string;
+  /** Original authenticated mail source target when execution is projected to cron. */
+  hookMailWakeSessionKey?: string;
+  hostMailWakeEnvironment?: "dev" | "staging" | "prod";
+  /** The Fi environment the authenticated hook of this run named; host context only. */
+  hostHookFiEnvironment?: "dev" | "staging" | "prod";
+  /** Authenticated construction or guest hook environment, never model content. */
+  fiEnvironment?: "dev" | "staging" | "prod";
   memoryAudience?: MemoryAudience;
   memoryFlush?: { flushId: string };
   resolveUserMessageExcerpt?: (excerpt: string) => string | undefined;

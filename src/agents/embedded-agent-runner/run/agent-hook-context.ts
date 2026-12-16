@@ -1,3 +1,9 @@
+import { lookupHookFiEnvironment } from "../../../infra/hook-fi-environment.js";
+import {
+  lookupMailWakeSourceLock,
+  lookupMailWakeSessionKey,
+  lookupMailWakeEnvironment,
+} from "../../../infra/mail-wake-source-lock.js";
 import {
   buildAgentHookContextChannelFields,
   buildAgentHookContextIdentityFields,
@@ -6,7 +12,42 @@ import type { PluginHookAgentContext } from "../../../plugins/hook-types.js";
 import { readAdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
 import { buildAgentHookMemoryAudienceFields } from "../../harness/hook-context.js";
 import { resolveEffectiveSessionReadOnly } from "../../session-permission-exec-mode.js";
+import type { RunEmbeddedAgentInternalParams } from "./internal-params.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
+
+/** The pre-reply hook and later hooks share these exact native run facts. */
+export function buildEmbeddedPreReplyHookContext(
+  run: Pick<RunEmbeddedAgentInternalParams, "runId" | "jobId" | "sessionId" | "trigger"> &
+    Parameters<typeof buildAgentHookContextChannelFields>[0] &
+    Parameters<typeof buildAgentHookContextIdentityFields>[0],
+  input: {
+    sessionKey: string;
+    agentId: string;
+    workspaceDir: string;
+    activeProjectKeys: ReadonlySet<string> | readonly string[];
+    provider: string;
+    modelId: string;
+  },
+) {
+  return {
+    runId: run.runId,
+    jobId: run.jobId,
+    agentId: input.agentId,
+    sessionKey: input.sessionKey,
+    sessionId: run.sessionId,
+    workspaceDir: input.workspaceDir,
+    activeProjectKeys: [...input.activeProjectKeys],
+    modelProviderId: input.provider,
+    modelId: input.modelId,
+    trigger: run.trigger,
+    hookSourceLockCapability: lookupMailWakeSourceLock(run.runId, input.sessionKey),
+    hookMailWakeSessionKey: lookupMailWakeSessionKey(run.runId, input.sessionKey),
+    hostMailWakeEnvironment: lookupMailWakeEnvironment(run.runId, input.sessionKey),
+    hostHookFiEnvironment: lookupHookFiEnvironment(run.runId, input.sessionKey),
+    ...buildAgentHookContextChannelFields(run),
+    ...buildAgentHookContextIdentityFields(run),
+  };
+}
 
 type EmbeddedAgentHookRun = Pick<
   EmbeddedRunAttemptParams,

@@ -166,7 +166,7 @@ export const sessionDeliveryOperations = {
     const entry = readSessionDelivery(database, input.id);
     if (
       !entry ||
-      entry.kind === "systemEvent" ||
+      (entry.kind !== "agentTurn" && entry.kind !== "mediaCandidate") ||
       entry.sessionKey !== input.sessionKey ||
       (entry.kind === "mediaCandidate" && entry.taskId !== input.taskId)
     ) {
@@ -184,17 +184,17 @@ export const sessionDeliveryOperations = {
     }
     if (
       input.disposition === "approved" &&
-      entry.kind !== "mediaCandidate" &&
+      entry.kind === "agentTurn" &&
       entry.reviewedTaskId !== input.taskId
     ) {
       return "not_review_pending";
     }
     update(database, input.id, (current) => {
-      if (current.kind === "systemEvent") {
+      if (current.kind !== "agentTurn" && current.kind !== "mediaCandidate") {
         return current;
       }
       if (input.disposition === "approved") {
-        if (current.kind === "agentTurn") {
+        if (current.kind !== "mediaCandidate") {
           return current;
         }
         const {

@@ -18,6 +18,15 @@ it("leads with when to ask and distinguishes decisions from manual steps", () =>
   expect(description).toContain("sensible defaults");
   expect(description).toContain("action only they can perform");
   expect(description).not.toMatch(/ask_user|requiredAction/);
+  expect(description).toContain("Proceed (Recommended) vs Hold");
+  expect(description).toContain("retrieving available facts and prior answers");
+  expect(description).toContain("unresolved material decision");
+  expect(description).toContain("consent remain unanswered");
+  expect(description).not.toContain("continue with best judgment");
+  expect(description).toContain("OpenUI presentation surface");
+  expect(description).toContain(
+    "prefer publishing an interactive OpenUI card/interview instead of calling this tool",
+  );
 });
 
 it("distinguishes secret config references from egress permission without offering plaintext", () => {

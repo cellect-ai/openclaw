@@ -66,13 +66,18 @@ function sendProof<T extends { text: string }>(
 
 describe("matrix channel message adapter", () => {
   const adapter = matrixPlugin.message;
-  if (!adapter?.send?.text || !adapter.send.media) {
-    throw new Error("Expected Matrix text and media senders");
+  if (!adapter?.send?.text || !adapter.send.media || !adapter.send.payload) {
+    throw new Error("Expected Matrix text, media, and payload senders");
   }
-  const { text: sendText, media: sendMedia } = adapter.send;
+  const { text: sendText, media: sendMedia, payload: sendPayload } = adapter.send;
   beforeAll(async () => {
     mocks.sendMessageMatrix.mockResolvedValue({ messageId: "$warmup", roomId: "!room:example" });
     await sendText({ ...sendContext, text: "warmup" });
+  });
+
+  it("advertises question buttons on the runtime plugin", () => {
+    expect(matrixPlugin.agentPrompt?.questionInputMode).toBe("buttons");
+    expect(matrixPlugin.outbound?.presentationCapabilities?.buttons).toBe(true);
   });
 
   it("keeps all owner-provided Matrix receipt parts across the message adapter boundary", async () => {
@@ -198,6 +203,20 @@ describe("matrix channel message adapter", () => {
       },
       { parts: [{ kind: "voice" }] },
     );
+    const provePayload = async () => {
+      mocks.sendMessageMatrix.mockClear();
+      const result = await sendPayload({
+        ...sendContext,
+        text: "Question",
+        payload: { text: "Question" },
+        threadId: "$thread",
+      });
+      expectSend("Question", { accountId: "default", threadId: "$thread" });
+      expect(result.receipt).toMatchObject({
+        platformMessageIds: ["$event-1"],
+        threadId: "$thread",
+      });
+    };
     const proveReplyThread = sendProof(
       sendText,
       { text: "threaded", replyToId: "$reply", threadId: "$thread" },
@@ -210,6 +229,7 @@ describe("matrix channel message adapter", () => {
       proofs: {
         text: proveText,
         media: proveMedia,
+        payload: provePayload,
         replyTo: proveReplyThread,
         thread: proveReplyThread,
         messageSendingHooks: () => {

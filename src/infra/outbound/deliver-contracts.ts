@@ -99,6 +99,7 @@ export type ChannelHandler = {
   renderPresentation?: (
     payload: ReplyPayload,
     sourcePresentation?: MessagePresentation,
+    fallbackText?: string,
   ) => Promise<ReplyPayload | null>;
   presentationCapabilities?: ChannelOutboundAdapter["presentationCapabilities"];
   pinDeliveredMessage?: (params: {
@@ -190,6 +191,8 @@ export type ChannelHandlerParams = OutboundChannelContext & {
 };
 
 export type DeliverOutboundPayloadsCoreParams = OutboundChannelContext & {
+  /** @internal Core captures each native receipt before observer callbacks, including aggregate replacements. */
+  onCanonicalDeliveryResult?: (result: OutboundDeliveryResult) => void;
   payloads: ReplyPayload[];
   runId?: string;
   /** @internal Exact admitted execution provenance copied into durable custody. */
@@ -210,6 +213,8 @@ export type DeliverOutboundPayloadsCoreParams = OutboundChannelContext & {
   onPlatformSendStart?: (route: PlatformSendRoute, sourceIndex?: number) => Promise<void>;
   /** @internal Stable producer id used to make queue creation idempotent across crashes. */
   deliveryIntentId?: string;
+  /** Persist custody for reconciliation only; a fresh live owner must authorize every new send. */
+  recoveryPolicy?: "reconcile_only";
   /** @internal Retain the completed receipt for a producer-owned replayable intent. */
   completionRetention?: DeliveryQueueCompletionRetention;
   /** @internal Producer-specific durable recovery attempt budget. */

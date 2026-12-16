@@ -7,13 +7,7 @@ import {
   ErrorCodes,
   errorShape,
   validateTalkDictationRecoveryParams,
-  validateTalkSessionAcknowledgeMarkParams,
-  validateTalkSessionAppendAudioParams,
-  validateTalkSessionCancelOutputParams,
-  validateTalkSessionCloseParams,
   validateTalkSessionCreateParams,
-  validateTalkSessionSteerParams,
-  validateTalkSessionSubmitToolResultParams,
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { composeSessionSourceAssertion } from "../../../config/sessions/session-source-authority.js";
 import { assertSecretOwnerAvailable } from "../../../secrets/runtime-degraded-state.js";
@@ -28,32 +22,23 @@ import {
 } from "../../../talk/provider-internal.js";
 import { resolveConfiguredRealtimeVoiceProviderAsync } from "../../../talk/provider-resolver.js";
 import { admitOperatorTurnModel } from "../../operator-admission.js";
-import { prepareGatewayOperatorRunAuthority } from "../../operator-run-authority.js";
 import { ADMIN_SCOPE, hasGatewayAdminScope } from "../../operator-scopes.js";
 import { resolveSandboxedSessionCreation } from "../../operator-session-run.js";
 import { readGatewayRequestMutationAuthority } from "../../server-methods/session-mutation-guards.js";
 import type {
   GatewayRequestHandlerOptions,
   GatewayRequestHandlers,
-  RespondFn,
 } from "../../server-methods/types.js";
 import { defineValidatedGatewayHandler } from "../../server-methods/validation.js";
 import { resolveOperatorSessionCreation } from "../../session-creation-provenance.js";
 import { getSessionRowProjection } from "../../session-row-projection-access.js";
 import { withPreparedSessionResolve } from "../../sessions-resolve.js";
+import { consumeTalkBindingCapability } from "../../talk-binding-capability.js";
+import { isWebchatSessionAllowed } from "../../webchat-agent-authorization.js";
 import { retainTalkClientRunAuthority } from "../client-run-authority.js";
 import { resolveTalkAgentConsultAuthority } from "../client-tool-authority.js";
-import { createTalkHandoff, getTalkHandoff, revokeTalkHandoff } from "../handoff.js";
-import {
-  acknowledgeTalkRealtimeRelayMark,
-  cancelTalkRealtimeRelayTurn,
-  sendTalkRealtimeRelayAudio,
-  steerTalkRealtimeRelayAgentRun,
-  stopTalkRealtimeRelaySession,
-  submitTalkRealtimeRelayToolResult,
-} from "../relay/operations.js";
+import { createTalkHandoff } from "../handoff.js";
 import { createTalkRealtimeRelaySession } from "../relay/session-create.js";
-import { talkRequestError } from "../request-error.js";
 import {
   buildRealtimeInstructions,
   buildRealtimeVoiceLaunchOptions,
@@ -67,31 +52,17 @@ import {
   buildTalkRealtimeHistoryInstructions,
   readTalkRealtimeInitialItems,
 } from "../session-history.js";
-import {
-  forgetUnifiedTalkSession,
-  getUnifiedTalkSession,
-  rememberUnifiedTalkSession,
-  requireUnifiedTalkSessionConn,
-} from "../session-registry.js";
+import { rememberUnifiedTalkSession } from "../session-registry.js";
 import { restoreTalkSessionTarget } from "../session-start.js";
 import { prepareTalkSessionTarget, requirePreparedTalkSessionTarget } from "../session-target.js";
 import {
   createTalkTranscriptionRelaySession,
   readTalkDictationRecovery,
-  sendTalkTranscriptionRelayAudio,
-  stopTalkTranscriptionRelaySession,
 } from "../transcription-relay.js";
 import { prepareTalkVoiceReplacement } from "../voice-selection.js";
-
-function respondInvalidRequest(respond: RespondFn, message: string) {
-  respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, message));
-}
-
-const talkSessionError = (error: unknown) => talkRequestError(error, "session");
-
-function respondOk(respond: RespondFn, payload: unknown = { ok: true }) {
-  respond(true, payload, undefined);
-}
+import { prepareTalkMatrixBrowserRefusal } from "./matrix-browser-talk-authorization.js";
+import { talkSessionControlHandlers } from "./session-controls.js";
+import { respondInvalidRequest, respondOk, talkSessionError } from "./session-responses.js";
 
 function resolveDictationRecoveryBinding({
   client,
@@ -113,6 +84,8 @@ function resolveDictationRecoveryBinding({
 }
 
 export const talkSessionHandlers: GatewayRequestHandlers = {
+  ...talkSessionControlHandlers,
+
   "talk.dictation.recovery": defineValidatedGatewayHandler(
     "talk.dictation.recovery",
     validateTalkDictationRecoveryParams,
@@ -273,6 +246,17 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
         });
         const requested = replacement ? { ...params, ...replacement.launch } : params;
         const runtimeConfig = context.getRuntimeConfig();
+        const binding = normalizeOptionalString(params.binding);
+        if (binding && normalizeOptionalString(params.sessionKey)) {
+          return respondInvalidRequest(
+            respond,
+            "Talk binding and sessionKey are mutually exclusive",
+          );
+        }
+        const bound = binding ? consumeTalkBindingCapability(binding) : undefined;
+        if (binding && !bound) {
+          return respondInvalidRequest(respond, "Talk binding is invalid or expired");
+        }
         const realtimeConfig = await buildTalkRealtimeConfig(
           runtimeConfig,
           requested.provider,
@@ -285,6 +269,16 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
         const target = requirePreparedTalkSessionTarget(
           sessionMutationAuthorization?.talkSessionTarget,
         );
+        if (
+          bound &&
+          (bound.agentId !== target.agentId ||
+            (bound.sessionKey !== target.sessionKey && bound.sessionKey !== target.canonicalKey))
+        ) {
+          return respondInvalidRequest(
+            respond,
+            "Talk binding does not match the authorized session target",
+          );
+        }
         replacement?.assertCurrent(target);
         const { agentId } = target;
         const assertCommitAllowed = composeSessionSourceAssertion(
@@ -294,6 +288,22 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
             replacement?.assertCurrent(target);
           },
         );
+        assertCommitAllowed();
+        if (
+          (await prepareTalkMatrixBrowserRefusal({
+            cfg: runtimeConfig,
+            client,
+            sessionKey: target.canonicalKey,
+            agentId: target.agentId,
+            authorizedByBinding: Boolean(bound),
+          })) ||
+          !isWebchatSessionAllowed({ cfg: runtimeConfig, client, sessionKey: target.canonicalKey })
+        ) {
+          return respondInvalidRequest(
+            respond,
+            "Matrix Talk sessions require an authorized binding",
+          );
+        }
         assertCommitAllowed();
         assertSecretOwnerAvailable("capability", "talk:realtime");
         const resolution = await resolveConfiguredRealtimeVoiceProviderAsync({
@@ -340,13 +350,18 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
             "This realtime provider does not support forced agent consult routing",
           );
         }
-        const providerInstructions = await resolveTalkRealtimeProviderInstructions({
+        // Profile files do not depend on the session row. Read them while that
+        // row is ensured. History names the row, so it starts only after.
+        const instructionsPromise = resolveTalkRealtimeProviderInstructions({
           config: runtimeConfig,
           agentId,
           configuredInstructions: realtimeConfig.instructions,
           sessionKey: target.canonicalKey,
           warn: (message) => context.logGateway.warn(`talk realtime context: ${message}`),
         });
+        // A failure before the join below must not leave this read unhandled; the
+        // join still awaits and rethrows it.
+        instructionsPromise.catch(() => undefined);
         assertCommitAllowed();
         await restoreTalkSessionTarget(request, target, replacement?.source(target).assertCurrent);
         const ensuredSessionId = await ensureClientVoiceAgentSessionEntry({
@@ -388,7 +403,10 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           });
           replacement?.assertCurrent(target);
         };
-        const initialItems = await readTalkRealtimeInitialItems(target, assertEnsuredTargetCurrent);
+        const [providerInstructions, initialItems] = await Promise.all([
+          instructionsPromise,
+          readTalkRealtimeInitialItems(target, assertEnsuredTargetCurrent),
+        ]);
         assertEnsuredTargetCurrent();
         const model =
           normalizeOptionalString(providerConfig.model) ?? resolution.provider.defaultModel;
@@ -433,10 +451,9 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
               initialItems,
               voiceSelectionVoices: voices,
               instructions:
-                (controlSource !== "transcript"
-                  ? (providerInstructions ?? "")
-                  : buildRealtimeInstructions(providerInstructions)) +
-                buildTalkRealtimeHistoryInstructions(initialItems),
+                buildRealtimeInstructions(providerInstructions, params.sessionCapsule, {
+                  providerHandlesAgentConsult: controlSource !== "transcript",
+                }) + buildTalkRealtimeHistoryInstructions(initialItems),
               tools:
                 controlSource !== "transcript"
                   ? []
@@ -444,7 +461,18 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
               model: launchOptions.model,
               sessionTarget: target,
               voice: launchOptions.voice,
-              language: params.language,
+              language: params.language ?? "en",
+              transcriptionHints: params.transcriptionHints,
+              sessionCapsule: params.sessionCapsule,
+              speakerMxid: bound?.speakerMxid,
+              matrixRoute: bound
+                ? {
+                    channel: "matrix",
+                    roomId: bound.roomId,
+                    threadRootEventId: bound.threadRootEventId,
+                    accountId: bound.accountId,
+                  }
+                : undefined,
               forceAgentConsultOnFinalTranscript,
             });
           } catch (error) {
@@ -589,206 +617,6 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
         respond,
         `stt-tts talk.session.create requires transport="managed-room"`,
       );
-    },
-    talkSessionError,
-  ),
-  "talk.session.appendAudio": defineValidatedGatewayHandler(
-    "talk.session.appendAudio",
-    validateTalkSessionAppendAudioParams,
-    async ({ params, respond, client }) => {
-      const session = getUnifiedTalkSession(params.sessionId);
-      if (
-        !operatorScopeSatisfied("operator.talk", client?.connect.scopes ?? []) &&
-        (session.kind !== "transcription-relay" || !session.sessionTarget)
-      ) {
-        respondInvalidRequest(respond, "Session dictation cannot control a Talk session");
-        return;
-      }
-      if (session.kind === "realtime-relay") {
-        const connId = requireUnifiedTalkSessionConn(session, client?.connId);
-        await sendTalkRealtimeRelayAudio({
-          relaySessionId: session.relaySessionId,
-          connId,
-          audioBase64: params.audioBase64,
-          timestamp: params.timestamp,
-        });
-      } else if (session.kind === "transcription-relay") {
-        const connId = requireUnifiedTalkSessionConn(session, client?.connId);
-        sendTalkTranscriptionRelayAudio({
-          transcriptionSessionId: session.transcriptionSessionId,
-          connId,
-          audioBase64: params.audioBase64,
-        });
-      } else {
-        respondInvalidRequest(
-          respond,
-          "talk.session.appendAudio is not supported for managed-room sessions",
-        );
-        return;
-      }
-      respondOk(respond);
-    },
-    talkSessionError,
-  ),
-  "talk.session.cancelOutput": defineValidatedGatewayHandler(
-    "talk.session.cancelOutput",
-    validateTalkSessionCancelOutputParams,
-    async ({ params, respond, client }) => {
-      const session = getUnifiedTalkSession(params.sessionId);
-      if (session.kind !== "realtime-relay") {
-        respondInvalidRequest(respond, "talk.session.cancelOutput requires realtime relay");
-        return;
-      }
-      const connId = requireUnifiedTalkSessionConn(session, client?.connId);
-      const result = await cancelTalkRealtimeRelayTurn({
-        relaySessionId: session.relaySessionId,
-        connId,
-        reason: normalizeOptionalString(params.reason) ?? "output-cancelled",
-        turnId: normalizeOptionalString(params.turnId),
-      });
-      respondOk(respond, { ok: true, ...result });
-    },
-    talkSessionError,
-  ),
-  "talk.session.acknowledgeMark": defineValidatedGatewayHandler(
-    "talk.session.acknowledgeMark",
-    validateTalkSessionAcknowledgeMarkParams,
-    ({ params, respond, client }) => {
-      const session = getUnifiedTalkSession(params.sessionId);
-      if (session.kind !== "realtime-relay") {
-        respondInvalidRequest(respond, "talk.session.acknowledgeMark requires realtime relay");
-        return;
-      }
-      acknowledgeTalkRealtimeRelayMark({
-        relaySessionId: session.relaySessionId,
-        connId: requireUnifiedTalkSessionConn(session, client?.connId),
-        markName: params.markName,
-      });
-      respondOk(respond);
-    },
-    (error) => talkRequestError(error, "legacy-relay"),
-  ),
-  "talk.session.submitToolResult": defineValidatedGatewayHandler(
-    "talk.session.submitToolResult",
-    validateTalkSessionSubmitToolResultParams,
-    async ({ params, respond, client }) => {
-      const session = getUnifiedTalkSession(params.sessionId);
-      if (session.kind !== "realtime-relay") {
-        respondInvalidRequest(
-          respond,
-          "talk.session.submitToolResult is only supported for realtime relay sessions",
-        );
-        return;
-      }
-      const connId = requireUnifiedTalkSessionConn(session, client?.connId);
-      await submitTalkRealtimeRelayToolResult({
-        relaySessionId: session.relaySessionId,
-        connId,
-        callId: params.callId,
-        result: params.result,
-        options: params.options,
-      });
-      respondOk(respond);
-    },
-    talkSessionError,
-  ),
-  "talk.session.steer": defineValidatedGatewayHandler(
-    "talk.session.steer",
-    validateTalkSessionSteerParams,
-    async ({
-      params,
-      respond,
-      client,
-      context,
-      hasCurrentClientAuthority,
-      sessionMutationAuthorization,
-    }) => {
-      const session = getUnifiedTalkSession(params.sessionId);
-      if (session.kind === "realtime-relay") {
-        const connId = requireUnifiedTalkSessionConn(session, client?.connId);
-        const assertCurrent = () => {
-          sessionMutationAuthorization?.assertCurrent();
-          if (
-            getUnifiedTalkSession(params.sessionId) !== session ||
-            (sessionMutationAuthorization?.talkSessionTarget &&
-              sessionMutationAuthorization.talkSessionTarget !== session.sessionTarget)
-          ) {
-            throw new Error("Talk session changed while steering the agent run");
-          }
-        };
-        assertCurrent();
-        const captured = await prepareGatewayOperatorRunAuthority({
-          client: client ?? null,
-          context,
-          hasCurrentClientAuthority,
-        });
-        try {
-          const result = await steerTalkRealtimeRelayAgentRun({
-            relaySessionId: session.relaySessionId,
-            connId,
-            authority: {
-              ...resolveTalkAgentConsultAuthority(client),
-              operatorAuthority: captured?.authority,
-            },
-            sessionKey: normalizeOptionalString(params.sessionKey),
-            text: params.text,
-            mode: params.mode,
-            assertCurrent,
-          });
-          respondOk(respond, result);
-        } finally {
-          captured?.release();
-        }
-        return;
-      }
-      if (session.kind === "transcription-relay") {
-        respondInvalidRequest(respond, "talk.session.steer requires an agent-backed Talk session");
-        return;
-      }
-      if (client?.connId) {
-        getTalkHandoff(session.handoffId);
-      }
-      respondInvalidRequest(
-        respond,
-        "talk.session.steer requires the active managed-room connection",
-      );
-    },
-    talkSessionError,
-  ),
-  "talk.session.close": defineValidatedGatewayHandler(
-    "talk.session.close",
-    validateTalkSessionCloseParams,
-    async ({ params, respond, client }) => {
-      const session = getUnifiedTalkSession(params.sessionId);
-      if (
-        !operatorScopeSatisfied("operator.talk", client?.connect.scopes ?? []) &&
-        (session.kind !== "transcription-relay" || !session.sessionTarget)
-      ) {
-        respondInvalidRequest(respond, "Session dictation cannot control a Talk session");
-        return;
-      }
-      if (session.kind === "realtime-relay") {
-        const connId = requireUnifiedTalkSessionConn(session, client?.connId);
-        await stopTalkRealtimeRelaySession({
-          relaySessionId: session.relaySessionId,
-          connId,
-          disposition: params.disposition,
-        });
-      } else if (session.kind === "transcription-relay") {
-        const connId = requireUnifiedTalkSessionConn(session, client?.connId);
-        await stopTalkTranscriptionRelaySession({
-          transcriptionSessionId: session.transcriptionSessionId,
-          connId,
-          discard: params.discard,
-        });
-      } else {
-        getTalkHandoff(session.handoffId);
-        revokeTalkHandoff(session.handoffId);
-      }
-      if (session.kind !== "transcription-relay") {
-        forgetUnifiedTalkSession(params.sessionId);
-      }
-      respondOk(respond);
     },
     talkSessionError,
   ),

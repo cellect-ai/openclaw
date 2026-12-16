@@ -320,6 +320,8 @@ export type CreatePluginRuntimeOptions = {
   nodes?: PluginRuntime["nodes"];
   modelAuth?: PluginRuntime["modelAuth"];
   modelConfig?: PluginRuntime["modelConfig"];
+  channelRuntimeContextsOverlay?: () => PluginRuntime["channel"]["runtimeContexts"] | undefined;
+  channelRuntimeContextsDonor?: () => PluginRuntime["channel"]["runtimeContexts"] | undefined;
   allowGatewaySubagentBinding?: boolean;
 };
 

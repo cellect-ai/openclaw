@@ -371,6 +371,8 @@ export type CronToolsAllowProvenance =
     ));
 
 export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource"> & {
+  /** Doctor-only legacy producer marker; preserves explicit-only finals, never grants authority. */
+  legacyHeartbeatReplyPolicy?: true;
   requiresOperatorSource?: true;
   pluginCommand?: PluginCommandSchedule;
   operatorSource?: {

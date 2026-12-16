@@ -8,6 +8,7 @@ import {
   createPluginBlobStore,
   type OpenBlobStoreOptions,
 } from "../plugin-state/plugin-blob-store.js";
+import { copyLegacyPluginStateNamespace } from "../plugin-state/plugin-state-legacy-id-copy.js";
 import {
   createPluginStateKeyedStore,
   createPluginStateRuntimeStores,
@@ -241,6 +242,11 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
               if (options.retention === "retained") {
                 assertRuntimeCurrent();
               }
+              copyLegacyPluginStateNamespace({
+                pluginId,
+                legacyPluginIds: record.legacyPluginIds,
+                options,
+              });
               return createPluginStateKeyedStore<T>(
                 record.id,
                 options,
@@ -506,6 +512,8 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
                     };
                   });
               }),
+            listSessionKeys: (params) =>
+              runWithCurrentPluginScope(() => session.listSessionKeys(params)),
             createSessionEntry: async (params) => {
               const { createSessionEntry } = await loadSessionOwnership();
               return await runWithPluginScope(() => createSessionEntry(session, params));

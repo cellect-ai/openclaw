@@ -262,6 +262,7 @@ export async function authorizePendingAgentQuestionChannelAnswer(params: {
 
 export async function claimPendingAgentQuestionAnswerFromCaller(params: {
   sessionKey?: string;
+  expectedQuestionId?: string;
   text: string;
   persist?: () => Promise<void>;
   sourceRecorder?: UserTurnTranscriptRecorder;
@@ -303,7 +304,14 @@ export async function claimPendingAgentQuestionAnswerFromCaller(params: {
   }
   const { sessionKey, text, persist, sourceRecorder, onAnswerProcessed } = params;
   return claimQuestionAnswer(
-    { sessionKey, text, persist, sourceRecorder, authority },
+    {
+      sessionKey,
+      expectedQuestionId: params.expectedQuestionId,
+      text,
+      persist,
+      sourceRecorder,
+      authority,
+    },
     { onAnswerProcessed },
   );
 }
@@ -311,6 +319,7 @@ export async function claimPendingAgentQuestionAnswerFromCaller(params: {
 export async function claimPendingAgentQuestionAnswer(params: {
   channelAnswerScope?: string;
   sessionKey?: string;
+  expectedQuestionId?: string;
   text: string;
   persist?: () => Promise<void>;
   sourceRecorder?: UserTurnTranscriptRecorder;
@@ -368,6 +377,16 @@ async function claimQuestionAnswer(
 ): Promise<boolean> {
   const sessionKey = params.sessionKey?.trim();
   const state = readClaimableQuestion(sessionKey);
+  // This is a narrowing fence, not authorization. The ordinary creator/source
+  // authority and reservation below still own acceptance and final dispatch.
+  if (
+    params.expectedQuestionId &&
+    (!state || state.kind !== "gateway" || state.questionId !== params.expectedQuestionId)
+  ) {
+    throw new QuestionDispatchRefusedError(
+      "The selected question is no longer current; refresh its controls.",
+    );
+  }
   if (
     !state ||
     (state.channelAnswerScope !== undefined &&

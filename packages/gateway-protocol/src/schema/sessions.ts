@@ -262,6 +262,8 @@ export const SessionsPreviewParamsSchema = closedObject({
 });
 
 export const SessionsDescribeParamsSchema = closedObject({
+  /** Backend-only conditional continuation observation; never a permission grant. */
+  includeThreadContinuation: Type.Optional(Type.Boolean()),
   key: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
   includeNativeSubagents: Type.Optional(Type.Boolean()),
@@ -373,6 +375,15 @@ export const SessionsAbortParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
   clearQueued: Type.Optional(Type.Boolean()),
   userInitiated: Type.Optional(Type.Boolean()),
+  /** Application assertion admitted only from a configured, paired control issuer. */
+  stopActor: Type.Optional(
+    closedObject({
+      userId: Type.String({ minLength: 1, maxLength: 255 }),
+      roomId: Type.String({ minLength: 1, maxLength: 255 }),
+      threadRootEventId: Type.String({ minLength: 1, maxLength: 255 }),
+      agentMxid: Type.String({ minLength: 1, maxLength: 255 }),
+    }),
+  ),
 });
 
 export const SessionsPluginPatchParamsSchema = closedObject({

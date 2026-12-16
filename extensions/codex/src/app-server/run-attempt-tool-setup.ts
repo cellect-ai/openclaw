@@ -112,6 +112,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
     yieldDetected: boolean;
     yieldMessage?: string;
     yieldAcknowledgment?: string;
+    yieldExecWakeArmed?: true;
     persistentWebSearchAllowed?: boolean;
     webSearchAllowed: boolean;
   } = {
@@ -239,10 +240,15 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
           cronCreatorAuthorityUnavailableReason: "queued-local-operator-configured-mcp" as const,
         }
       : {}),
-    onYieldDetected: (message: string, acknowledgment: string | undefined) => {
+    onYieldDetected: (
+      message: string,
+      acknowledgment: string | undefined,
+      execWakeArmed?: true,
+    ) => {
       toolState.yieldDetected = true;
       toolState.yieldMessage = message;
       toolState.yieldAcknowledgment = acknowledgment;
+      toolState.yieldExecWakeArmed = execWakeArmed;
     },
     claimYieldCompletion: () => runtimeYieldCompletionClaim.current?.() ?? false,
     onCodexAppServerEvent: (event: Parameters<typeof emitCodexAppServerEvent>[1]) => {

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { normalizeSortedUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { normalizeDeviceAuthScopes } from "../shared/device-auth.js";
 import { roleScopesAllow } from "../shared/operator-scope-compat.js";
 import {
@@ -130,6 +131,7 @@ export function reusablePairedDeviceToken(
   params: {
     role: string;
     scopes: string[];
+    allowedAgentIds?: string[];
     authenticatedToken?: string;
     issuer?: DeviceAuthToken["issuer"];
     person?: DeviceAuthToken["person"];
@@ -145,6 +147,10 @@ export function reusablePairedDeviceToken(
     listApprovedPairedDeviceRoles(device).includes(role) &&
     existing &&
     !existing.revokedAtMs &&
+    (params.allowedAgentIds === undefined ||
+      (existing.allowedAgentIds !== undefined &&
+        JSON.stringify(normalizeSortedUniqueTrimmedStringList(existing.allowedAgentIds)) ===
+          JSON.stringify(normalizeSortedUniqueTrimmedStringList(params.allowedAgentIds)))) &&
     scopesWithinApprovedDeviceBaseline({
       role,
       scopes: params.person?.deviceScopes ?? requestedScopes,

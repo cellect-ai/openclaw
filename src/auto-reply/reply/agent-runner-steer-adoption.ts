@@ -398,6 +398,7 @@ export async function runActiveReplySteer(
               consumeForSubmission: () => consumePendingGroupHistory(followupRun) ?? context,
             }
           : context,
+      expectedQuestionId: followupRun.expectedQuestionId,
       inboundAudio: followupRun.currentInboundAudio === true,
       assertCurrent: assertReadCurrent,
       toolAuthorityPreparation: bindPreparedToolAuthority(

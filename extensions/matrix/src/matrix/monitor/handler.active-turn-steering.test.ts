@@ -58,15 +58,21 @@ function runWithReplyResolver(
 }
 
 describe("Matrix active-turn steering admission", () => {
-  it("lets an explicit /steer command reach queue policy while the prior Matrix turn is active", async ({
-    signal,
-  }) => {
-    const followupBody = "/steer use the monochrome version instead";
+  it.for([
+    { operatorGrant: undefined, description: "passes an explicit steer command to queue policy" },
+    {
+      operatorGrant: "opaque-grant-id",
+      description: "queues a marked event for separate admission",
+    },
+  ])("$description while another Matrix turn is active", async ({ operatorGrant }, { signal }) => {
+    const followupBody = operatorGrant
+      ? "Run a separate review"
+      : "/steer use the monochrome version instead";
     installMatrixMonitorTestRuntime();
     const tempDir = tempDirs.make("openclaw-matrix-steer-");
     const storePath = path.join(tempDir, "sessions.json");
-    const activeEventId = "$active-explicit-steer";
-    const followupEventId = "$explicit-steer";
+    const activeEventId = operatorGrant ? "$active-before-operator" : "$active-explicit-steer";
+    const followupEventId = operatorGrant ? "$operator-followup" : "$explicit-steer";
     const activeResolverStarted = createDeferred<void>();
     const releaseActiveResolver = createDeferred<void>();
     const followupResolverAdopted = createDeferred<void>();
@@ -75,6 +81,7 @@ describe("Matrix active-turn steering admission", () => {
     const inboundLifecycles = new Map<string, TurnAdoptionLifecycle | undefined>();
     let followupResolverLifecycle: TurnAdoptionLifecycle | undefined;
     let followupResolverContext: FinalizedMsgContext | undefined;
+    let separateTurn: GetReplyOptions["separateTurn"];
 
     const cfg = {
       session: { store: storePath },
@@ -93,6 +100,7 @@ describe("Matrix active-turn steering admission", () => {
         if (eventId === followupEventId) {
           followupResolverContext = ctx;
           followupResolverLifecycle = options?.turnAdoptionLifecycle;
+          separateTurn = options?.separateTurn;
           if (!followupResolverLifecycle?.onDeferred) {
             throw new Error("expected Matrix follow-up deferral ownership");
           }
@@ -139,14 +147,11 @@ describe("Matrix active-turn steering admission", () => {
       expect(activeOutcome).toBe("admitted");
       expect(queuePolicyResolver).toHaveBeenCalledTimes(1);
 
-      followupTurn = handler(
-        "!room:example.org",
-        createMatrixTextMessageEvent({
-          eventId: followupEventId,
-          body: followupBody,
-        }),
-        followupLifecycle,
-      );
+      const event = createMatrixTextMessageEvent({ eventId: followupEventId, body: followupBody });
+      if (operatorGrant) {
+        event.content = { ...event.content, "ai.cellect.operator_turn_grant": operatorGrant };
+      }
+      followupTurn = handler("!room:example.org", event, followupLifecycle);
       const followupOutcome = await Promise.race([
         followupResolverAdopted.promise.then(() => "adopted"),
         followupTurn.then(() => "returned"),
@@ -156,6 +161,7 @@ describe("Matrix active-turn steering admission", () => {
       expect(queuePolicyResolver).toHaveBeenCalledTimes(2);
 
       expect(followupResolverContext?.CommandBody).toBe(followupBody);
+      expect(separateTurn).toBe(operatorGrant ? true : undefined);
       expect(inboundLifecycles.get(followupEventId)).toBe(followupLifecycle);
       expect(followupResolverLifecycle).toMatchObject({ admission: "exclusive" });
       expect(followupLifecycle.onDeferred).toHaveBeenCalledOnce();

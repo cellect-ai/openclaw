@@ -138,6 +138,8 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   ReplyThreading?: ReplyThreadingPolicy;
   ReplyToMode?: ReplyToMode;
   ReplyToId?: string;
+  /** Transport-verified native question reply; narrows answer selection, never grants authority. */
+  ExpectedQuestionId?: string;
   RootMessageId?: string;
   ReplyToIdFull?: string;
   ReplyToBody?: string;
@@ -251,6 +253,12 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   SenderE164?: string;
   SenderIsBot?: boolean;
   SenderIsSelf?: boolean;
+  /**
+   * Channel-ingress fact: whether the platform itself proved `SenderId` for this
+   * event ("verified") or another party only named it ("asserted"). Absent when
+   * the channel does not report it; absence is never proof.
+   */
+  SenderAuthentication?: "verified" | "asserted";
   Timestamp?: number;
   LocationLat?: number;
   LocationLon?: number;

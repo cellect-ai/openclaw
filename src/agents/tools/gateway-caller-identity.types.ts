@@ -36,6 +36,11 @@ export type GatewayToolCallerIdentity = {
   sessionEventSettings?: Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">>;
   /** Follow-ups cannot add automatic delivery to a message-tool-only source. */
   sessionEventDelivery?: false;
+  readOnly?: boolean;
+  sessionEventSteerEligible?: true | (() => boolean);
+  sessionEventSteerNarrowed?: true | (() => boolean);
+  sessionFullAccessConsent?: boolean;
+  permissionSelectionSessionId?: string;
   gatewayUiCommandTarget?: GatewayUiCommandTarget;
   /** Prepared requesting-tool posture; absent authority never bypasses approvals. */
   fullPermission?: boolean;

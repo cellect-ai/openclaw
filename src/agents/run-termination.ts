@@ -11,6 +11,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { STOPPED_RUN_TOOL_RESULT_TEXT } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { createAbortError } from "../infra/abort-signal.js";
 import { hasLifecycleErrorCode as hasAgentRunAbortCode } from "../infra/agent-lifecycle-error.js";
+import { ConversationRunStopReason, type VerifiedRunStopActor } from "../infra/run-stop-actor.js";
 import { isGatewayRestartDrainError } from "../process/gateway-work-admission.js";
 import { findAgentRunTerminalOutcome } from "./agent-run-terminal-error.js";
 import {
@@ -62,12 +63,29 @@ const CHAT_ABORT_DIAGNOSTIC_REASONS = [
 export type ChatAbortDiagnosticReason = (typeof CHAT_ABORT_DIAGNOSTIC_REASONS)[number];
 export type CausedAbortError = Error & { readonly abortCause: ChatAbortDiagnosticReason };
 
-export function createAgentRunDirectAbortError(cause: ChatAbortDiagnosticReason): CausedAbortError {
-  return Object.assign(createAbortError(AGENT_RUN_ABORTED_ERROR), {
-    code: AGENT_RUN_DIRECT_ABORT_ERROR_CODE,
-    abortCause: cause,
-    ...(cause === "user-stop" ? { userInitiated: true } : {}),
-  });
+export function createAgentRunDirectAbortError(
+  cause: ChatAbortDiagnosticReason = "external_signal",
+  stopActor?: VerifiedRunStopActor,
+): CausedAbortError {
+  return Object.assign(
+    stopActor
+      ? new ConversationRunStopReason(stopActor)
+      : createAbortError(AGENT_RUN_ABORTED_ERROR),
+    {
+      code: AGENT_RUN_DIRECT_ABORT_ERROR_CODE,
+      abortCause: cause,
+      ...(cause === "user-stop" ? { userInitiated: true } : {}),
+    },
+  );
+}
+
+/** `instanceof` reads the prototype, which a revoked proxy refuses; such a reason is not a Stop. */
+function isConversationRunStopReason(value: unknown): value is ConversationRunStopReason {
+  try {
+    return value instanceof ConversationRunStopReason;
+  } catch {
+    return false;
+  }
 }
 
 export function createCausedAbortError(cause: ChatAbortDiagnosticReason): CausedAbortError {
@@ -116,7 +134,10 @@ export function describeStoppedRunToolResult(reason: unknown): string | undefine
 }
 
 export function isAgentRunDirectAbortReason(value: unknown): boolean {
-  return hasAgentRunAbortCode(value, AGENT_RUN_DIRECT_ABORT_ERROR_CODE);
+  return (
+    isConversationRunStopReason(value) ||
+    hasAgentRunAbortCode(value, AGENT_RUN_DIRECT_ABORT_ERROR_CODE)
+  );
 }
 
 export function isUserInitiatedAgentRunAbortReason(value: unknown): boolean {
@@ -196,6 +217,7 @@ export function isSessionPlacementSettlementClosedError(value: unknown): boolean
 
 export function resolveAgentRunAbortLifecycleFields(signal: AbortSignal | undefined): {
   aborted?: true;
+  stopActor?: VerifiedRunStopActor;
   stopReason?:
     | typeof AGENT_RUN_ABORTED_STOP_REASON
     | typeof AGENT_RUN_RESTART_ABORT_STOP_REASON
@@ -220,6 +242,7 @@ export function resolveAgentRunAbortLifecycleFields(signal: AbortSignal | undefi
   return {
     aborted: true,
     stopReason,
+    ...(isConversationRunStopReason(signal.reason) ? { stopActor: signal.reason.actor } : {}),
   };
 }
 
@@ -260,6 +283,9 @@ export function resolveAgentRunErrorLifecycleFields(
   const abortFields = resolveAgentRunAbortLifecycleFields(signal);
   if (abortFields.aborted) {
     return abortFields;
+  }
+  if (isConversationRunStopReason(error)) {
+    return { aborted: true, stopReason: AGENT_RUN_ABORTED_STOP_REASON, stopActor: error.actor };
   }
   if (isAgentRunDirectAbortReason(error)) {
     return { aborted: true, stopReason: directAbortStopReason(error) };

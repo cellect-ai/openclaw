@@ -1,5 +1,6 @@
 import type { CyberAccessProgram } from "../../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { SessionSourceAssertion } from "../../../config/sessions/session-source-authority.js";
+import type { MediaFact } from "../../../media/media-facts.js";
 import type { FastMode } from "../../../shared/fast-mode.js";
 import type { SpawnRequesterConversationSource } from "../../spawn-requester-origin.js";
 import type { SpawnedToolContext } from "../../spawned-context.js";
@@ -55,6 +56,8 @@ export type SpawnSubagentContext = SpawnedToolContext &
     senderIsOwner?: boolean;
     expectedParentSessionId?: string;
     requesterTurnRunId?: string;
+    /** Retain the caller's admitted requester authority across spawn preparation. */
+    withRequesterAuthority?: <T>(run: () => T) => T;
     nativePluginOwner?: import("../registry/subagent-registry.types.js").SubagentRunRecord["nativePluginOwner"];
     subagentProfile?: import("../../../plugins/subagent-profile.types.js").RegisteredSubagentProfile;
     completionOwnerKey?: string;
@@ -65,6 +68,7 @@ export type SpawnSubagentContext = SpawnedToolContext &
     requesterAgentIdOverride?: string;
     requesterRunId?: string;
     assertActive?: SessionSourceAssertion;
+    parentTurnMedia?: readonly MediaFact[];
     signal?: AbortSignal;
   };
 

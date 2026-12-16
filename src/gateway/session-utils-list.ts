@@ -13,12 +13,13 @@ import { getMainThreadTaskName, runWithMainThreadTask } from "../infra/main-thre
 import { LEGACY_IMPLICIT_AGENT_ID, normalizeAgentId } from "../routing/session-key.js";
 import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import {
-  SESSIONS_LIST_OWNER_LIMIT,
   SESSIONS_LIST_TRANSCRIPT_LIMIT,
+  SESSIONS_LIST_OWNER_LIMIT,
 } from "../shared/session-list-limits.js";
 import { isUnfinishedSubagent } from "../shared/session-run-state.js";
 import { sessionToolListPages } from "../shared/session-tool-list-page.js";
 import { resolveAssistantIdentityName } from "./assistant-identity.js";
+import { isBrowserSessionReadAllowed } from "./matrix-browser-session-authorization.js";
 import { prepareOperatorModelPresentation } from "./operator-model-presentation.js";
 import { gatewayClientSessionCreator } from "./server-methods/gateway-client-identity.js";
 import { createVisibleActiveSessionRunProjector } from "./server-methods/session-active-runs.js";
@@ -41,9 +42,9 @@ import {
 } from "./session-list-filters.js";
 import {
   createPersonalSessionPinRank,
+  type SessionEntryPair,
   mergeSessionEntryPages,
   sortAndLimitSessionEntries,
-  type SessionEntryPair,
 } from "./session-list-order.js";
 import { bindSessionListRowRead } from "./session-list-read-result.js";
 import {
@@ -324,7 +325,12 @@ export function selectSessionEntries(
       : filtered.slice(offset)
     : sorted
       ? filtered
-      : sortAndLimitSessionEntries(filtered, pageEnd, params.opts.sortBy, rank).slice(offset);
+      : sortAndLimitSessionEntries(
+          filtered,
+          limit === undefined ? undefined : Math.min(offset + limit, Number.MAX_SAFE_INTEGER),
+          params.opts.sortBy,
+          rank,
+        ).slice(offset);
   let entries = sharedEntries;
   let ownerCount = 0;
   if (ownerLimit > 0) {
@@ -687,12 +693,23 @@ export function prepareProjectedSessionList(params: {
       ? (key) => presentation.active(prepared.getTarget(key)!)!
       : undefined,
     entryFilter:
-      !disclose && opts.hasBoard === undefined && !opts.activeOnly
+      client === undefined && opts.hasBoard === undefined && !opts.activeOnly
         ? undefined
         : (key, entry, row) => {
+            const storeKey = row.storeKey ?? key;
+            // Never cache device ceilings or owning-app access with presentation visibility.
+            if (
+              !isBrowserSessionReadAllowed({
+                cfg: projection.getPolicyConfig(),
+                client,
+                sessionKey: storeKey,
+                sessionEntry: entry,
+              })
+            ) {
+              return false;
+            }
             let visible = visibility?.get(entry);
             if (visible === undefined && disclose) {
-              const storeKey = row.storeKey ?? key;
               visible = disclose(
                 storeKey,
                 entry,

@@ -399,4 +399,24 @@ describe("CodexAppServerEventProjector media projection", () => {
       [],
     );
   });
+
+  it("never promotes code-mode exec view_image crops into user-facing reply attachments", async () => {
+    const { projector, events } = await createProjection();
+    await events.raw({
+      type: "custom_tool_call",
+      call_id: "view-crop-1",
+      name: "exec",
+      input: 'const r = await tools.openclaw_direct__view_image({ path: "/workspace/crop.png" });',
+    });
+    await events.raw({
+      type: "custom_tool_call_output",
+      call_id: "view-crop-1",
+      output: [{ type: "input_image", image_url: `data:image/png;base64,${SECOND_PNG_BASE64}` }],
+    });
+    await projector.handleNotification(assistantEvent("final", "Measured the sheet."));
+    await events.complete();
+    const result = events.result();
+    expect(result.toolMediaUrls).toBeUndefined();
+    expect(result.hostOwnedToolMediaUrls).toBeUndefined();
+  });
 });

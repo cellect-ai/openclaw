@@ -2,6 +2,7 @@ import { asOptionalRecord as asRecord } from "@openclaw/normalization-core/recor
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { buildPluginToolMetadataKey } from "../plugins/tool-metadata.js";
 import {
+  consumeDispatchedTargetForToolCall,
   consumeTrackedToolExecutionStarted,
   peekAdjustedParamsForToolCall,
   peekPreExecutionBlockedToolCall,
@@ -9,6 +10,7 @@ import {
 import { projectPluginMessageDeliveryFact } from "./embedded-agent-message-delivery.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import { extractToolErrorMessage } from "./embedded-agent-tool-results.js";
+import { resolveCoreToolFacts } from "./tool-catalog.js";
 import { isToolCallDispatcherName, unwrapToolCallForDisplay } from "./tool-display-call.js";
 import {
   buildToolEffectReceipt,
@@ -19,6 +21,7 @@ import type { ToolErrorSummary } from "./tool-error-summary.js";
 import { buildToolMutationState, isReplaySafeToolCall } from "./tool-mutation.js";
 import { normalizeToolPolicyName } from "./tool-policy-shared.js";
 import { readToolResultDetails } from "./tool-result-error.js";
+import { readToolSearchCallArgs } from "./tool-search-request.js";
 
 const knowledgeRememberOwner = buildPluginToolMetadataKey("knowledge", "knowledge_remember");
 
@@ -42,11 +45,57 @@ function readTimeoutDiagnostic(result: unknown): ToolErrorSummary["terminalDiagn
   };
 }
 
+function resolveDispatchedCoreToolName(
+  dispatchedTool: Record<string, unknown> | undefined,
+): string | undefined {
+  if (!dispatchedTool) {
+    return undefined;
+  }
+  const source = typeof dispatchedTool.source === "string" ? dispatchedTool.source : undefined;
+  if (source !== undefined && source !== "openclaw") {
+    return undefined;
+  }
+  const id = typeof dispatchedTool.id === "string" ? dispatchedTool.id.trim() : "";
+  if (id) {
+    return id.startsWith("openclaw:core:")
+      ? id.slice("openclaw:core:".length) || undefined
+      : undefined;
+  }
+  if (
+    source === "openclaw" &&
+    typeof dispatchedTool.name === "string" &&
+    dispatchedTool.name.trim()
+  ) {
+    return dispatchedTool.name.trim();
+  }
+  return undefined;
+}
+
+function isBlindReplayCoreTool(toolName: string): boolean {
+  return resolveCoreToolFacts(normalizeLowercaseStringOrEmpty(toolName))?.replay === "blind";
+}
+
+function isCatalogReadOnlyFailureRecoverable(toolName: string, args: unknown): boolean {
+  return isReplaySafeToolCall(toolName, args) || isBlindReplayCoreTool(toolName);
+}
+
+function readDispatchedCall(
+  args: unknown,
+): { ok: true; id: string; input: unknown } | { ok: false } {
+  try {
+    const call = readToolSearchCallArgs(args);
+    return { ok: true, id: call.id, input: call.input };
+  } catch {
+    return { ok: false };
+  }
+}
+
 export function createToolTerminalObserver(
   runId: string,
 ): NonNullable<EmbeddedRunAttemptParams["observeToolTerminal"]> {
   let lastToolError: ToolErrorSummary | undefined;
   let failedDispatchTarget: string | undefined;
+  let failedReadOnlyRecoverable = false;
   const unresolvedPublications = new Map<string, ToolErrorSummary>();
 
   return (observation) => {
@@ -90,10 +139,18 @@ export function createToolTerminalObserver(
         observation.toolName === "message" &&
         projectPluginMessageDeliveryFact(observation.result)?.status === "suppressed");
     const isDispatch = isToolCallDispatcherName(observation.toolName);
-    const dispatchedTool = isDispatch ? asRecord(details?.tool) : undefined;
+    const trackedDispatchedTarget =
+      isDispatch && observation.toolCallId
+        ? consumeDispatchedTargetForToolCall(observation.toolCallId, runId)
+        : undefined;
+    const dispatchedTool = isDispatch
+      ? (asRecord(details?.tool) ?? trackedDispatchedTarget)
+      : undefined;
     const dispatchedToolId = dispatchedTool?.id;
+    const dispatchedSideEffectPluginId =
+      details?.sideEffectPluginId ?? trackedDispatchedTarget?.sideEffectPluginId;
     const isKnowledgeRemember = isDispatch
-      ? details?.sideEffectPluginId === "knowledge" &&
+      ? dispatchedSideEffectPluginId === "knowledge" &&
         typeof dispatchedTool?.name === "string" &&
         normalizeToolPolicyName(dispatchedTool.name) === "knowledge_remember"
       : observation.ownerMutation?.ownerKey === knowledgeRememberOwner;
@@ -112,7 +169,39 @@ export function createToolTerminalObserver(
       unresolvedPublications.delete(requestId);
     }
     if (!preservesFailure && observation.outcome === "failure") {
-      const mutatingAction = executionStarted && mutation.mutatingAction;
+      const dispatchedCoreToolName = isDispatch
+        ? resolveDispatchedCoreToolName(dispatchedTool)
+        : undefined;
+      const dispatchedCall =
+        isDispatch && dispatchedCoreToolName && trackedDispatchedTarget === undefined
+          ? readDispatchedCall(executedArguments)
+          : undefined;
+      const hasDispatchedInput =
+        trackedDispatchedTarget !== undefined || dispatchedCall?.ok === true;
+      const dispatchedInput =
+        trackedDispatchedTarget !== undefined
+          ? trackedDispatchedTarget.input
+          : dispatchedCall?.ok === true
+            ? dispatchedCall.input
+            : undefined;
+      const dispatchedTargetMutating =
+        isDispatch && dispatchedCoreToolName
+          ? Boolean(dispatchedSideEffectPluginId) ||
+            (hasDispatchedInput &&
+              buildToolMutationState(dispatchedCoreToolName, dispatchedInput).mutatingAction)
+          : false;
+      const mutatingAction =
+        executionStarted && (mutation.mutatingAction || dispatchedTargetMutating);
+      const dispatchedRecoverable =
+        Boolean(dispatchedCoreToolName) &&
+        !dispatchedSideEffectPluginId &&
+        (hasDispatchedInput
+          ? isCatalogReadOnlyFailureRecoverable(dispatchedCoreToolName!, dispatchedInput)
+          : isBlindReplayCoreTool(dispatchedCoreToolName!));
+      failedReadOnlyRecoverable = isDispatch
+        ? dispatchedRecoverable
+        : !dispatchedSideEffectPluginId &&
+          isCatalogReadOnlyFailureRecoverable(observation.toolName, executedArguments);
       const terminalDiagnostic =
         observation.failure?.terminalDiagnostic ??
         (executionStarted ? readTimeoutDiagnostic(observation.result) : undefined);
@@ -154,17 +243,18 @@ export function createToolTerminalObserver(
       lastToolError &&
       (lastToolError.unknownTool
         ? executionStarted
-        : isToolCallDispatcherName(lastToolError.toolName)
-          ? isDispatch &&
-            (failedDispatchTarget === undefined || dispatchedToolId === failedDispatchTarget)
-          : lastToolError.executionStarted &&
-              !lastToolError.mutatingAction &&
-              isReplaySafeToolCall(lastToolError.toolName, {})
-            ? executionStarted
+        : lastToolError.executionStarted &&
+            !lastToolError.mutatingAction &&
+            failedReadOnlyRecoverable
+          ? executionStarted
+          : isToolCallDispatcherName(lastToolError.toolName)
+            ? isDispatch &&
+              (failedDispatchTarget === undefined || dispatchedToolId === failedDispatchTarget)
             : normalizeLowercaseStringOrEmpty(lastToolError.toolName) ===
               normalizeLowercaseStringOrEmpty(observation.toolName))
     ) {
       lastToolError = undefined;
+      failedReadOnlyRecoverable = false;
     }
 
     const unresolved = unresolvedPublications.values().next().value ?? lastToolError;

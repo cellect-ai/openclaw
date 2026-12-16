@@ -168,6 +168,8 @@ export type ChannelOutboundAdapter = {
     payload: ReplyPayload;
     presentation: MessagePresentation;
     sourcePresentation?: MessagePresentation;
+    /** Producer-authored plain rendering when presentationTextMode is fallback. */
+    fallbackText?: string;
     ctx: ChannelOutboundPayloadContext;
   }) => Promise<ReplyPayload | null> | ReplyPayload | null;
   pinDeliveredMessage?: (params: {

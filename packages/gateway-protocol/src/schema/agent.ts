@@ -3,6 +3,7 @@ import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
 import { InputProvenanceSchema, NonEmptyString, SessionLabelString } from "./primitives.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
+import { ThreadContinuationSnapshotSchema } from "./thread-continuation.js";
 
 const AGENT_INTERNAL_EVENT_TYPE_TASK_COMPLETION = "task_completion";
 const AGENT_INTERNAL_EVENT_SOURCES = [
@@ -251,6 +252,7 @@ export const AgentParamsSchema = closedObject({
   sessionKey: Type.Optional(Type.String()),
   createSessionIfMissing: Type.Optional(Type.Boolean()),
   expectedExistingSessionId: Type.Optional(NonEmptyString),
+  expectedThreadContinuation: Type.Optional(ThreadContinuationSnapshotSchema),
   expectedExistingSessionLifecycleRevision: Type.Optional(
     Type.Union([NonEmptyString, Type.Null()]),
   ),

@@ -90,3 +90,21 @@ it.each([
     resolveSessionMutationAuthorizationAsync({ client, context, ...request }),
   ).rejects.toThrow("Session storage is unavailable");
 });
+
+it("rechecks the invocation after preparing a Talk session target", async () => {
+  const stale = new Error("invocation superseded");
+  await expect(
+    resolveSessionMutationAuthorizationAsync({
+      client,
+      context: { getRuntimeConfig: () => ({ agents: { entries: { main: {} } } }) } as never,
+      method: "talk.client.toolCall",
+      requestParams: { sessionKey: "agent:main:main" },
+      assertInvocationCurrent: vi
+        .fn()
+        .mockImplementationOnce(() => undefined)
+        .mockImplementationOnce(() => {
+          throw stale;
+        }),
+    }),
+  ).rejects.toBe(stale);
+});

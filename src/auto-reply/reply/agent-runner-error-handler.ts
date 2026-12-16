@@ -31,6 +31,7 @@ import {
   resolveReplyCompletion,
   resolveReplyExpectation,
 } from "../../agents/reply-completion.js";
+import { isSandboxProvisioningError } from "../../agents/sandbox/provisioning-error.js";
 import { isChannelRunAuthorizationError } from "../../channels/message-access/run-authorization-error.js";
 import { SessionReplayAdmissionConflictError } from "../../config/sessions/work-start-error.js";
 import { OperatorRefusalError, operatorRefusalText } from "../../gateway/operator-refusal.js";
@@ -337,6 +338,17 @@ export async function handleAgentExecutionError(params: {
     }
     params.state.pendingLifecycleTerminal = undefined;
     return { kind: "retry" };
+  }
+  if (isSandboxProvisioningError(err)) {
+    defaultRuntime.error(`Agent workspace preparation failed before reply: ${message}`);
+    const reply = buildExternalRunFailureReply(
+      { message, error: err },
+      {
+        isHeartbeat:
+          turn.followupRun.run.scheduledAutomation?.job.legacyHeartbeatReplyPolicy === true,
+      },
+    );
+    return await settleFailure({ text: reply.text });
   }
   if (isAgentHarnessPreflightError(err)) {
     if (turn.followupRun.strandedReplyRetry && err instanceof AgentHarnessToolPolicyError) {

@@ -59,6 +59,7 @@ export async function ensureDeviceToken(params: {
   deviceId: string;
   role: string;
   scopes: string[];
+  allowedAgentIds?: string[];
   authenticatedToken?: string;
   issuer?: DeviceAuthToken["issuer"];
   person?: DeviceAuthToken["person"];

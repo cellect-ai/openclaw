@@ -31,7 +31,7 @@ type Settlement = Parameters<typeof settlePendingFinalDelivery>;
 type PendingUpdate = Partial<
   Pick<
     NonNullable<InternalSessionEntry["pendingFinalDelivery"]>,
-    "context" | "deliveries" | "intentId"
+    "context" | "deliveries" | "intentId" | "sourceMessageId"
   >
 >;
 

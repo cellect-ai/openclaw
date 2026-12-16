@@ -1,4 +1,5 @@
 import { DIRECT_CRON_DELIVERY_COMPLETION_RETENTION } from "../../cron/run-id.js";
+import { notifyOutboundDeliveryEnqueued } from "../delivery-queue-cache.js";
 import {
   captureDeliveryQueueStateContext,
   type DeliveryQueueStateContext,
@@ -12,6 +13,10 @@ import type {
 import { releaseSpoolArtifacts } from "./delivery-queue-media-spool.js";
 import { cancelDeliveryQueueMediaRetention } from "./delivery-queue-media-staging.js";
 import { outboundDeliveryQueueName } from "./delivery-queue-namespaces.js";
+import {
+  flushDeliveryPublications,
+  DeliveryPublicationPendingError,
+} from "./delivery-queue-publication.js";
 import type {
   AckDeliveryOptions,
   FailPendingDeliveryResult,
@@ -50,6 +55,15 @@ export async function ackDelivery(
   const capturedOptions: AckDeliveryOptions | undefined = options
     ? {
         retainSpoolArtifacts: options.retainSpoolArtifacts,
+        publicationEvidence: options.publicationEvidence
+          ? structuredClone(options.publicationEvidence)
+          : undefined,
+        publicationEvidenceByPayload: options.publicationEvidenceByPayload
+          ? structuredClone(options.publicationEvidenceByPayload)
+          : undefined,
+        publicationSuppressionsByPayload: options.publicationSuppressionsByPayload
+          ? structuredClone(options.publicationSuppressionsByPayload)
+          : undefined,
         confirmedDelivery: options.confirmedDelivery
           ? {
               canonicalTo: options.confirmedDelivery.canonicalTo,
@@ -57,6 +71,12 @@ export async function ackDelivery(
             }
           : undefined,
         suppressCompletionReceipt: options.suppressCompletionReceipt,
+        suppressPublication: options.suppressPublication,
+        ...(options.completionReceipt
+          ? {
+              completionReceipt: { platformMessageId: options.completionReceipt.platformMessageId },
+            }
+          : {}),
         ...("expectedPlatformSendAttemptId" in options
           ? { expectedPlatformSendAttemptId: options.expectedPlatformSendAttemptId }
           : {}),
@@ -82,6 +102,13 @@ export async function ackDelivery(
   }
   if (!capturedOptions?.retainSpoolArtifacts) {
     await releaseSpoolArtifacts(result.spoolPaths, stateDir);
+  }
+  // The outbox and canonical ACK committed together. Retry only projection from here.
+  notifyOutboundDeliveryEnqueued(stateDir);
+  try {
+    await flushDeliveryPublications({ deliveryId: id, stateDir }, captured);
+  } catch (cause) {
+    throw new DeliveryPublicationPendingError(id, { cause });
   }
 }
 

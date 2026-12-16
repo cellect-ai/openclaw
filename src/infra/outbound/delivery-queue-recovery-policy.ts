@@ -41,6 +41,7 @@ export function canReplayAmbiguousFinalText(
 ): boolean {
   return (
     entry.retryAmbiguousFinalText === true &&
+    entry.requireUnknownSendReconciliation !== true &&
     reconciliation?.status !== "not_sent" &&
     !(reconciliation?.status === "unresolved" && reconciliation.retryable === true) &&
     (entry.ambiguousTransportError === true || entry.recoveryState === "send_attempt_started") &&

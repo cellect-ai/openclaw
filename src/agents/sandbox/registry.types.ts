@@ -11,6 +11,8 @@ export type SandboxRegistryEntry = {
   image: string;
   configLabelKind?: string;
   configHash?: string;
+  /** Retained immutable resource generation: timestamps cannot prove its work settled. */
+  rolloverRetained?: boolean;
   workspaceDir?: string;
   workspaceSource?: "managed-worktree";
   idleStoppedAtLastUsedMs?: number;

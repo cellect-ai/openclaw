@@ -1,3 +1,5 @@
+import { isNoiseOnlyVoiceTranscript } from "./voice-transcript.js";
+
 const REALTIME_VOICE_CONSULT_TRAILING_FRAGMENT_WORDS = new Set([
   "a",
   "about",
@@ -35,7 +37,7 @@ const REALTIME_VOICE_CLOSING_REMAINDER = new RegExp(
   ].join("|")})\b|[.! ,;:—–-])*$`,
 );
 
-export type SkippableRealtimeVoiceConsultTranscriptReason =
+type SkippableRealtimeVoiceConsultTranscriptReason =
   | "empty"
   | "incomplete-transcript"
   | "trailing-fragment"
@@ -45,7 +47,7 @@ export function classifySkippableRealtimeVoiceConsultTranscript(
   text: string,
 ): SkippableRealtimeVoiceConsultTranscriptReason | undefined {
   const normalized = text.replace(/\s+/g, " ").trim().toLowerCase();
-  if (!normalized) {
+  if (!normalized || isNoiseOnlyVoiceTranscript(normalized)) {
     return "empty";
   }
   if (/(\.\.\.|…)\s*$/.test(normalized)) {

@@ -18,6 +18,7 @@ import {
   shouldDeliverMissingReplyNotice,
 } from "../../agents/reply-completion.js";
 import { buildAgentRuntimeDeliveryPlan } from "../../agents/runtime-plan/build.js";
+import { selectLegacyHeartbeatReplyPayloads } from "../../cron/legacy-heartbeat-reply-policy.js";
 import { logVerbose } from "../../globals.js";
 import { defaultRuntime } from "../../runtime.js";
 import { chatRef, type ChatRef } from "../../sessions/chat-ref.js";
@@ -48,6 +49,7 @@ import {
   retainAutomationReasoningWithFinal,
 } from "./automation-reply-payloads.js";
 import { deliverBlockReply } from "./block-reply-delivery.js";
+import { suppressPendingFinalDelivery } from "./dispatch-from-config.pending-final.js";
 import {
   createFollowupPayloadPreparer,
   resolveFollowupPayloadContext,
@@ -56,6 +58,10 @@ import {
 } from "./followup-delivery-payloads.js";
 import { createFollowupSpeechPreparer } from "./followup-delivery-tts.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
+import {
+  appendNativeFinalDelivery,
+  resolveNativeFinalDeliveryPlan,
+} from "./native-final-delivery.js";
 import { resolveFollowupReplyOrigin, resolveOriginMessageProvider } from "./origin-routing.js";
 import { warnPrivateMessageToolFinal } from "./private-message-tool-final.js";
 import { prepareProviderFailurePayload } from "./provider-failure-payload.js";
@@ -215,6 +221,9 @@ export async function resolveFollowupDeliveryDecision(params: {
   } = resolveAutomationReplyState(execution.outcome, {
     opts,
     terminalFailurePayload: accounting.terminalFailurePayload,
+    legacyHeartbeatExplicitOnly:
+      turn.queued.run.scheduledAutomation?.job.legacyHeartbeatReplyPolicy === true &&
+      turn.queued.run.sourceReplyDeliveryMode === "message_tool_only",
   });
   const directBlockDeliveries = execution.outcome.directBlockDeliveries;
   const sourceReplyDelivery = resolveSourceReplyDelivery(
@@ -242,7 +251,15 @@ export async function resolveFollowupDeliveryDecision(params: {
   const quietFinal =
     (completion.outcome === "silent" || automationNoChange) && completion.outcome !== "missing";
   const sourcePayloads = selectAutomationReplyPayloads(
-    accounting.payloadArray,
+    selectLegacyHeartbeatReplyPayloads({
+      explicitOnly:
+        turn.queued.run.scheduledAutomation?.job.legacyHeartbeatReplyPolicy === true &&
+        turn.queued.run.sourceReplyDeliveryMode === "message_tool_only",
+      payloads: accounting.payloadArray,
+      result: execution.outcome.automation?.result,
+      successful: successfulTerminal,
+      pending: pendingContinuation,
+    }),
     automationNoChange,
     authoredSilence,
   );
@@ -429,6 +446,9 @@ export async function deliverFollowupDecision(params: {
     return { kind: "completed" as const, payloads: [] };
   }
   if (turn.queued.run.sessionEventOrigin?.deliver === false) {
+    if (decision.kind === "deliver") {
+      await Promise.all(decision.payloads.map((payload) => suppressPendingFinalDelivery(payload)));
+    }
     logVerbose("followup queue: delivery suppressed by its silent source event");
     return { kind: "completed" as const, payloads: [] };
   }
@@ -506,12 +526,22 @@ export async function deliverFollowupDecision(params: {
     workspaceDir: turn.queued.run.workspaceDir,
     agentDir: turn.queued.run.agentDir,
   });
+  for (const payload of payloads) {
+    if (!hasOutboundReplyContent(payload)) {
+      await suppressPendingFinalDelivery(payload);
+    } else if (kind === "final") {
+      await appendNativeFinalDelivery(resolveNativeFinalDeliveryPlan(turn.operation), payload, () =>
+        turn.operation.abortSignal.throwIfAborted(),
+      );
+    }
+  }
   payloads = payloads.filter((payload) => hasOutboundReplyContent(payload));
   if (payloads.length === 0) {
     return { kind: "completed" as const, payloads: [] };
   }
   const sourceDisposition = turn.queued.queuedFollowupReplyDisposition;
   if (sourceDisposition?.kind === "drop") {
+    await Promise.all(payloads.map((payload) => suppressPendingFinalDelivery(payload)));
     logVerbose(`followup queue: source delivery dropped (${sourceDisposition.reason})`);
     return { kind: "completed" as const, payloads: [] };
   }
@@ -604,6 +634,7 @@ export async function deliverFollowupDecision(params: {
       dispatcherAvailable,
     });
     if (providerRoute?.route === "drop") {
+      await suppressPendingFinalDelivery(payload);
       continue;
     }
     const route =
@@ -627,6 +658,7 @@ export async function deliverFollowupDecision(params: {
         correlation.shouldSuppressReply ? [correlation.shouldSuppressReply(payload)] : [],
       );
       if (suppressions.length > 0 && suppressions.every(Boolean)) {
+        await suppressPendingFinalDelivery(payload);
         logVerbose("followup queue: origin reply suppressed by source policy");
         continue;
       }

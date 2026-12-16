@@ -650,7 +650,7 @@
 
 .chat-talk-control {
   --chat-voice-background: transparent;
-  --chat-voice-color: var(--muted);
+  --chat-voice-color: var(--text-strong);
   --chat-voice-hover-background: var(--bg-hover);
   --chat-voice-hover-color: var(--text);
   --chat-microphone-picker-width: 28px;

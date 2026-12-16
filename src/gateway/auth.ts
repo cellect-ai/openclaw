@@ -85,6 +85,11 @@ type AuthorizeGatewayConnectParams = {
   authSurface?: GatewayAuthSurface;
   rateLimiter?: AuthRateLimiter;
   clientIp?: string;
+  /**
+   * Verified limiter identity that replaces the attributed client IP, e.g. a
+   * paired device whose signature was already checked for this connect.
+   */
+  rateLimitSubject?: string;
   rateLimitScope?: string;
   deferRateLimitFailure?: boolean;
   allowRealIpFallback?: boolean;
@@ -108,9 +113,10 @@ function resolveGatewayAuthRequestContext(params: AuthorizeGatewayConnectParams)
     authSurface,
     limiter: params.rateLimiter,
     subject:
-      attributed && !localDirect
+      params.rateLimitSubject ??
+      (attributed && !localDirect
         ? attributed.rateLimit.subject.key
-        : (params.clientIp ?? attributed?.rateLimit.subject.key ?? fallbackIp),
+        : (params.clientIp ?? attributed?.rateLimit.subject.key ?? fallbackIp)),
     rateLimitScope: params.rateLimitScope ?? AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET,
     localDirect,
     resetOnSuccess: attributed?.rateLimit.resetOnSuccess ?? true,

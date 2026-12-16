@@ -104,6 +104,7 @@ async function plan(
         getRunAbortDeadlineAtMs: () => undefined,
         awaitSessionDiffBaseline: undefined,
         watchdogAttempt: undefined,
+        requester: {},
         agentId: "main",
         config,
         cwd: attempt.workspaceDir,

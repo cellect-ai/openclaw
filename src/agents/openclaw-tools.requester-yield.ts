@@ -180,6 +180,10 @@ export function createRequesterYieldCallback(params: {
       const execs = listYieldAwaitableExecs(requesterChat);
       if (execs.length > 0) {
         await awaitExecsForYield(execs, params.requesterTurnRunId);
+        // Preserve subagent continuation when both child subagents and exec are active.
+        if (runtimeClaim === true || registryClaimed) {
+          return true;
+        }
         return { execWakeArmed: true };
       }
       if (taskChildrenPending || runtimeClaim === true || registryClaimed) {

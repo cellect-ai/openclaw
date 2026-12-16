@@ -80,6 +80,7 @@ export async function deliverOutboundPayloadsCore(
   const observeDeliveryResult = (delivery: OutboundDeliveryResult): boolean => {
     payloadEvidence.placement.observe(delivery);
     if (resolveReceiptSourceId(delivery) !== undefined) {
+      params.onCanonicalDeliveryResult?.(delivery);
       return true;
     }
     payloadEvidence.suppressionReason =

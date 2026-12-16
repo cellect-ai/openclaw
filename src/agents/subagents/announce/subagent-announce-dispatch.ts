@@ -12,6 +12,7 @@ type SubagentDeliveryPath = "steered" | "direct" | "queued" | "none";
 type SubagentAnnounceDeliveryFailureReason =
   | "completion_handoff_pending"
   | "completion_handoff_unavailable"
+  | "delivery_failed"
   | "delivery_suppressed"
   | "gateway_restarting"
   | "requester_abandoned"
@@ -28,6 +29,7 @@ export type SubagentAnnounceDeliveryResult = {
   requesterVisibleFinalDelivered?: true;
   requesterReview?: CompletedRequesterReview;
   finalAssistantVisibleText?: string;
+  disposition?: "ambiguous" | "retryable" | "intentional_non_delivery";
   reason?: SubagentAnnounceDeliveryFailureReason;
   error?: string;
   phases?: SubagentAnnounceDispatchPhaseResult[];
@@ -55,7 +57,11 @@ export type SubagentAnnounceDirectParams = {
   subagentCompletions?: readonly SubagentCompletion[];
   inputAttachments?: AgentRunRequest["attachments"];
   expectsCompletionMessage: boolean;
+  /** Host-only steering of a reserved requester input; does not change completion reply policy. */
+  steerActiveRequester?: true;
   completionTarget?: "parent";
+  completionRequesterSessionId?: string;
+  completionRequesterLifecycleRevision?: string;
   requireVisibleReply?: boolean;
   requireDirectDelivery?: boolean;
   bestEffortDeliver?: boolean;

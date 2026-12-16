@@ -49,6 +49,8 @@ export type GatewayWsClient = PluginNodeCapabilityClient & {
   worker?: WorkerConnectionIdentity;
   isDeviceTokenAuth?: boolean;
   pairedClientId?: string;
+  /** Durable server-attested agent ceiling from a webchat device credential. */
+  allowedAgentIds?: string[];
   usesSharedGatewayAuth: boolean;
   sharedGatewaySessionGeneration?: string;
   recoveryScope?: string;

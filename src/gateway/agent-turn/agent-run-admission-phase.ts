@@ -21,10 +21,12 @@ import type {
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import {
+  awaitAgentRunAdmission,
   claimAgentRunContext,
   clearAgentRunContext,
   getAgentRunContext,
 } from "../../infra/agent-run-registry.js";
+import { pluginInvocationContext } from "../../plugins/plugin-instance-scope.js";
 import { isCronSessionKey } from "../../routing/session-key.js";
 import {
   isCronExecutionInputProvenance,
@@ -48,18 +50,16 @@ import { prepareGatewayCronCreatorAuthorityAdmission } from "../server-methods/c
 import { createSessionModelCatalogWait } from "../server-methods/session-model-catalog-wait.js";
 import { readSessionSendDeliveryAdmission } from "../session-send-delivery.js";
 import { assertParentSubagentResumeSuccessorCurrent } from "../session-subagent-resume.js";
+import { getThreadContinuationGuard } from "../thread-continuation.js";
 import { formatForLog } from "../ws-log.js";
 import { createAgentPreacceptRefusal } from "./agent-admission-refusal.js";
-import {
-  isPreRegistrationAbortedAgentDedupeEntryForSession,
-  readGatewayDedupeEntry,
-  setGatewayDedupeEntries,
-} from "./agent-dedupe.js";
+import { setGatewayDedupeEntries } from "./agent-dedupe.js";
 import {
   adoptLeasedRuntimeGeneration,
   canPrepareAgentSessionWorktree,
 } from "./agent-handler-helpers.js";
 import { resolveAgentRunAdmissionModel } from "./agent-run-admission-model.js";
+import { rejectAgentRunBeforeRegistration } from "./agent-run-admission-preflight.js";
 import {
   createAgentRunAdmissionRevalidator,
   releaseFailedAgentRunAdmission,
@@ -148,26 +148,7 @@ export async function prepareAgentRunDispatch(
     params.privateCompletion || isSubagentCoordinationInputProvenance(params.inputProvenance);
   const controlUiVisible = !params.suppressVisibleSessionEffects && !privateConversationWork;
   const parentResume = readInProcessSubagentResume(params.client?.internal);
-  const preRegistrationAbort = readGatewayDedupeEntry({
-    dedupe: params.context.dedupe,
-    keys: params.agentDedupeKeys,
-  });
-  if (
-    isPreRegistrationAbortedAgentDedupeEntryForSession({
-      entry: preRegistrationAbort,
-      runId: params.runId,
-      sessionKey: params.resolvedSessionKey,
-      alternateSessionKeys: [params.preAcceptedReservedSessionKey, params.requestedSessionKey],
-      agentId: params.activeSessionAgentId,
-    })
-  ) {
-    params.markAgentRunAccepted(true);
-    params.io.emitAcceptance([true, preRegistrationAbort?.payload, undefined], {
-      cached: true,
-      runId: params.runId,
-    });
-    return undefined;
-  }
+  if (rejectAgentRunBeforeRegistration(params)) return undefined;
 
   const admission = await resolveAgentRunAdmissionModel(params);
   if (!admission) {
@@ -196,9 +177,11 @@ export async function prepareAgentRunDispatch(
           agentId: params.activeSessionAgentId,
           admittedSessionId: params.getAdmittedSessionId(),
           admittedSessionEntry,
-        });
+        }) ??
+        admittedSessionEntry?.timeoutSeconds;
       const timeoutMs = resolveAgentTimeoutMs({
         cfg: params.cfgForAgent ?? params.cfg,
+        sessionSeconds: admittedSessionEntry?.timeoutSeconds,
         overrideSeconds: timeoutSeconds,
       });
       if (existing?.entry) {
@@ -444,6 +427,11 @@ export async function prepareAgentRunDispatch(
   let replyDispatchRuntime: PreparedReplyDispatchRuntime;
   let preparedModelRuntime: PreparedAgentRunModelRuntime;
   try {
+    await awaitAgentRunAdmission(params.runId, admittedRunContext);
+    const persistedAdmission = revalidateAdmission();
+    if (persistedAdmission !== true) {
+      return persistedAdmission;
+    }
     const listing =
       resolvedRuntime &&
       waitForPendingAgentModel(params, resolvedRuntime, activeRunAbort.controller.signal);
@@ -471,28 +459,31 @@ export async function prepareAgentRunDispatch(
     replyDispatchRuntime = publishedRuntime;
     const acquireRuntime = (workspaceDir: string | undefined) =>
       runtimeLease.run(() =>
-        acquireAgentRunPreparedModelRuntime(
-          {
-            config: replyDispatchRuntime.config,
-            agentId: replyDispatchRuntime.agentId,
-            agentDir: replyDispatchRuntime.agentDir,
-            allowGatewaySubagentBinding: true,
-            workspaceDir: workspaceDir ?? replyDispatchRuntime.workspaceDir,
-            runtimePluginSelections: resolvedRuntime && [
-              {
-                provider: resolvedRuntime.provider,
-                modelId: resolvedRuntime.model,
-                runtime: resolvedRuntime.harness,
-              },
-            ],
-          },
-          {
-            catalogMode: "static",
-            // Worktree sessions acquire after workspace preparation, which can outlive this
-            // generation. Nothing has executed yet, so a superseded selection re-admits.
-            selectedPluginGeneration: replyDispatchRuntime.pluginGeneration,
-            abortSignal: activeRunAbort.controller.signal,
-          },
+        // The selected run retains its own generation beyond this short dispatch lease.
+        pluginInvocationContext.exit(() =>
+          acquireAgentRunPreparedModelRuntime(
+            {
+              config: replyDispatchRuntime.config,
+              agentId: replyDispatchRuntime.agentId,
+              agentDir: replyDispatchRuntime.agentDir,
+              allowGatewaySubagentBinding: true,
+              workspaceDir: workspaceDir ?? replyDispatchRuntime.workspaceDir,
+              runtimePluginSelections: resolvedRuntime && [
+                {
+                  provider: resolvedRuntime.provider,
+                  modelId: resolvedRuntime.model,
+                  runtime: resolvedRuntime.harness,
+                },
+              ],
+            },
+            {
+              catalogMode: "static",
+              // Worktree sessions acquire after workspace preparation, which can outlive this
+              // generation. Nothing has executed yet, so a superseded selection re-admits.
+              selectedPluginGeneration: replyDispatchRuntime.pluginGeneration,
+              abortSignal: activeRunAbort.controller.signal,
+            },
+          ),
         ),
       );
     if (canPrepareAgentSessionWorktree(params.resolvedSessionKey, params.sessionEntry)) {
@@ -625,12 +616,15 @@ export async function prepareAgentRunDispatch(
   }
   try {
     assertInputAdmissionCurrent?.();
+    const threadContinuationGuard = getThreadContinuationGuard(activeRunAbort.entry);
     userTurn = await prepareAgentRunUserTurn({
+      threadContinuationGuard,
       ...params,
       admittedOperatorAuthority: capturedOperator.authority,
       senderIsOwner: capturedOperator.authority?.grant.owner === true,
       assertCurrent: () => {
         assertInputOwnerCurrent();
+        threadContinuationGuard?.assertCurrent();
         activeRunAbort.controller.signal.throwIfAborted();
       },
       assertCompletionCurrent: () => assertInputOwnerCurrent(true),
