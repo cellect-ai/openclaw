@@ -119,6 +119,7 @@ export function createAdminDelegationMint(
       !agentId ||
       !isAdminAgent(config, agentId) ||
       !SANDBOX_TOOLS.has(toolName) ||
+      (toolName === "exec" && ctx.toolKind === "code_mode_exec") ||
       !ctx.sessionKey
     ) {
       return undefined;
@@ -224,6 +225,8 @@ export function createAdminDelegationMint(
     if (
       (routed && routed.baseUrl === config.baseUrl.replace(/\/+$/, "")) ||
       !ON_BEHALF_OF_TOOLS.has(event.toolName) ||
+      event.toolKind ||
+      ctx.toolKind ||
       !runsInSandbox(event.params)
     ) {
       return result;
@@ -611,7 +614,9 @@ export function createAdminDelegationMint(
     ) {
       return proven;
     }
-    if (reportAttachmentFailure) diagnose(ctx, "attachment-requester-route-unavailable");
+    if (reportAttachmentFailure) {
+      diagnose(ctx, "attachment-requester-route-unavailable");
+    }
     return undefined;
   };
 
@@ -622,7 +627,9 @@ export function createAdminDelegationMint(
   ): ReturnType<RequesterProofReader> => {
     const config = withHookFiRoute(configFromRuntime(api), environment);
     if (!config) {
-      if (reportAttachmentFailure) diagnose(ctx, "attachment-requester-route-unavailable");
+      if (reportAttachmentFailure) {
+        diagnose(ctx, "attachment-requester-route-unavailable");
+      }
       return undefined;
     }
     const agentId = ctx.agentId?.toLowerCase();
@@ -688,7 +695,9 @@ export function createAdminDelegationMint(
       ? mailWakeConnection(config, ctx.hostMailWakeEnvironment)
       : undefined;
     if (isMailSource && !sourceConnection) {
-      if (reportAttachmentFailure) diagnose(ctx, "attachment-requester-route-unavailable");
+      if (reportAttachmentFailure) {
+        diagnose(ctx, "attachment-requester-route-unavailable");
+      }
       return undefined;
     }
     if ("requester_slack_user_id" in requester) {

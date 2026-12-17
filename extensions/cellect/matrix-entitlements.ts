@@ -484,8 +484,12 @@ export function registerMatrixEntitlements(api: OpenClawPluginApi) {
    * deliver from it. Their own next message is a new event Fi answers as theirs.
    */
   const briefToolBlock = (
-    event: { toolName: string; params?: Record<string, unknown> },
-    context: Pick<PluginHookToolContext, "runId" | "agentId">,
+    event: {
+      toolName: string;
+      toolKind?: PluginHookToolContext["toolKind"];
+      params?: Record<string, unknown>;
+    },
+    context: Pick<PluginHookToolContext, "runId" | "agentId" | "toolKind">,
   ) => {
     const turn = context.runId ? turns.get(context.runId) : undefined;
     if (
@@ -496,6 +500,7 @@ export function registerMatrixEntitlements(api: OpenClawPluginApi) {
         event.params ?? {},
         turn,
         isAdminAgent(configFromRuntime(api), turn.agentId),
+        event.toolKind ?? context.toolKind,
       )
     ) {
       return undefined;
