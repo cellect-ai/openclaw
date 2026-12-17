@@ -262,7 +262,12 @@ export function currentRoomOnly(params: Record<string, unknown>, turn: Turn): bo
 export type BriefRule =
   | true
   | readonly string[]
-  | ((params: Record<string, unknown>, turn: Turn, adminAgent: boolean) => boolean);
+  | ((
+      params: Record<string, unknown>,
+      turn: Turn,
+      adminAgent: boolean,
+      toolKind?: PluginHookToolContext["toolKind"],
+    ) => boolean);
 
 // The admin agent's sandbox holds provider credentials of its own (DocuSeal,
 // Gmail send), so withholding Fi's token does not make its shell harmless.
@@ -305,13 +310,17 @@ const BRIEF_RULES: Readonly<Record<string, BriefRule>> = {
   skills_read: true,
   // Its own workspace and shell. A command gets no delegated Fi credential under
   // a brief (index.ts), so it acts with the sandbox's own access only; the admin
-  // agent's shell is refused outright.
+  // agent's shell is refused outright. Code Mode's outer `exec` (host-tagged
+  // `code_mode_exec`) runs JS only and every inner tool re-enters
+  // `before_tool_call` individually (inner shell `exec` has no `toolKind`), so
+  // outer Code Mode `exec` and its `wait` control stay allowed.
   write: true,
   edit: true,
   apply_patch: true,
-  exec: notAdminAgent,
+  exec: (_params, _turn, adminAgent, toolKind) => !adminAgent || toolKind === "code_mode_exec",
   sandbox_exec: notAdminAgent,
   process: notAdminAgent,
+  wait: true,
   // A child of a brief turn is a brief too; yielding waits for it.
   sessions_spawn: true,
   sessions_yield: true,
@@ -386,6 +395,7 @@ export function briefAllowed(
   params: Record<string, unknown>,
   turn: Turn,
   adminAgent: boolean,
+  toolKind?: PluginHookToolContext["toolKind"],
 ): boolean {
   const rule = BRIEF_ALLOWED[toolName];
   if (rule === undefined) {
@@ -395,7 +405,7 @@ export function briefAllowed(
     return true;
   }
   if (typeof rule === "function") {
-    return rule(params, turn, adminAgent);
+    return rule(params, turn, adminAgent, toolKind);
   }
   // A mail tool never sends under a brief, whatever its list says.
   return actionIn(rule)(params) && !(params.action as string).toLowerCase().includes("send");

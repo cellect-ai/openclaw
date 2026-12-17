@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   THREAD,
   AUTHORIZE_URL,
+  HELD,
   fetchMock,
   installDelegationFixtures,
   matrix,
@@ -100,6 +101,158 @@ describe("a Desk brief and the admin agent's delegated token", () => {
     await turn.arrive(matrix.arrive);
     await turn.start(matrix.start);
     expect((await turn.exec(matrix.exec))?.params.env?.FI_DELEGATED_USER_TOKEN).toBe(TOKEN);
+  });
+
+  it("allows outer Code Mode exec and wait for cellect-fi-admin under a brief without mutating params or minting", async () => {
+    answer(() => admission(brief));
+    const turn = plugin();
+    await turn.arrive(matrix.arrive);
+    expect(await turn.start(matrix.start)).toBeUndefined();
+    const codeParams = { code: "return await m365_mail({ action: 'search', query: 'q' });" };
+    // Both event.toolKind and ctx.toolKind, event-only, and ctx-only all pass untouched.
+    expect(
+      await turn.exec(
+        { ...matrix.exec, toolKind: "code_mode_exec" },
+        { toolName: "exec", toolKind: "code_mode_exec", params: codeParams },
+      ),
+    ).toBeUndefined();
+    expect(
+      await turn.exec(matrix.exec, {
+        toolName: "exec",
+        toolKind: "code_mode_exec",
+        params: codeParams,
+      }),
+    ).toBeUndefined();
+    expect(
+      await turn.exec(
+        { ...matrix.exec, toolKind: "code_mode_exec" },
+        { toolName: "exec", params: codeParams },
+      ),
+    ).toBeUndefined();
+    // Code Mode wait control tool passes untouched as well.
+    expect(
+      await turn.exec(
+        { ...matrix.exec, toolName: "wait" },
+        { toolName: "wait", params: { runId: "cm-1" } },
+      ),
+    ).toBeUndefined();
+    expect(mints()).toEqual([]);
+  });
+
+  it("allows inner read/draft tools and still blocks inner shell and gated tools for cellect-fi-admin under a brief", async () => {
+    answer(() => admission(brief));
+    const turn = plugin();
+    await turn.arrive(matrix.arrive);
+    expect(await turn.start(matrix.start)).toBeUndefined();
+    const allowed: Array<[string, Record<string, unknown>]> = [
+      ["m365_mail", { action: "search", query: "invoice" }],
+      ["m365_mail", { action: "read", messageId: "m1" }],
+      ["m365_mail", { action: "draft", to: ["a@example.com"], subject: "s", body: "b" }],
+      ["read", { path: "notes.md" }],
+      ["fi_api", { path: "projects" }],
+      ["threads_read", { roomId: "!dm:matrix.example" }],
+      ["rooms", { action: "list" }],
+      ["cellect_operation", { action: "discover" }],
+      [
+        "cellect_operation",
+        { action: "execute", operation: "a.b.c", variant: "v", input: {}, dryRun: true },
+      ],
+    ];
+    for (const [toolName, params] of allowed) {
+      expect(
+        await turn.exec({ ...matrix.exec, toolName }, { toolName, params }),
+        `allowed: ${toolName} ${JSON.stringify(params)}`,
+      ).toBeUndefined();
+    }
+    const blocked: Array<[string, Record<string, unknown>]> = [
+      ["exec", { command: "cellect commands list" }],
+      ["sandbox_exec", { command: "cellect commands list" }],
+      ["process", { action: "list" }],
+      ["m365_mail", { action: "send_draft", draftId: "d1" }],
+      ["fi_user_gmail", { action: "send", confirmSend: true }],
+      ["esign", { action: "send_envelope", confirmRoute: "r1" }],
+      ["cellect_operation", { action: "execute", operation: "a.b.c", variant: "v", input: {} }],
+    ];
+    for (const [toolName, params] of blocked) {
+      expect(
+        await turn.exec({ ...matrix.exec, toolName }, { toolName, params }),
+        `blocked: ${toolName} ${JSON.stringify(params)}`,
+      ).toEqual({
+        block: true,
+        blockReason: DESK_BRIEF_TOOL_REFUSAL,
+      });
+    }
+    expect(mints()).toEqual([]);
+  });
+
+  it("does not hold outer Code Mode exec behind another user's sandbox custody while still holding inner sandbox reads", async () => {
+    const otherSession = "agent:cellect-fi-admin:matrix:channel:!other:matrix.example";
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === AUTHORIZE_URL) {
+        const body = JSON.parse((init as { body: string }).body) as { roomId?: string };
+        return body.roomId === "!dm:matrix.example"
+          ? admission(brief)
+          : admission({ authorship: { kind: "person" } });
+      }
+      return minted();
+    });
+    const turn = plugin();
+    // Another user mints a token into the shared admin sandbox, taking custody.
+    await turn.arrive({
+      ...matrix.arrive,
+      senderId: "@other:matrix.example",
+      sessionKey: otherSession,
+      messageId: "$other",
+    });
+    await turn.start({
+      ...matrix.start,
+      runId: "run-other",
+      senderId: "@other:matrix.example",
+      sessionKey: otherSession,
+      chatId: "!other:matrix.example",
+      channelContext: {
+        sender: { id: "@other:matrix.example" },
+        chat: { id: "!other:matrix.example", eventId: "$other" },
+      },
+    });
+    expect(
+      (
+        await turn.exec({
+          runId: "run-other",
+          sessionKey: otherSession,
+          requester: {
+            channel: "matrix",
+            senderId: "@other:matrix.example",
+            accountId: "adminprod",
+          },
+        })
+      )?.params.env?.FI_DELEGATED_USER_TOKEN,
+    ).toBe(TOKEN);
+
+    // Now the Desk brief turn enters: outer Code Mode exec is NOT held by sandbox custody.
+    await turn.arrive(matrix.arrive);
+    await turn.start(matrix.start);
+    expect(
+      await turn.exec(
+        { ...matrix.exec, toolKind: "code_mode_exec" },
+        { toolName: "exec", toolKind: "code_mode_exec", params: { code: "return 1;" } },
+      ),
+    ).toBeUndefined();
+    // Inner sandbox read IS still held by the other user's custody.
+    expect(
+      await turn.exec(
+        { ...matrix.exec, toolName: "read" },
+        { toolName: "read", params: { path: "a" } },
+      ),
+    ).toEqual({
+      block: true,
+      blockReason: HELD,
+    });
+    // Inner shell exec is still refused by Desk brief policy.
+    expect(await turn.exec(matrix.exec, { toolName: "exec", params: { command: "ls" } })).toEqual({
+      block: true,
+      blockReason: DESK_BRIEF_TOOL_REFUSAL,
+    });
   });
 });
 

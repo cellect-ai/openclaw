@@ -295,7 +295,7 @@ describe("tools and agents that get no token", () => {
       { toolKind: "code_mode_exec" },
       { toolKind: "code_mode_exec", params: { code: "1" } },
     );
-    expect(JSON.stringify(result ?? {})).not.toContain(TOKEN);
+    expect(result).toBeUndefined();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

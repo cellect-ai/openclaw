@@ -290,6 +290,7 @@ describe("Desk brief authorship", () => {
       ["fi_user_mail_items", { action: "list" }],
       ["requester_gdrive", { action: "read", fileId: "f" }],
       ["exec", { command: "ls" }],
+      ["wait", { runId: "cm-1" }],
       ["sessions_spawn", { task: "t", completionTarget: "parent" }],
       ["sessions_yield", {}],
       ["read", { path: "a" }],
@@ -348,7 +349,12 @@ describe("Desk brief authorship", () => {
     const h = fixture();
     const matrixMessage = { channel: "matrix", sessionKey };
     let answer: (response: Response) => void = () => {};
-    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (answer = resolve)));
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          answer = resolve;
+        }),
+    );
     const admitting = h.reply(replyContext());
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     expect(h.owner.steerQueue(matrixMessage)).toBe(true);
@@ -533,6 +539,53 @@ describe("Desk brief authorship", () => {
     expect(
       (await h.prompt({ runId: "child-1", agentId, sessionKey: childKey }))?.appendSystemContext,
     ).toContain("brief written by Desk's agent");
+  });
+
+  it("allows Code Mode exec and wait for cellect-fi-admin under a brief while blocking shell tools", async () => {
+    const h = fixture();
+    const adminId = "cellect-fi-admin";
+    const adminSessionKey = `agent:${adminId}:matrix:channel:${roomId}:thread:$root`;
+    fetchMock.mockImplementation(async () => allow({ agentId: adminId, ...brief }));
+    expect(
+      await h.reply({
+        ...replyContext(),
+        agentId: adminId,
+        sessionKey: adminSessionKey,
+      }),
+    ).toBeUndefined();
+    const adminCtx = {
+      ...toolContext(),
+      agentId: adminId,
+      sessionKey: adminSessionKey,
+    };
+    // Outer Code Mode exec (via event.toolKind or context.toolKind) and wait stay allowed.
+    expect(
+      h.owner.briefToolBlock(
+        { toolName: "exec", toolKind: "code_mode_exec", params: { code: "return 1;" } },
+        adminCtx,
+      ),
+    ).toBeUndefined();
+    expect(
+      h.owner.briefToolBlock(
+        { toolName: "exec", params: { code: "return 1;" } },
+        { ...adminCtx, toolKind: "code_mode_exec" },
+      ),
+    ).toBeUndefined();
+    expect(
+      h.owner.briefToolBlock({ toolName: "wait", params: { runId: "cm-1" } }, adminCtx),
+    ).toBeUndefined();
+    // Plain shell exec, sandbox_exec (even if tagged), and process remain refused for admin.
+    for (const [toolName, toolKind, params] of [
+      ["exec", undefined, { command: "ls" }],
+      ["sandbox_exec", undefined, { command: "ls" }],
+      ["sandbox_exec", "code_mode_exec", { command: "ls" }],
+      ["process", undefined, { action: "list" }],
+    ] as const) {
+      expect(
+        h.owner.briefToolBlock({ toolName, toolKind, params }, { ...adminCtx, toolKind }),
+        `${toolName} (${toolKind ?? "none"})`,
+      ).toEqual({ block: true, blockReason: DESK_BRIEF_TOOL_REFUSAL });
+    }
   });
 });
 

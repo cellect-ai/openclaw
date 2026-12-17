@@ -4,6 +4,11 @@ import { createAgentHarnessToolSurfaceRuntime } from "openclaw/plugin-sdk/agent-
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { expect, it, vi } from "vitest";
 import {
+  getCodeModeExecBeforeHookMetadata,
+  normalizeCodeModeExecBeforeHookParams,
+} from "../../src/agents/code-mode-control-tools.js";
+import {
+  AUTHORIZE_URL,
   fetchMock,
   installDelegationFixtures,
   matrix,
@@ -15,6 +20,7 @@ import {
   TOKEN,
 } from "./admin-delegation.test-helpers.js";
 import { mailWakeCredential } from "./mail-wake-fixture.test-support.js";
+import { DESK_BRIEF_TOOL_REFUSAL } from "./matrix-entitlements.js";
 
 installDelegationFixtures();
 
@@ -249,3 +255,199 @@ it.each([
     }
   },
 );
+
+it("lets cellect-fi-admin run read-only Code Mode tools on a Desk brief while blocking inner shell exec and gated sends", async () => {
+  vi.stubEnv("FI_THREADS_ENV_BY_ACCOUNT", JSON.stringify({ adminprod: "prod" }));
+  fetchMock.mockImplementation(async (url: string) =>
+    url === AUTHORIZE_URL
+      ? new Response(
+          JSON.stringify({
+            ok: true,
+            agentId: "cellect-fi-admin",
+            orgId: "org-a",
+            authorship: { kind: "desk_handoff", writtenBy: "agent", deskConversationId: "conv-1" },
+          }),
+        )
+      : minted(),
+  );
+  const turn = plugin();
+  await turn.arrive(matrix.arrive);
+  expect(await turn.start(matrix.start)).toBeUndefined();
+
+  const innerCatalogTools = [
+    {
+      name: "exec",
+      label: "Run sandbox command",
+      description: "Execute a command in the sandbox",
+      parameters: {
+        type: "object",
+        properties: { command: { type: "string" } },
+        required: ["command"],
+      },
+      execute: async () => ({ content: [], details: {} }),
+    },
+    {
+      name: "m365_mail",
+      label: "Microsoft 365 Mail",
+      description: "Search, read, draft, or send mail",
+      parameters: {
+        type: "object",
+        properties: {
+          action: { type: "string" },
+          query: { type: "string" },
+          draftId: { type: "string" },
+        },
+        required: ["action"],
+      },
+      execute: async () => ({ content: [], details: {} }),
+    },
+    {
+      name: "read",
+      label: "Read file",
+      description: "Read a workspace file",
+      parameters: {
+        type: "object",
+        properties: { path: { type: "string" } },
+        required: ["path"],
+      },
+      execute: async () => ({ content: [], details: {} }),
+    },
+    {
+      name: "fi_api",
+      label: "Fi API",
+      description: "Read Fi API",
+      parameters: {
+        type: "object",
+        properties: { path: { type: "string" } },
+        required: ["path"],
+      },
+      execute: async () => ({ content: [], details: {} }),
+    },
+    {
+      name: "esign",
+      label: "E-Sign",
+      description: "Prepare or send envelopes",
+      parameters: {
+        type: "object",
+        properties: { action: { type: "string" }, confirmRoute: { type: "string" } },
+        required: ["action"],
+      },
+      execute: async () => ({ content: [], details: {} }),
+    },
+    {
+      name: "cellect_operation",
+      label: "Cellect Operation",
+      description: "Discover or execute operations",
+      parameters: {
+        type: "object",
+        properties: { action: { type: "string" }, dryRun: { type: "boolean" } },
+        required: ["action"],
+      },
+      execute: async () => ({ content: [], details: {} }),
+    },
+  ];
+  const innerByName = new Map(innerCatalogTools.map((tool) => [tool.name, tool]));
+  const innerHookKinds: Record<string, string | undefined> = {};
+
+  const surface = createAgentHarnessToolSurfaceRuntime({
+    config: { ...SANDBOXED, tools: { ...SANDBOXED.tools, codeMode: true } },
+    agentId: "cellect-fi-admin",
+    sessionKey: matrix.exec.sessionKey,
+    runId: "run-1",
+    modelToolsEnabled: true,
+    executeTool: async ({ toolName, toolCallId, input, acceptResultBeforeProjection }) => {
+      const innerTool = innerByName.get(toolName);
+      if (!innerTool || !isRecord(input)) {
+        throw new Error(`Unexpected inner tool ${toolName}`);
+      }
+      // Verify the host wrapper never assigns toolKind="code_mode_exec" to inner catalog tools.
+      const innerMeta = getCodeModeExecBeforeHookMetadata({ tool: innerTool, params: input });
+      innerHookKinds[toolName] = innerMeta?.toolKind;
+      const hookResult = await turn.exec(
+        {
+          ...matrix.exec,
+          toolCallId,
+          toolName,
+          ...(innerMeta?.toolKind ? { toolKind: innerMeta.toolKind } : {}),
+        },
+        {
+          toolName,
+          ...(innerMeta?.toolKind ? { toolKind: innerMeta.toolKind } : {}),
+          params: input,
+        },
+      );
+      if (hookResult?.block) {
+        return acceptResultBeforeProjection({
+          content: [],
+          details: { blocked: true, reason: (hookResult as { blockReason?: string }).blockReason },
+        });
+      }
+      return acceptResultBeforeProjection({
+        content: [],
+        details: { ok: true, tool: toolName, action: input.action ?? null },
+      });
+    },
+  });
+
+  try {
+    const { tools } = surface.compactTools(innerCatalogTools);
+    const outerExec = tools.find((tool) => tool.name === "exec");
+    const outerWait = tools.find((tool) => tool.name === "wait");
+    expect(outerExec).toBeDefined();
+    expect(outerWait).toBeDefined();
+
+    const outerParams = {
+      code: [
+        "const mailSearch = await m365_mail({ action: 'search', query: 'invoice' });",
+        "const fileRead = await read({ path: 'notes.md' });",
+        "const fiRead = await fi_api({ path: 'projects' });",
+        "const opDiscover = await cellect_operation({ action: 'discover' });",
+        "const shellExec = await exec({ command: 'cellect commands list' });",
+        "const mailSend = await m365_mail({ action: 'send_draft', draftId: 'd1' });",
+        "const esignSend = await esign({ action: 'send_envelope', confirmRoute: 'r1' });",
+        "return { mailSearch, fileRead, fiRead, opDiscover, shellExec, mailSend, esignSend };",
+      ].join("\n"),
+      awaitResults: true,
+    };
+    const outerMeta = getCodeModeExecBeforeHookMetadata({
+      tool: outerExec!,
+      params: outerParams,
+    });
+    expect(outerMeta).toEqual({ toolKind: "code_mode_exec", toolInputKind: "javascript" });
+    const outerHookParams = normalizeCodeModeExecBeforeHookParams({
+      tool: outerExec!,
+      params: outerParams,
+    }) as Record<string, unknown>;
+    const outerHookResult = await turn.exec(
+      { ...matrix.exec, toolName: "exec", toolKind: outerMeta?.toolKind },
+      { toolName: "exec", toolKind: outerMeta?.toolKind, params: outerHookParams },
+    );
+    expect(outerHookResult).toBeUndefined();
+
+    // Outer wait control tool is also allowed under the brief.
+    expect(
+      await turn.exec(
+        { ...matrix.exec, toolName: outerWait!.name },
+        { toolName: outerWait!.name, params: { runId: "cm-1" } },
+      ),
+    ).toBeUndefined();
+
+    const result = await outerExec!.execute("brief-code-mode-call", outerParams);
+    expect(innerHookKinds.exec).toBeUndefined();
+    expect(result.details).toMatchObject({
+      status: "completed",
+      value: {
+        mailSearch: { ok: true, tool: "m365_mail", action: "search" },
+        fileRead: { ok: true, tool: "read", action: null },
+        fiRead: { ok: true, tool: "fi_api", action: null },
+        opDiscover: { ok: true, tool: "cellect_operation", action: "discover" },
+        shellExec: { blocked: true, reason: DESK_BRIEF_TOOL_REFUSAL },
+        mailSend: { blocked: true, reason: DESK_BRIEF_TOOL_REFUSAL },
+        esignSend: { blocked: true, reason: DESK_BRIEF_TOOL_REFUSAL },
+      },
+    });
+    expect(mints()).toEqual([]);
+  } finally {
+    surface.cleanup();
+  }
+});

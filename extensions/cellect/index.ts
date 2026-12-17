@@ -524,6 +524,12 @@ export default definePluginEntry({
           if (blocked) {
             return blocked;
           }
+          // Code Mode's outer `exec` executes JS in the host worker, not a shell
+          // command in the sandbox; each inner tool call re-enters `before_tool_call`
+          // individually, so leave Code Mode `exec` params untouched and unheld.
+          if (event.toolName === "exec" && (event.toolKind ?? ctx.toolKind) === "code_mode_exec") {
+            return undefined;
+          }
           const held = adminDelegation.held(config, event.toolName, ctx);
           // A Desk brief is not the person's approval: its commands get no
           // delegated Fi token and no on-behalf-of assertion, and any the model
