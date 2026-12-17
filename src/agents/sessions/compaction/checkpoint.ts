@@ -30,8 +30,12 @@ import { collectToolPairingMessageFact } from "../../../../packages/agent-core/s
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
-import { extractObservedOverflowTokenCount } from "../../embedded-agent-helpers/context-overflow-observation.js";
+import {
+  extractObservedOverflowContextWindow,
+  extractObservedOverflowTokenCount,
+} from "../../embedded-agent-helpers/context-overflow-observation.js";
 import { isContextOverflowErrorFromTables } from "../../failover/context-overflow-tables.js";
+import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
 import { isRateLimitErrorMessage } from "../../failover/message-patterns.js";
 import {
   hasNonzeroUsage,
@@ -39,7 +43,7 @@ import {
   normalizeUsage,
   type UsageLike,
 } from "../../usage.js";
-import { SAFETY_MARGIN, estimateMessageTokenPressure } from "../context-token-pressure.js";
+import { estimateMessageTokenPressure } from "../context-token-pressure.js";
 import type { SessionEntry } from "../session-manager-types.js";
 
 export const CHECKPOINT_BUDGET_TOKENS = 6_000;
@@ -515,6 +519,64 @@ function withoutImages(message: AgentMessage, id: string): AgentMessage {
   };
 }
 
+const MAX_COLD_OVERFLOW_SHRINKS = 3;
+const COLD_OVERFLOW_SAFETY_FACTOR = 0.8;
+const COLD_OVERFLOW_MIN_SCALE = 0.25;
+const COLD_OVERFLOW_MAX_SCALE = 0.75;
+const COLD_OVERFLOW_FALLBACK_SCALE = 0.5;
+const PROMPT_TOO_LONG_LIMIT_PATTERN =
+  /prompt is too long:\s*[\d,]+\s+tokens\s*>\s*([\d,]+)\s+maximum/i;
+
+function resolveColdOverflowWindow(
+  errorMessage: string,
+  modelContextWindow?: number,
+): number | undefined {
+  const observedWindow = extractObservedOverflowContextWindow(errorMessage);
+  if (observedWindow !== undefined) {
+    return observedWindow;
+  }
+  const promptLimit = PROMPT_TOO_LONG_LIMIT_PATTERN.exec(errorMessage)?.[1];
+  if (promptLimit) {
+    const parsed = Number(promptLimit.replaceAll(",", ""));
+    if (Number.isSafeInteger(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+  return typeof modelContextWindow === "number" &&
+    Number.isFinite(modelContextWindow) &&
+    modelContextWindow > 0
+    ? modelContextWindow
+    : undefined;
+}
+
+function computeShrunkColdHistoryBudget(params: {
+  currentHistoryBudget: number;
+  fittedHistoryTokens: number;
+  errorMessage: string;
+  modelContextWindow?: number;
+}): number | undefined {
+  const base = Math.min(params.currentHistoryBudget, params.fittedHistoryTokens);
+  if (!Number.isFinite(base) || base <= 0) {
+    return undefined;
+  }
+  const observed = extractObservedOverflowTokenCount(params.errorMessage);
+  const window = resolveColdOverflowWindow(params.errorMessage, params.modelContextWindow);
+  const scale =
+    observed !== undefined && window !== undefined && observed > window && window > 0
+      ? Math.min(
+          COLD_OVERFLOW_MAX_SCALE,
+          Math.max(COLD_OVERFLOW_MIN_SCALE, (window / observed) * COLD_OVERFLOW_SAFETY_FACTOR),
+        )
+      : COLD_OVERFLOW_FALLBACK_SCALE;
+  const next = Math.floor(base * scale);
+  return next < base && next > 0 ? next : undefined;
+}
+
+/**
+ * The cold variant: the session's system prompt, tools and current context as messages,
+ * minus the previous checkpoint (the instruction carries it) and images, fitted by
+ * `fitColdHistory`.
+ */
 export function createColdCheckpointRequest(params: {
   pathEntries: readonly SessionEntry[];
   model: Model;
@@ -534,51 +596,92 @@ export function createColdCheckpointRequest(params: {
         : [];
     },
   );
-  let retryHistoryLimit = Number.POSITIVE_INFINITY;
+  let effectivePromptTokens = params.promptTokens;
   return async (instruction, signal, onProgress) => {
     const request: AgentMessage = {
       role: "user",
       content: [{ type: "text", text: instruction }],
       timestamp: Date.now(),
     };
-    const { messages, dropped } = fitColdHistory(
-      history,
-      Math.min(retryHistoryLimit, params.promptTokens - estimateMessageTokenPressure(request)),
-    );
-    if (messages.length === 0 && history.length > 0) {
+    const instructionTokens = estimateMessageTokenPressure(request);
+    let currentHistoryBudget = effectivePromptTokens - instructionTokens;
+    let fitted = fitColdHistory(history, currentHistoryBudget);
+    // A checkpoint written from no history would replace the conversation with nothing.
+    if (fitted.messages.length === 0 && history.length > 0) {
       throw new Error(
         "the system prompt, tools and checkpoint instruction leave no room for history in the context window",
       );
     }
     const options = { ...params.options, signal, toolChoice: "none" as const };
-    const response = await consumeAgentCoreStream(
-      params.streamFn(
-        params.model,
-        {
-          systemPrompt: params.systemPrompt,
-          messages: await params.convertToLlm([...messages, request]),
-          ...(params.tools ? { tools: params.tools } : {}),
-        },
-        options,
-      ),
-      undefined,
-      onProgress,
-    );
-    params.onResponse?.(response);
-    if (
-      response.stopReason === "error" &&
-      !isProviderRefusalAssistantError(response) &&
-      !isRateLimitErrorMessage(response.errorMessage ?? "") &&
-      (isContextOverflow(response) || isContextOverflowErrorFromTables(response.errorMessage)) &&
-      extractObservedOverflowTokenCount(response.errorMessage) === undefined
-    ) {
-      const sentHistory = messages.reduce(
-        (sum, message) => sum + estimateMessageTokenPressure(message),
-        0,
-      );
-      retryHistoryLimit = Math.floor(sentHistory / SAFETY_MARGIN);
+    for (let shrinks = 0; ; shrinks += 1) {
+      let outcome: { ok: true; response: AssistantMessage } | { ok: false; error: unknown };
+      try {
+        const response = await consumeAgentCoreStream(
+          params.streamFn(
+            params.model,
+            {
+              systemPrompt: params.systemPrompt,
+              messages: await params.convertToLlm([...fitted.messages, request]),
+              ...(params.tools ? { tools: params.tools } : {}),
+            },
+            options,
+          ),
+          undefined,
+          onProgress,
+        );
+        params.onResponse?.(response);
+        outcome = { ok: true, response };
+      } catch (error) {
+        if (signal.aborted) {
+          throw error;
+        }
+        outcome = { ok: false, error };
+      }
+
+      const overflowError = outcome.ok
+        ? outcome.response.stopReason === "error" &&
+          !isProviderRefusalAssistantError(outcome.response) &&
+          !isRateLimitErrorMessage(outcome.response.errorMessage ?? "")
+          ? outcome.response.errorMessage
+          : undefined
+        : formatErrorMessage(outcome.error);
+      const isOverflow =
+        overflowError !== undefined &&
+        (isLikelyContextOverflowError(overflowError) ||
+          isContextOverflowErrorFromTables(overflowError) ||
+          (outcome.ok && isContextOverflow(outcome.response)));
+      if (!signal.aborted && isOverflow) {
+        const fittedHistoryTokens = fitted.messages.reduce(
+          (total, message) => total + estimateMessageTokenPressure(message),
+          0,
+        );
+        const nextHistoryBudget = computeShrunkColdHistoryBudget({
+          currentHistoryBudget,
+          fittedHistoryTokens,
+          errorMessage: overflowError,
+          modelContextWindow: params.model.contextWindow,
+        });
+        if (nextHistoryBudget !== undefined) {
+          const nextFitted = fitColdHistory(history, nextHistoryBudget);
+          if (nextFitted.messages.length > 0) {
+            effectivePromptTokens = Math.min(
+              effectivePromptTokens,
+              nextHistoryBudget + instructionTokens,
+            );
+            if (shrinks < MAX_COLD_OVERFLOW_SHRINKS) {
+              currentHistoryBudget = nextHistoryBudget;
+              fitted = nextFitted;
+              continue;
+            }
+          }
+        }
+      }
+
+      if (!outcome.ok) {
+        throw outcome.error;
+      }
+      return fitted.dropped ? { ...outcome.response, historyDropped: true } : outcome.response;
     }
-    return dropped ? { ...response, historyDropped: true } : response;
   };
 }
 

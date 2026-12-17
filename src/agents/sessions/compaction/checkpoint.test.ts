@@ -714,6 +714,388 @@ describe("checkpoint compaction", () => {
     await expect(run({ cold })).rejects.toThrow(/no room for history/u);
     expect(streamFn).not.toHaveBeenCalled();
   });
+
+  it("shrinks cold history after an Anthropic prompt-too-long rejection and marks dropped history degraded", async () => {
+    const pathEntries = Array.from({ length: 12 }, (_, index) => ({
+      type: "message",
+      id: `e${index}`,
+      parentId: index > 0 ? `e${index - 1}` : null,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      message: { role: "user", content: `Ask ${index}: ${"detail ".repeat(280)}`, timestamp: 1 },
+    })) as SessionEntry[];
+    const sent: AgentMessage[][] = [];
+    const streamFn: StreamFn = (model, context) => {
+      sent.push(context.messages as AgentMessage[]);
+      const stream = createAssistantMessageEventStream();
+      const overflow = sent.length === 1;
+      const message = {
+        role: "assistant",
+        content: overflow ? [] : [{ type: "text", text: checkpointText({ Goal: "Ship it." }) }],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+        stopReason: overflow ? "error" : "stop",
+        ...(overflow
+          ? {
+              errorMessage:
+                "400 invalid_request_error: prompt is too long: 1233803 tokens > 1000000 maximum",
+            }
+          : {}),
+        timestamp: 1,
+      } as AssistantMessage;
+      if (overflow) {
+        stream.push({ type: "error", reason: "error", error: message });
+      } else {
+        stream.push({ type: "done", reason: "stop", message });
+      }
+      stream.end(message);
+      return stream;
+    };
+    const cold = createColdCheckpointRequest({
+      pathEntries,
+      model: {
+        api: "anthropic-messages",
+        provider: "anthropic",
+        id: "claude-opus-4",
+        contextWindow: 1_000_000,
+      } as Model,
+      streamFn,
+      convertToLlm: (messages) => messages as never,
+      systemPrompt: "",
+      options: {},
+      promptTokens: 50_000,
+    });
+
+    const result = await run({ cold });
+
+    expect(sent).toHaveLength(2);
+    const firstHistory = sent[0]!.slice(0, -1);
+    const retryHistory = sent[1]!.slice(0, -1);
+    const firstTokens = firstHistory.reduce(
+      (total, message) => total + estimateMessageTokenPressure(message),
+      0,
+    );
+    const retryTokens = retryHistory.reduce(
+      (total, message) => total + estimateMessageTokenPressure(message),
+      0,
+    );
+    expect(firstHistory).toHaveLength(12);
+    expect(retryHistory.length).toBeLessThan(firstHistory.length);
+    expect(retryTokens).toBeLessThanOrEqual(
+      Math.floor(firstTokens * ((1_000_000 / 1_233_803) * 0.8)),
+    );
+    expect(retryHistory.at(-1)).toMatchObject({
+      role: "user",
+      content: expect.stringMatching(/^Ask 11:/),
+    });
+    expect(result.summary).toContain("## Goal\nShip it.");
+    expect(result.details).toMatchObject({ qualityDegraded: true });
+  });
+
+  it("halves the cold history budget on a generic context-overflow error without token counts", async () => {
+    const pathEntries = Array.from({ length: 10 }, (_, index) => ({
+      type: "message",
+      id: `e${index}`,
+      parentId: index > 0 ? `e${index - 1}` : null,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      message: { role: "user", content: `Ask ${index}: ${"detail ".repeat(280)}`, timestamp: 1 },
+    })) as SessionEntry[];
+    const sent: AgentMessage[][] = [];
+    const streamFn: StreamFn = (model, context) => {
+      sent.push(context.messages as AgentMessage[]);
+      const stream = createAssistantMessageEventStream();
+      const overflow = sent.length === 1;
+      const message = {
+        role: "assistant",
+        content: overflow ? [] : [{ type: "text", text: checkpointText({ Goal: "Recovered." }) }],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+        stopReason: overflow ? "error" : "stop",
+        ...(overflow ? { errorMessage: "Context length exceeded" } : {}),
+        timestamp: 1,
+      } as AssistantMessage;
+      if (overflow) {
+        stream.push({ type: "error", reason: "error", error: message });
+      } else {
+        stream.push({ type: "done", reason: "stop", message });
+      }
+      stream.end(message);
+      return stream;
+    };
+    const cold = createColdCheckpointRequest({
+      pathEntries,
+      model: { api: "openai-completions", provider: "fixture", id: "fixture" } as Model,
+      streamFn,
+      convertToLlm: (messages) => messages as never,
+      systemPrompt: "",
+      options: {},
+      promptTokens: 50_000,
+    });
+
+    const result = await run({ cold });
+
+    expect(sent).toHaveLength(2);
+    const firstHistory = sent[0]!.slice(0, -1);
+    const retryHistory = sent[1]!.slice(0, -1);
+    const firstTokens = firstHistory.reduce(
+      (total, message) => total + estimateMessageTokenPressure(message),
+      0,
+    );
+    const retryTokens = retryHistory.reduce(
+      (total, message) => total + estimateMessageTokenPressure(message),
+      0,
+    );
+    expect(retryHistory.length).toBeLessThan(firstHistory.length);
+    expect(retryTokens).toBeLessThanOrEqual(Math.floor(firstTokens * 0.5));
+    expect(retryHistory.at(-1)).toMatchObject({
+      role: "user",
+      content: expect.stringMatching(/^Ask 9:/),
+    });
+    expect(result.summary).toContain("## Goal\nRecovered.");
+    expect(result.details).toMatchObject({ qualityDegraded: true });
+  });
+
+  it("shrinks cold history when streamFn throws a context-overflow error", async () => {
+    const pathEntries = Array.from({ length: 10 }, (_, index) => ({
+      type: "message",
+      id: `e${index}`,
+      parentId: index > 0 ? `e${index - 1}` : null,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      message: { role: "user", content: `Ask ${index}: ${"detail ".repeat(280)}`, timestamp: 1 },
+    })) as SessionEntry[];
+    const sent: AgentMessage[][] = [];
+    const streamFn: StreamFn = (model, context) => {
+      sent.push(context.messages as AgentMessage[]);
+      if (sent.length === 1) {
+        throw new Error("prompt is too long: 1233803 tokens > 1000000 maximum");
+      }
+      const stream = createAssistantMessageEventStream();
+      const message = {
+        role: "assistant",
+        content: [{ type: "text", text: checkpointText({ Goal: "Recovered from throw." }) }],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+        stopReason: "stop",
+        timestamp: 1,
+      } as AssistantMessage;
+      stream.push({ type: "done", reason: "stop", message });
+      stream.end(message);
+      return stream;
+    };
+    const cold = createColdCheckpointRequest({
+      pathEntries,
+      model: {
+        api: "anthropic-messages",
+        provider: "anthropic",
+        id: "claude-opus-4",
+        contextWindow: 1_000_000,
+      } as Model,
+      streamFn,
+      convertToLlm: (messages) => messages as never,
+      systemPrompt: "",
+      options: {},
+      promptTokens: 50_000,
+    });
+
+    const result = await run({ cold });
+
+    expect(sent).toHaveLength(2);
+    expect(sent[1]!.length).toBeLessThan(sent[0]!.length);
+    expect(result.summary).toContain("## Goal\nRecovered from throw.");
+    expect(result.details).toMatchObject({ qualityDegraded: true });
+  });
+
+  it("persists the shrunk cold budget across subsequent second-cold retries", async () => {
+    const pathEntries = Array.from({ length: 10 }, (_, index) => ({
+      type: "message",
+      id: `e${index}`,
+      parentId: index > 0 ? `e${index - 1}` : null,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      message: { role: "user", content: `Ask ${index}: ${"detail ".repeat(280)}`, timestamp: 1 },
+    })) as SessionEntry[];
+    const sent: AgentMessage[][] = [];
+    const streamFn: StreamFn = (model, context) => {
+      sent.push(context.messages as AgentMessage[]);
+      const stream = createAssistantMessageEventStream();
+      const attempt = sent.length;
+      const message = {
+        role: "assistant",
+        content:
+          attempt === 3
+            ? [{ type: "text", text: checkpointText({ Goal: "Second cold succeeded." }) }]
+            : [],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+        stopReason: attempt === 3 ? "stop" : "error",
+        ...(attempt === 1
+          ? { errorMessage: "prompt is too long: 1233803 tokens > 1000000 maximum" }
+          : attempt === 2
+            ? { errorMessage: "provider unavailable" }
+            : {}),
+        timestamp: 1,
+      } as AssistantMessage;
+      if (attempt === 3) {
+        stream.push({ type: "done", reason: "stop", message });
+      } else {
+        stream.push({ type: "error", reason: "error", error: message });
+      }
+      stream.end(message);
+      return stream;
+    };
+    const cold = createColdCheckpointRequest({
+      pathEntries,
+      model: {
+        api: "anthropic-messages",
+        provider: "anthropic",
+        id: "claude-opus-4",
+        contextWindow: 1_000_000,
+      } as Model,
+      streamFn,
+      convertToLlm: (messages) => messages as never,
+      systemPrompt: "",
+      options: {},
+      promptTokens: 50_000,
+    });
+
+    const result = await run({ cold });
+
+    expect(sent).toHaveLength(3);
+    expect(sent[1]!.length).toBeLessThan(sent[0]!.length);
+    expect(sent[2]!.length).toBe(sent[1]!.length);
+    expect(result.summary).toContain("## Goal\nSecond cold succeeded.");
+    expect(result.details).toMatchObject({ qualityDegraded: true });
+  });
+
+  it("does not shrink or retry inside the cold request on non-overflow errors", async () => {
+    const pathEntries = Array.from({ length: 6 }, (_, index) => ({
+      type: "message",
+      id: `e${index}`,
+      parentId: index > 0 ? `e${index - 1}` : null,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      message: { role: "user", content: `Ask ${index}: ${"detail ".repeat(200)}`, timestamp: 1 },
+    })) as SessionEntry[];
+    const responseStreamFn = vi.fn<StreamFn>((model) => {
+      const stream = createAssistantMessageEventStream();
+      const message = {
+        role: "assistant",
+        content: [],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: "error",
+        errorMessage: "provider unavailable",
+        timestamp: 1,
+      } as AssistantMessage;
+      stream.push({ type: "error", reason: "error", error: message });
+      stream.end(message);
+      return stream;
+    });
+    const coldReturned = createColdCheckpointRequest({
+      pathEntries,
+      model: { api: "openai-completions", provider: "fixture", id: "fixture" } as Model,
+      streamFn: responseStreamFn,
+      convertToLlm: (messages) => messages as never,
+      systemPrompt: "",
+      options: {},
+      promptTokens: 50_000,
+    });
+
+    const returned = await coldReturned("Summarize.", new AbortController().signal);
+
+    expect(responseStreamFn).toHaveBeenCalledOnce();
+    expect(returned).toMatchObject({ stopReason: "error", errorMessage: "provider unavailable" });
+
+    const throwingStreamFn = vi.fn<StreamFn>(() => {
+      throw new Error("provider unavailable");
+    });
+    const coldThrown = createColdCheckpointRequest({
+      pathEntries,
+      model: { api: "openai-completions", provider: "fixture", id: "fixture" } as Model,
+      streamFn: throwingStreamFn,
+      convertToLlm: (messages) => messages as never,
+      systemPrompt: "",
+      options: {},
+      promptTokens: 50_000,
+    });
+
+    await expect(coldThrown("Summarize.", new AbortController().signal)).rejects.toThrow(
+      "provider unavailable",
+    );
+    expect(throwingStreamFn).toHaveBeenCalledOnce();
+  });
+
+  it("stops shrinking and returns the overflow reply when further shrinking would drop all history", async () => {
+    const pathEntries = [
+      {
+        type: "message",
+        id: "e0",
+        parentId: null,
+        timestamp: "2026-01-01T00:00:00.000Z",
+        message: { role: "user", content: `Only ask: ${"detail ".repeat(400)}`, timestamp: 1 },
+      },
+    ] as SessionEntry[];
+    const streamFn = vi.fn<StreamFn>((model) => {
+      const stream = createAssistantMessageEventStream();
+      const message = {
+        role: "assistant",
+        content: [],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: "error",
+        errorMessage: "prompt is too long: 1233803 tokens > 1000000 maximum",
+        timestamp: 1,
+      } as AssistantMessage;
+      stream.push({ type: "error", reason: "error", error: message });
+      stream.end(message);
+      return stream;
+    });
+    const cold = createColdCheckpointRequest({
+      pathEntries,
+      model: {
+        api: "anthropic-messages",
+        provider: "anthropic",
+        id: "claude-opus-4",
+        contextWindow: 1_000_000,
+      } as Model,
+      streamFn,
+      convertToLlm: (messages) => messages as never,
+      systemPrompt: "",
+      options: {},
+      promptTokens: 50_000,
+    });
+
+    const returned = await cold("Summarize.", new AbortController().signal);
+
+    expect(streamFn).toHaveBeenCalledOnce();
+    expect(returned).toMatchObject({
+      stopReason: "error",
+      errorMessage: "prompt is too long: 1233803 tokens > 1000000 maximum",
+    });
+  });
 });
 
 describe("checkpoint inputs", () => {
