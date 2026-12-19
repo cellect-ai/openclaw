@@ -31,6 +31,7 @@ import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { bindCommandOwnerAuthority } from "../command-owner-authority.js";
 import type { MsgContext } from "../templating.js";
+import { prepareAsyncCompletionPrompt } from "./session-event-completion.js";
 import type { SessionEventOptions, SessionEventTarget } from "./session-event-contract.js";
 import { captureSessionEventConfigPolicy } from "./session-event-policy.js";
 import {
@@ -171,6 +172,7 @@ export function claimSessionEventOccurrenceInput(params: {
               sessionKey,
               contextKey: options.contextKey,
               deliveryContext: route,
+              origin: options.origin,
             },
             agentId,
           ),
@@ -233,6 +235,7 @@ export function buildSessionEventContext(params: {
     | "sourceRunId"
     | "completedToolCall"
     | "scheduledAutomation"
+    | "origin"
     | "memoryImport"
   >;
   readmissionAttempt?: number;
@@ -254,7 +257,14 @@ export function buildSessionEventContext(params: {
     SessionKey: sessionKey,
     RuntimePolicySessionKey: readSessionEventTargetRuntimePolicySessionKey(target),
     Body: text,
-    BodyForAgent: text,
+    BodyForAgent:
+      options.source === "exec"
+        ? prepareAsyncCompletionPrompt(text, {
+            runId: options.origin?.runId ?? options.sourceRunId,
+            sessionKey: options.origin?.sessionKey ?? sessionKey,
+            generation: target.generation,
+          })
+        : text,
     InternalTurnSource: "event",
     GatewayRunToolBindings:
       options.source === "restart" && options.memoryImport

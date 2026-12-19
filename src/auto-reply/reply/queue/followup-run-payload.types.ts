@@ -71,6 +71,7 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
   transcriptPrompt?: string;
   userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
   currentInboundEventKind?: InboundEventKind;
+  expectedQuestionId?: string;
   currentInboundAudio?: boolean;
   channelAdmissionEvidence?: ChannelAdmissionEvidence;
   gatewayLocalUserIngress?: GatewayLocalUserIngress;

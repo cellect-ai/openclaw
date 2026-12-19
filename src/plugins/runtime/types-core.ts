@@ -244,6 +244,10 @@ export type PluginRuntimeCore = {
           captureSource?: (assertCurrent: () => void) => void;
         },
       ) => RuntimeSessionStoreEntrySummary[];
+      /** Lists durable keys without parsing per-session entry JSON. */
+      listSessionKeys: (
+        params?: Partial<Omit<RuntimeSessionStoreReadParams, "sessionKey">>,
+      ) => Promise<string[]>;
       listSessionEntriesAsync: typeof import("../../plugin-sdk/session-store-runtime.js").listSessionEntriesAsync;
       listSessionEntriesByKeyAsync: typeof import("../../plugin-sdk/session-store-runtime.js").listSessionEntriesByKeyAsync;
       withSessionEntriesAsync: typeof import("../../plugin-sdk/session-store-runtime.js").withSessionEntriesAsync;
@@ -385,6 +389,7 @@ export type PluginRuntimeCore = {
     ) => Promise<import("../../web-search/runtime-types.js").RunWebSearchResult>;
   };
   events: {
+    registerConversationLifecycleTransport: typeof import("../../infra/conversation-lifecycle.js").registerConversationLifecycleTransport;
     onAgentEvent: typeof import("../../infra/agent-events.js").onAgentEvent;
     onApprovalDecision?: typeof import("../../infra/approval-decision-events.js").onApprovalDecision;
     onSessionTranscriptUpdate: typeof import("../../sessions/transcript-events.js").onSessionTranscriptUpdate;

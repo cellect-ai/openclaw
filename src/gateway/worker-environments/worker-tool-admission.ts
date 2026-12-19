@@ -195,7 +195,10 @@ function prepareWorkerToolAdmission(params: {
                 outcome.reason,
                 WORKER_PROTOCOL_MAX_TOOL_ADMISSION_REASON_LENGTH,
               ) || "Tool call blocked by Gateway policy";
-            const deniedReason = outcome.deniedReason ? { deniedReason: outcome.deniedReason } : {};
+            const deniedReason =
+              outcome.deniedReason && outcome.deniedReason !== "client-voice-confirmation"
+                ? { deniedReason: outcome.deniedReason }
+                : {};
             if (outcome.kind === "veto") {
               if (outcome.genericDecision) {
                 params.toolRuntime.recordPlacementToolPolicyDenial(toolId, request.toolCallId);

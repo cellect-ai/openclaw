@@ -18,6 +18,7 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import type { AgentDatabaseAdmissionRestriction } from "../../state/openclaw-agent-execution-domain.js";
 import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-operation-context.js";
+import { finalProjectionTransitionForOperation } from "./pending-final-delivery-transition.js";
 import type { SessionEntryReplacementPublication } from "./session-accessor.sqlite-entry-cache.types.js";
 import {
   applySessionEntryPatchInDatabase,
@@ -36,6 +37,7 @@ import { prepareSessionActorEntryPatch } from "./session-actor-entry-publication
 import { assertCanonicalSqliteSessionKeysCurrent } from "./session-canonical-key.js";
 import { readSessionEntryPatchPredicate } from "./session-entry-patch-guard.js";
 import {
+  finalProjectionReleasesForOperation,
   projectSessionEntryPatch,
   type SessionEntryPatchWriteIntent,
 } from "./session-entry-patch-operation.js";
@@ -266,6 +268,8 @@ export function commitSessionEntryPatch(
           fresh,
           writeBase,
           next,
+          projectionReleases: finalProjectionReleasesForOperation(input.operation),
+          projectionTransition: finalProjectionTransitionForOperation(existing, input.operation),
           options,
         });
       } else {

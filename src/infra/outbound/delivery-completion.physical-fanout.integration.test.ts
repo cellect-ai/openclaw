@@ -4,6 +4,11 @@ import { chunkText } from "../../auto-reply/chunk.js";
 import { resolvePendingFinalDeliveryCompletion } from "../../auto-reply/reply/pending-final-delivery.js";
 import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import {
+  getDeliveryQueueEntryStatus,
+  loadDeliveryQueueEntry,
+} from "../delivery-queue-sqlite.test-support.js";
 import type { OutboundDeliveryResult } from "./deliver-types.js";
 import {
   drainMatrixReconnect,
@@ -15,6 +20,8 @@ import {
   registerMatrix,
   seedDeliverySession,
 } from "./delivery-completion.shard-test-support.js";
+import { OUTBOUND_DELIVERY_QUEUE_NAME } from "./delivery-queue-media-staging.js";
+import { enqueueDeliveryOnce } from "./delivery-queue-storage.js";
 import { loadPendingDeliveries } from "./delivery-queue.test-helpers.js";
 
 const fixtures = installRecoveryHooks(false);
@@ -86,10 +93,25 @@ it.each(
         },
       });
     const recover = () => fixtures.recover(runDelivery);
-    await fixtures.deliverPendingFinal(mode, context, payloads, completion, runDelivery);
+    const params = {
+      cfg: {},
+      ...context,
+      payloads,
+      deliveryCompletion: completion,
+      deliveryIntentId: completion.deliveryId,
+      queuePolicy: "required" as const,
+    };
+    if (mode === "live") {
+      if (disposition === "complete") await runDelivery(params);
+      else await expect(runDelivery(params)).rejects.toThrow("incomplete physical result");
+    } else {
+      await enqueueDeliveryOnce(params, completion.deliveryId, tmpDir);
+      await recover();
+    }
     const readReceipt = () =>
       loadSessionEntry(scope)?.pendingFinalDelivery?.deliveries?.[0]?.receipt;
-    const receipt = readReceipt();
+    const receipt = (await readSessionEntryReadOnlyInWorker(scope))?.pendingFinalDelivery
+      ?.deliveries?.[0]?.receipt;
     if (disposition === "complete") {
       expect(receipt).toMatchObject({
         resultCount: 2,
@@ -98,6 +120,9 @@ it.each(
       expect(progress.map((result) => result.messageId)).toEqual(["first-id", "second-id"]);
     } else {
       expect(receipt).toBeUndefined();
+      expect(await loadPendingDeliveries(tmpDir)).toEqual([
+        expect.objectContaining({ recoveryState: "unknown_after_send" }),
+      ]);
       expect(progress.map((result) => result.messageId)).toEqual([
         disposition.endsWith("first") ? "second-id" : "first-id",
       ]);
@@ -105,7 +130,7 @@ it.each(
     await recover();
     expect(send).toHaveBeenCalledTimes(2);
     const pending = await loadPendingDeliveries(tmpDir);
-    if (mode === "recovery" && disposition.startsWith("unidentified")) {
+    if (disposition !== "complete") {
       expect(pending).toEqual([
         expect.objectContaining({
           id: completion.deliveryId,
@@ -119,6 +144,21 @@ it.each(
       expect(readReceipt()).toBeUndefined();
     } else {
       expect(pending).toEqual([]);
+    }
+    if (disposition !== "complete") {
+      // Ordinary native finals have no required source-publication debt. After
+      // failed reconciliation they retain a failed tombstone and unknown native
+      // completion, while required publications retain their pending owner.
+      expect(
+        getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, completion.deliveryId, tmpDir),
+      ).toBe("failed");
+      expect(
+        loadDeliveryQueueEntry(OUTBOUND_DELIVERY_QUEUE_NAME, completion.deliveryId, tmpDir, "all"),
+      ).toMatchObject({ failedAt: expect.any(Number) });
+      const member = (await readSessionEntryReadOnlyInWorker(scope))?.pendingFinalDelivery
+        ?.deliveries?.[0];
+      expect(member?.state).toBe("unknown");
+      expect(member?.receipt).toBeUndefined();
     }
   },
 );

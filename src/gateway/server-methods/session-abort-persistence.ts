@@ -5,6 +5,11 @@ import {
   type TranscriptLease,
 } from "../../config/sessions/transcript-lease.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
+import {
+  isPersonRunStopReason,
+  matchesVerifiedRunStopActor,
+  type VerifiedRunStopActor,
+} from "../../infra/run-stop-actor.js";
 import type { ChatRef } from "../../sessions/chat-ref.js";
 import { recordYieldedAgentJobStop } from "../agent-turn/agent-job.js";
 import { persistGatewaySessionLifecycleEvent } from "../session-lifecycle-state.js";
@@ -16,6 +21,7 @@ export function createSessionAbortPersistence(params: {
   startedAt?: number;
   lifecycleGeneration: string;
   stopReason?: string;
+  stopActor?: VerifiedRunStopActor;
   assertCurrent?: () => void;
 }) {
   return async (
@@ -23,6 +29,7 @@ export function createSessionAbortPersistence(params: {
     yielded?: { chat: ChatRef; lifecycleRevision?: string; publish: () => void },
   ) => {
     const endedAt = Date.now();
+    const stopReason = params.stopReason ?? "rpc";
     const event = {
       runId: owner.runId,
       sessionId: owner.sessionId,
@@ -32,7 +39,11 @@ export function createSessionAbortPersistence(params: {
         phase: "end",
         status: "cancelled",
         aborted: true,
-        stopReason: params.stopReason ?? "rpc",
+        stopReason,
+        ...(isPersonRunStopReason(stopReason) &&
+        matchesVerifiedRunStopActor(params.stopActor, params)
+          ? { stopActor: params.stopActor }
+          : {}),
         startedAt: owner.startedAtMs ?? (yielded ? undefined : params.startedAt),
         endedAt,
       },

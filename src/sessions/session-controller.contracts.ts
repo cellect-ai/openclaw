@@ -21,6 +21,7 @@ import type { SessionAdmissionTransition } from "../config/sessions/session-admi
 import type { SessionEntryCohortReader } from "../config/sessions/session-entry-read-runtime.types.js";
 import type { AgentRunDelegatedAuthority } from "../infra/agent-run-authority.types.js";
 import type { DiagnosticEmbeddedRunOwner } from "../infra/diagnostic-model-request-provenance.js";
+import type { VerifiedRunStopActor } from "../infra/run-stop-actor.js";
 import type { Deferred, createDeferredCore } from "../shared/deferred.js";
 import type { OpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
@@ -223,7 +224,7 @@ export type ReplyOperation = {
     cause?: unknown,
   ): void;
   abort(reason: unknown): boolean;
-  abortByUser(): boolean;
+  abortByUser(stopActor?: VerifiedRunStopActor): boolean;
   abortForRestart(): boolean;
   abortForStall(): boolean;
   supersede(beforeSupersede?: () => void): boolean;
@@ -245,37 +246,6 @@ export class AmbiguousSessionControllerError extends Error {
 
   hasWorkFor(sessionKey: string): boolean {
     return this.#workSessionKeys.includes(sessionKey);
-  }
-}
-
-export class ReplyRunAlreadyActiveError extends Error {
-  constructor(sessionKey: string) {
-    super(`Reply run already active for ${sessionKey}`);
-    this.name = "ReplyRunAlreadyActiveError";
-  }
-}
-
-export class ReplyRunLifecycleAdmissionBlockedError extends Error {
-  constructor(
-    sessionKey: string,
-    readonly databaseIncarnation?: string,
-  ) {
-    super(`Session "${sessionKey}" changed during turn admission. Retry.`);
-    this.name = "ReplyRunLifecycleAdmissionBlockedError";
-  }
-}
-
-export class ReplyRunFollowupAdmissionBlockedError extends Error {
-  constructor(sessionKey: string) {
-    super(`Reply follow-up admission is blocked for ${sessionKey}`);
-    this.name = "ReplyRunFollowupAdmissionBlockedError";
-  }
-}
-
-export class ReplyRunSuccessorAdmissionBlockedError extends Error {
-  constructor(sessionKey: string) {
-    super(`Reply successor admission is blocked for ${sessionKey}`);
-    this.name = "ReplyRunSuccessorAdmissionBlockedError";
   }
 }
 
@@ -691,6 +661,7 @@ export type ReplyOperationRunState = {
   queuedBehindStuckRun?: true;
   questionInputHandled?: true;
   messageInjectionAborted?: true;
+  agentTurnAbortReason?: "user" | "restart" | "superseded";
   agentTurnOwner?: ReplyOperation;
   messagingToolSentTargets?: MessagingToolSend[];
   backgroundWorkStarted?: boolean;
@@ -732,8 +703,11 @@ export type EmbeddedAgentQueueHandle = {
   supportsTranscriptCommitWait?: boolean;
   supportsQueueMessageImages?: boolean;
   readonly supportsCrossProfileSteering?: boolean;
-  cancel?: (reason?: "user_abort" | "restart" | "superseded") => void;
-  abort: (reason?: "restart") => void;
+  cancel?: (
+    reason?: "user_abort" | "restart" | "superseded",
+    stopActor?: VerifiedRunStopActor,
+  ) => void;
+  abort: (reason?: "restart", stopActor?: VerifiedRunStopActor) => void;
   sourceReplyDeliveryMode?: ReplyBackendHandle["sourceReplyDeliveryMode"];
   terminalReplyExpectation?: ReplyExpectation;
   supportsUserReplyPromotion?: boolean;
@@ -816,3 +790,10 @@ export type CapturedSessionControllerEffect = Readonly<{
   released: Promise<void>;
   interrupt(reason: Error): Readonly<{ interrupted: true; run?: SessionWorkRun }> | undefined;
 }>;
+
+export {
+  ReplyRunAlreadyActiveError,
+  ReplyRunLifecycleAdmissionBlockedError,
+  ReplyRunFollowupAdmissionBlockedError,
+  ReplyRunSuccessorAdmissionBlockedError,
+} from "./session-controller.errors.js";

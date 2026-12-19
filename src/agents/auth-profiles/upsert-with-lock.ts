@@ -2,9 +2,13 @@ import { isDeepStrictEqual } from "node:util";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
-import { replaceAuthProfileAuthorization } from "./authorization-lifetime.js";
+import {
+  continueAuthProfileAuthorization,
+  replaceAuthProfileAuthorization,
+} from "./authorization-lifetime.js";
 import { normalizeAuthProfileCredential } from "./credential-normalize.js";
 import { readAuthProfileDatabaseIdentityAsync } from "./file-state.js";
+import { hasOAuthIdentity, isSafeToCopyOAuthIdentity } from "./oauth-identity.js";
 import { withOAuthProfileLock, withOAuthProfileLocks } from "./oauth-profile-lock.js";
 import { isOAuthRefreshFence, isSameOAuthRefreshGeneration } from "./oauth-refresh-marker.js";
 import { prepareSharedAuthStoreOwnership } from "./path-resolve.async.js";
@@ -420,6 +424,47 @@ type AuthProfileUpsertParams = {
   stateDir?: string;
 };
 
+function isAccessOnlyOAuthCredential(
+  credential: AuthProfileCredential | undefined,
+): credential is OAuthCredential {
+  if (credential?.type !== "oauth") {
+    return false;
+  }
+  if (credential.setup?.replacement === true || credential.dpop !== undefined) {
+    return false;
+  }
+  if (typeof credential.refresh === "string" && credential.refresh.trim() !== "") {
+    return false;
+  }
+  return typeof credential.access === "string" && credential.access.trim() !== "";
+}
+
+/**
+ * External OAuth access brokers (no refresh token or DPoP key stored in OpenClaw) push fresh
+ * short-lived access tokens for the same verified account via `upsertAuthProfileWithLock`.
+ * Preserve the profile's authorization lifetime across those renewals so in-flight turns pick up
+ * the refreshed bearer token instead of aborting as retired, while explicit account changes,
+ * refreshable OAuth reconnects, and identical-byte upserts still rotate authorization lifetime.
+ */
+function isSameAccountAccessOnlyOAuthRefresh(
+  existing: AuthProfileCredential | undefined,
+  incoming: AuthProfileCredential,
+): existing is OAuthCredential {
+  if (!isAccessOnlyOAuthCredential(existing) || !isAccessOnlyOAuthCredential(incoming)) {
+    return false;
+  }
+  if (
+    normalizeProviderId(existing.provider) !== normalizeProviderId(incoming.provider) ||
+    existing.authFlow !== incoming.authFlow
+  ) {
+    return false;
+  }
+  if (!hasOAuthIdentity(existing) || !isSafeToCopyOAuthIdentity(existing, incoming)) {
+    return false;
+  }
+  return incoming.access !== existing.access || incoming.expires !== existing.expires;
+}
+
 export async function upsertAuthProfileWithLock(
   params: AuthProfileUpsertParams,
 ): Promise<AuthProfileStore | null> {
@@ -475,6 +520,8 @@ export async function upsertAuthProfileWithLock(
             ...metadata,
             ...credential,
           });
+        } else if (isSameAccountAccessOnlyOAuthRefresh(existing, credential)) {
+          store.profiles[params.profileId] = continueAuthProfileAuthorization(existing, credential);
         } else {
           store.profiles[params.profileId] = replaceAuthProfileAuthorization(credential);
         }

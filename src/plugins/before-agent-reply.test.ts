@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
+import { normalizeReplyPayloadOutcome } from "../auto-reply/reply/normalize-reply.js";
+import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { captureGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
 import {
   buildHandledBeforeAgentReplyPayloads,
@@ -130,6 +133,33 @@ describe("before_agent_reply runner boundary", () => {
     };
 
     expect(buildHandledBeforeAgentReplyPayloads(reply)).toEqual([reply]);
+  });
+
+  it("marks synthesized silent handled replies with silentReply metadata so NO_REPLY is never delivered", () => {
+    const payloads = buildHandledBeforeAgentReplyPayloads();
+    expect(payloads).toEqual([{ text: SILENT_REPLY_TOKEN }]);
+    const payload = payloads[0];
+    if (!payload) {
+      throw new Error("expected silent reply payload");
+    }
+    expect(getReplyPayloadMetadata(payload)?.silentReply).toBe(true);
+    expect(normalizeReplyPayloadOutcome(payload)).toEqual({
+      kind: "suppress",
+      reason: "silent",
+    });
+  });
+
+  it("dispatches before_agent_reply for session-event wakes (trigger=event)", async () => {
+    hookRunner.runBeforeAgentReply.mockResolvedValue({ handled: true });
+    const result = await runHook("event-wake", {
+      trigger: "event",
+      context: { runId: "event-wake", trigger: "event" },
+    });
+    expect(result).toEqual({ handled: true });
+    expect(hookRunner.runBeforeAgentReply).toHaveBeenCalledWith(
+      { cleanedBody: "event-wake" },
+      expect.objectContaining({ runId: "event-wake", trigger: "event" }),
+    );
   });
 
   it("uses the validated turn trigger when context disagrees", async () => {

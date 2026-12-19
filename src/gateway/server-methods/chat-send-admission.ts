@@ -3,7 +3,6 @@ import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coe
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import {
-  createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
   isAgentRunDirectAbortReason,
 } from "../../agents/run-termination.js";
@@ -18,7 +17,9 @@ import { isSessionTranscriptProjectionUnavailableError } from "../../config/sess
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import {
+  awaitAgentRunAdmission,
   claimAgentRunContext,
+  getAgentRunContext,
   clearAgentRunContext,
   resolveProjectedAgentRunProgressState,
 } from "../../infra/agent-run-registry.js";
@@ -58,6 +59,8 @@ import {
   respondChatSessionRoutingChanged,
   SESSION_INCARNATION_CHANGED,
 } from "./chat-send-admission-errors.js";
+import { prepareChatCompletionDelivery } from "./chat-send-completion-claim.js";
+import { resolveCurrentChatSendAdmission } from "./chat-send-displaced-admission.js";
 import { prepareChatSendInterruptAdmission } from "./chat-send-interrupt-admission.js";
 import {
   isDirectChatSession,
@@ -125,6 +128,14 @@ export async function admitChatSend(
     context,
   );
   const cachedMeta = { cached: true, runId: clientRunId };
+  params.assertDelegatedAdmission?.();
+  const channelRequester = params.talkRelayAdmission;
+  if (channelRequester && !channelRequester.speakerMxid) {
+    throw new Error("Matrix Talk consultation requires an attested speaker");
+  }
+  const completion = prepareChatCompletionDelivery(params);
+  if (!completion.ok) return { ok: false as const };
+  const { webchatCompletionDelivery } = completion;
   const { chatSendTraceAttributes, originatingRoute } = prepareChatSendAdmissionContext(params);
   const lifecycleGeneration = getAgentEventLifecycleGeneration();
   const pendingAttemptId = randomUUID();
@@ -222,6 +233,7 @@ export async function admitChatSend(
     timeoutMs,
     ownerConnId: normalizeOptionalString(client?.connId),
     ownerDeviceId: normalizeOptionalString(client?.connect?.device?.id),
+    webchatCompletionDelivery,
     providerId: sessionModel?.provider,
     authProviderId:
       sessionModel && resolveProviderIdForAuth(sessionModel.provider, { config: cfg }),
@@ -467,6 +479,9 @@ export async function admitChatSend(
       abortSignal: admittedRunAbort.controller.signal,
     });
     capturedOperator = preparedInterrupt.operator;
+    if (channelRequester && admittedRunAbort.entry) {
+      delete admittedRunAbort.entry.adapter.initiatingPersonalOperator;
+    }
     releaseCapturedOperator = capturedOperator.release;
     const acp = await prepareChatSendAcpMetadata(params);
     admissionPhase?.mark("detail.admission.lifecycle_prepare");
@@ -519,6 +534,7 @@ export async function admitChatSend(
     }
     admittedRunAbort.controller.signal.throwIfAborted();
     params.assertCurrent?.();
+    params.assertDelegatedAdmission?.();
     retainedRequestConflict = await consumeChatSendCurrent(params, () =>
       resolveChatSendRequestConflict(params, retryComparison, pendingAttemptId),
     );
@@ -575,37 +591,16 @@ export async function admitChatSend(
     gatewayWorkAdmission.release();
     capturedOperator.release();
   };
-  if (reservationSuperseded) {
-    admittedRunAbort.cleanup();
-    releaseAdmissionOwners();
-    const supersedingCached =
-      supersedingResult ?? readChatSendDedupeResponse(context.dedupe, clientRunId);
-    if (supersedingCached) {
-      respond(supersedingCached.ok, supersedingCached.payload, supersedingCached.error, cachedMeta);
-      return { ok: false as const };
-    }
-    respond(true, { runId: clientRunId, status: "in_flight" as const }, undefined, cachedMeta);
-    return { ok: false as const };
-  }
-  if (lifecycleGeneration !== getAgentEventLifecycleGeneration()) {
-    if (admittedRunAbort.entry) {
-      admittedRunAbort.entry.adapter.abortStopReason = "restart";
-    }
-    admittedRunAbort.controller.abort(createAgentRunDirectAbortError("restart"));
-    admittedRunAbort.cleanup();
-    releaseAdmissionOwners();
-    if (!readChatSendDedupeResponse(context.dedupe, clientRunId)) {
-      reservation.abort(admittedRunAbort.entry?.adapter.abortStopReason ?? "restart");
-    }
-    const aborted = readChatSendDedupeResponse(context.dedupe, clientRunId);
-    respond(aborted?.ok ?? true, aborted?.payload, aborted?.error, cachedMeta);
-    return { ok: false as const };
-  }
-  if (!admittedRunAbort.registered) {
-    releaseAdmissionOwners();
-    respond(true, { runId: clientRunId, status: "in_flight" as const }, undefined, cachedMeta);
-    return { ok: false as const };
-  }
+  const currentRunAbort = resolveCurrentChatSendAdmission({
+    params,
+    admittedRunAbort,
+    reservation,
+    releaseAdmissionOwners,
+    reservationSuperseded,
+    supersedingResult,
+    lifecycleGeneration,
+  });
+  if (!currentRunAbort) return { ok: false as const };
   assertSourceAuthority = () => {
     assertAcceptedInputAuthority?.();
     assertSessionTargetCurrent();
@@ -616,7 +611,7 @@ export async function admitChatSend(
   const dispatchCustody = await prepareAdmittedChatSendDispatch({
     params,
     assertSessionTargetCurrent,
-    runAbort: admittedRunAbort,
+    runAbort: currentRunAbort,
     admission: gatewayWorkAdmission,
     releaseCaller: () => releaseChatSendCaller({ operator: capturedOperator, request, session }),
   });
@@ -626,7 +621,7 @@ export async function admitChatSend(
   const { releaseCallerAuthority, releaseGatewayRootContinuation } = dispatchCustody;
 
   const acquiredGatewayWorkAdmission = gatewayWorkAdmission;
-  const sourceRef = admittedRunAbort.entry;
+  const sourceRef = currentRunAbort.entry;
   let sessionPreparationActive = true;
   const onSessionPrepared = bindChatSendPreparedSession({
     runId: clientRunId,
@@ -655,7 +650,7 @@ export async function admitChatSend(
   const { cleanup: cleanupAdmittedRun, setDiscardPreparedMedia } = createAdmittedChatSendCleanup({
     cleanupAbort: () => {
       sessionPreparationActive = false;
-      admittedRunAbort.cleanup();
+      currentRunAbort.cleanup();
     },
     releaseRetainedWork: retainedWork.release,
   });
@@ -676,12 +671,20 @@ export async function admitChatSend(
     lifecycleGeneration,
     ...internalTurnRunProjection(request.systemInputProvenance),
   });
+  try {
+    await awaitAgentRunAdmission(clientRunId, getAgentRunContext(clientRunId));
+  } catch (error) {
+    cleanupAdmittedRun();
+    clearAgentRunContext(clientRunId, lifecycleGeneration);
+    throw error;
+  }
 
   return {
     ok: true as const,
     value: {
-      activeRunAbort: admittedRunAbort,
-      operatorAuthority: capturedOperator.authority,
+      activeRunAbort: currentRunAbort,
+      operatorAuthority: channelRequester ? undefined : capturedOperator.authority,
+      channelRequester,
       armOperatorRunCancellation: capturedOperator.armCancellation,
       retireOperatorRunCancellation: capturedOperator.retireCancellation,
       admittedSessionSettings,
@@ -709,7 +712,7 @@ export async function admitChatSend(
           respond,
           runId: clientRunId,
           lifecycleGeneration,
-          stopReason: admittedRunAbort.entry?.adapter.abortStopReason,
+          stopReason: currentRunAbort.entry?.adapter.abortStopReason,
           sourceRef,
           cleanup: cleanupAdmittedRun,
         }),
@@ -736,7 +739,7 @@ export async function admitChatSend(
           retainedWork,
           admission: acquiredGatewayWorkAdmission,
           lifecycleGeneration,
-          controller: admittedRunAbort.controller,
+          controller: currentRunAbort.controller,
           sourceRef,
         }),
       localInputAdmission,

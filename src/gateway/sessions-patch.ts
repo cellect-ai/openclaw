@@ -8,7 +8,6 @@ import {
 } from "../../packages/gateway-protocol/src/index.js";
 import { SESSION_COMMUNICATION_MODES } from "../../packages/gateway-protocol/src/session-communication.js";
 import { readAcpSessionMetaForEntryAsync } from "../acp/runtime/session-meta-readonly.js";
-import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import {
   resolveAgentDir,
   resolveAgentWorkspaceDir,
@@ -48,10 +47,7 @@ import {
   resolveThinkingProfile,
 } from "../auto-reply/thinking.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions.js";
-import {
-  buildSessionCreationStamp,
-  type SessionCreatedVia,
-} from "../config/sessions/session-entry-provenance.js";
+import { buildSessionCreationStamp } from "../config/sessions/session-entry-provenance.js";
 import {
   advancePendingModelFallback,
   createAgentPatchedSessionModelFallback,
@@ -60,7 +56,6 @@ import {
 import { normalizeSessionToolOverrides } from "../config/sessions/session-tool-overrides.js";
 import { projectCanonicalSessionEntryShape } from "../config/sessions/store-entry-shape.js";
 import type { SessionAcpMeta } from "../config/sessions/types.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeExecTarget } from "../infra/exec-approvals.js";
 import {
   isSubagentSessionKey,
@@ -80,7 +75,6 @@ import {
 } from "../sessions/session-agent-status.js";
 import { sameModelRoute } from "../shared/model-key.js";
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
-import type { UserModelAccountSelection } from "./model-account-authority.js";
 import {
   createSessionAccessProgramValidation,
   prepareSessionPatchModelSelection,
@@ -101,36 +95,16 @@ import {
 } from "./sessions-patch-lifecycle-flags.js";
 import { applySessionsPatchSubagentPolicy } from "./sessions-patch-subagent-policy.js";
 import { resolveSessionPatchThinkingProfile } from "./sessions-patch-thinking.js";
+import {
+  type SessionPatchProjectionParams as BaseSessionPatchProjectionParams,
+  type SessionPatchProjectionResult,
+  type SessionPatchPreparation,
+} from "./sessions-patch.types.js";
 
-type SessionPatchProjectionParams = {
-  cfg: OpenClawConfig;
-  creation?: { via: SessionCreatedVia; actor?: SessionEntry["createdActor"] };
-  existingEntry?: SessionEntry;
-  isLabelInUse: (label: string) => boolean;
-  storeKey: string;
-  agentId?: string;
-  patch: SessionsPatchParams;
+type SessionPatchProjectionParams = BaseSessionPatchProjectionParams & {
   recordFullAccessConsent?: boolean;
-  preparedSessionRoot?: string;
-  preparedAgentRuntime?: string;
-  archivedBy?: SessionEntry["archivedBy"];
   deferredSelfSnooze?: ChatRef;
-  authorizedAgentHarnessId?: string;
-  personalModelSelection?: UserModelAccountSelection;
-  operatorAuthority?: AdmittedRunOperatorAuthority;
-  preparedModelSelection?: ModelRef;
 };
-
-type SessionPatchProjectionResult =
-  | { ok: true; entry: SessionEntry; validateModelSelection?: () => ErrorShape | undefined }
-  | { ok: false; error: ErrorShape };
-
-type SessionPatchPreparation =
-  | { kind: "complete"; result: SessionPatchProjectionResult }
-  | {
-      kind: "model-catalog";
-      finish: (catalog: ModelCatalogSnapshot | undefined) => SessionPatchProjectionResult;
-    };
 
 export async function prepareSessionsPatchEntry(
   params: SessionPatchProjectionParams,
@@ -363,6 +337,15 @@ function* projectSessionPatchSteps(
   });
   if (lifecycleFlagsError) {
     return { ok: false, error: lifecycleFlagsError };
+  }
+
+  if (patch.timeoutSeconds === null) {
+    delete next.timeoutSeconds;
+  } else if (patch.timeoutSeconds !== undefined) {
+    if (!Number.isSafeInteger(patch.timeoutSeconds) || patch.timeoutSeconds < 0) {
+      return invalid("timeoutSeconds must be a nonnegative integer or null");
+    }
+    next.timeoutSeconds = patch.timeoutSeconds;
   }
 
   const rawThinking = patch.thinkingLevel;

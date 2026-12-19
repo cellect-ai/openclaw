@@ -30,6 +30,9 @@ export type HookContext = {
   trace?: DiagnosticTraceContext;
   channelId?: string;
   requester?: PluginHookToolRequesterContext;
+  requesterContinuation?: import("../plugins/hook-agent-context.types.js").PluginHookRequesterContinuation;
+  spawnedFrom?: import("../plugins/hook-agent-context.types.js").PluginHookSpawnedRequester;
+  spawnedFromChannel?: string;
   turnSourceChannel?: string;
   turnSourceTo?: string;
   turnSourceAccountId?: string;
@@ -82,6 +85,7 @@ export type BeforeToolCallPolicyDiagnosticState = {
 };
 
 export type HookBlockedReason =
+  | "client-voice-confirmation"
   | "plugin-before-tool-call"
   | "plugin-approval"
   | "plugin-approval-unavailable";

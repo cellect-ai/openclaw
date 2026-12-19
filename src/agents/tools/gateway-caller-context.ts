@@ -1,5 +1,4 @@
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
-import type { ExecutionIdentityAdmissionToken } from "../../audit/execution-identity-admission.js";
 import {
   inheritSessionEventToolPolicy,
   narrowSessionEventSettings,
@@ -11,42 +10,26 @@ import {
 } from "../../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { AgentRuntimeIdentity } from "../../gateway/agent-runtime-identity-token.js";
-import type { CronCreatorAuthorityGrant } from "../../gateway/cron-creator-authority-grant.types.js";
-import type {
-  GatewayContextResolver,
-  TrustedAgentToolCaller,
-} from "../../gateway/server-methods/types.js";
-import type { GatewayUiCommandTarget } from "../../gateway/ui-command-target.types.js";
-import type { WorkerSessionTurnClaim } from "../../gateway/worker-environments/placement-record.js";
-import type { WorkerTurnExecutionIdentityCapability } from "../../gateway/worker-environments/placement-turn-claim-events.js";
-import {
-  validateAgentRunDelegatedAuthority,
-  type AgentRunDelegatedAuthority,
-} from "../../infra/agent-run-registry.js";
+import type { TrustedAgentToolCaller } from "../../gateway/server-methods/types.js";
+import { validateAgentRunDelegatedAuthority } from "../../infra/agent-run-registry.js";
+import type { BusinessApprovalConversation } from "../../infra/business-approval-conversation.js";
 import {
   captureGatewayContextResolver,
   getGatewayContextResolver,
 } from "../../plugins/runtime/gateway-context-binding.js";
 import { assertParticipationToolUser } from "../../security/dangerous-tools.js";
-import type { ReplyTurnParticipants } from "../../sessions/session-controller.contracts.js";
-import type { SessionControllerWatchdogAttempt } from "../../sessions/session-controller.watchdog.js";
 import { AsyncContext } from "../../shared/async-context.js";
 import { runWithAsyncStore } from "../../shared/async-store.js";
 import {
   resolveAdmittedRunActiveAssertion,
   getAdmittedRunDelegatedAuthority,
   readAdmittedRunOperatorAuthority,
-  type AdmittedRunOperatorAuthority,
   type AdmittedRunContext,
-  type OperationalRunInstanceRef,
 } from "../admitted-run-context.js";
 import { runOutsideSessionMcpToolCallAuthority } from "../agent-bundle-mcp-request-context.js";
 import type { WebchatMcpRequester } from "../agent-bundle-mcp-webchat-requester.types.js";
 import { wrapAgentToolExecutionContext } from "../agent-tool-metadata.js";
-import {
-  captureActiveEmbeddedRunPersonalToolParticipants,
-  type EmbeddedRunToolAuthorityBinding,
-} from "../embedded-agent-runner/run-state.js";
+import { captureActiveEmbeddedRunPersonalToolParticipants } from "../embedded-agent-runner/run-state.js";
 import type { ModelRef } from "../model-ref-shared.js";
 import {
   captureRequesterOrigin,
@@ -54,70 +37,41 @@ import {
   type RequesterOrigin,
 } from "../requester-origin.js";
 import { readToolStringParam, type AnyAgentTool } from "./common.js";
-import type { GatewayToolCallerSource } from "./gateway-caller-context.types.js";
+import {
+  type GatewayToolCallerIdentity as IssuedGatewayToolCallerIdentity,
+  type GatewayToolCallerSource,
+  type GatewayToolOperatorSelection,
+} from "./gateway-caller-identity.types.js";
 import type { GatewayToolCallerReceiptAdmission } from "./gateway-caller-receipt.types.js";
 
-type GatewayToolCallerIdentity = {
+/** Publication and session-event fields on the extracted caller identity. */
+type GatewayToolCallerIdentity = Omit<
+  IssuedGatewayToolCallerIdentity,
+  | "receiptAuthority"
+  | "approvalAuthorityCheck"
+  | "cronAuthorityCheck"
+  | "assertAutoApproveChangesCurrent"
+> & {
   readOnly?: boolean;
   webchatMcpRequester?: WebchatMcpRequester;
-  watchdogAttempt?: SessionControllerWatchdogAttempt;
-  personalToolParticipants?: ReplyTurnParticipants;
-  personalToolUser?: string;
-  personalToolIdentityScoped?: true;
-  personalToolSelection?: GatewayToolOperatorSelection;
-  agentId: string;
-  sessionKey: string;
   runtimePolicySessionKey?: string;
   userTurnEntryId?: string | (() => string | undefined);
-  requesterOrigin?: RequesterOrigin;
-  sessionEventToolsAllow?: readonly string[];
-  sessionEventToolsAllowSessionScoped?: true;
   sessionEventToolsAllowHostPrepared?: true;
   sessionEventSteerEligible?: true | (() => boolean);
   sessionEventSteerNarrowed?: true | (() => boolean);
-  sessionEventSettings?: Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">>;
-  sessionEventDelivery?: false;
   sessionEventModel?: ModelRef;
   sessionEventCwd?: string;
-  gatewayUiCommandTarget?: GatewayUiCommandTarget;
-  fullPermission?: boolean;
   sessionFullAccessConsent?: boolean;
   permissionSelectionSessionId?: string;
   assertAutoApproveChangesCurrent?: () => void | Promise<void>;
-  operationalRunInstance?: OperationalRunInstanceRef;
-  embeddedRunToolAuthorityBinding?: EmbeddedRunToolAuthorityBinding;
-  approvalAuthority?: AgentRunDelegatedAuthority;
-  operatorAuthority?: AdmittedRunOperatorAuthority;
-  approvalOwnerPluginId?: string;
-  approvalSignals?: readonly AbortSignal[];
-  signedAgentRuntimeIdentityToken?: string;
-  executionIdentityToken?: ExecutionIdentityAdmissionToken;
   receiptAuthority?: SessionSourceAssertion;
-  receiptAdmissions?: readonly GatewayToolCallerReceiptAdmission[];
-  assertToolAllowed?: (toolName: string) => void;
-  workerTurnClaim?: WorkerSessionTurnClaim;
-  workspaceBaseRefreshSandbox?: import("../sandbox/types.js").SandboxContext;
-  workspacePrAdoptionSessionId?: string;
+  sessionEventToolsAllowSessionScoped?: true;
   workspacePublicationRunId?: string;
   workspacePublicationPolicy?: {
     allow: string[];
     deny: string[];
     permissionMode?: SessionEntry["permissionMode"];
   };
-  workspaceEvidenceSandbox?: import("../sandbox/types.js").SandboxContext;
-  workerTurnExecutionIdentityCapability?: WorkerTurnExecutionIdentityCapability;
-  gatewayContextResolver?: GatewayContextResolver;
-  cronSelfManagementJobId?: string;
-  cronToolsAllowCapture?: "final-executable-surface";
-  cronExecToolTarget?: { host: "gateway"; ask?: "always" };
-  cronCreatorAuthorityGrant?: CronCreatorAuthorityGrant;
-  mintCronRequesterGrant?: (signal?: AbortSignal) => CronCreatorAuthorityGrant;
-  cronManagementGrant?: CronCreatorAuthorityGrant;
-  turnSourceChannel?: string;
-  turnSourceLocal?: true;
-  turnSourceTo?: string;
-  turnSourceAccountId?: string;
-  turnSourceThreadId?: string | number;
 };
 
 const gatewayToolCallerStorage = new AsyncContext<GatewayToolCallerIdentity>(
@@ -134,12 +88,6 @@ export function evaluateGatewayToolCallerReceiptAdmission(
 ): boolean {
   return (receiptAdmissionStorage.getStore()?.get(admission) ?? otherwise)();
 }
-
-export type GatewayToolOperatorSelection = Readonly<{
-  operatorAuthority?: AdmittedRunOperatorAuthority;
-  requesterOrigin?: RequesterOrigin;
-  assertCurrent: () => void;
-}>;
 
 type AdmittedGatewayToolCallerParams = {
   admittedRunContext: AdmittedRunContext;
@@ -500,6 +448,12 @@ export async function withGatewayToolCallerIdentity<T>(
     {
       agentId: inheritedOwner?.agentId ?? identity.agentId.trim(),
       sessionKey: inheritedOwner?.sessionKey ?? identity.sessionKey.trim(),
+      approvalOrigin: identity.approvalOwnerPluginId
+        ? identity.approvalOrigin
+        : inheritedOwner?.approvalOrigin,
+      approvalConversation: identity.approvalOwnerPluginId
+        ? identity.approvalConversation
+        : inheritedOwner?.approvalConversation,
       runtimePolicySessionKey: inheritedValue("runtimePolicySessionKey"),
       userTurnEntryId: inheritedValue("userTurnEntryId"),
       watchdogAttempt: identity.watchdogAttempt ?? inheritedOwner?.watchdogAttempt,
@@ -613,13 +567,22 @@ export async function withGatewayToolCallerIdentity<T>(
 export async function withGatewayToolApprovalOwner<T>(
   pluginId: string | undefined,
   run: () => Promise<T> | T,
+  approvalConversation?: BusinessApprovalConversation,
 ): Promise<T> {
   const identity = gatewayToolCallerStorage.getStore();
   const approvalOwnerPluginId = pluginId?.trim();
   if (!identity || !approvalOwnerPluginId) {
     return await run();
   }
-  return await withGatewayToolCallerIdentity({ ...identity, approvalOwnerPluginId }, run);
+  return await withGatewayToolCallerIdentity(
+    {
+      ...identity,
+      approvalOwnerPluginId,
+      approvalOrigin: approvalConversation ? "plugin" : undefined,
+      approvalConversation,
+    },
+    run,
+  );
 }
 
 export function wrapToolWithGatewayCallerIdentity(
@@ -675,3 +638,5 @@ export function wrapGatewayPersonalToolExecution(
       },
     );
 }
+
+export { type GatewayToolOperatorSelection } from "./gateway-caller-identity.types.js";

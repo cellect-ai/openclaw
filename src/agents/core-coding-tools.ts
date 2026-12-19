@@ -63,6 +63,13 @@ const processAction: AgentToolActionDescriptor = Object.freeze({
   family: "tool",
   operation: "process",
 });
+function sandboxWorkdirBindMounts(
+  sandbox: SandboxContext,
+): Array<{ containerPath: string; hostPath: string }> {
+  return buildSandboxFsMounts(sandbox)
+    .filter((mount) => mount.source === "bind" || mount.source === "agent")
+    .map((mount) => ({ containerPath: mount.containerRoot, hostPath: mount.hostRoot }));
+}
 
 function wrapWorkspaceSkillRead(
   localRead: AnyAgentTool<ReadToolDetails>,
@@ -450,7 +457,10 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
         ...(sandbox?.required ? { sandboxRequired: true } : {}),
         cwd: options.codingRoot,
         sandbox: sandbox
-          ? createBashSandboxConfig(sandbox, readOnlyWorkspaceSkillMounts)
+          ? {
+              ...createBashSandboxConfig(sandbox, readOnlyWorkspaceSkillMounts),
+              bindMounts: sandboxWorkdirBindMounts(sandbox),
+            }
           : undefined,
       }),
       createLazyProcessTool({

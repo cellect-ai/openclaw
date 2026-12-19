@@ -27,6 +27,7 @@ export async function persistMatrixFinalState(params: {
   snapshotPath?: string;
   persistSnapshot: () => Promise<void>;
   syncStore?: SqliteBackedMatrixSyncStore;
+  shutdownOperation?: Parameters<SqliteBackedMatrixSyncStore["markCleanShutdown"]>[0];
 }): Promise<void> {
   if (params.cryptoInitialized) {
     if (params.snapshotPath && !params.ownership) {
@@ -35,7 +36,7 @@ export async function persistMatrixFinalState(params: {
     await params.persistSnapshot();
   }
   if (!params.encryptionEnabled || params.cryptoInitialized) {
-    params.syncStore?.markCleanShutdown();
+    params.syncStore?.markCleanShutdown(params.shutdownOperation);
   }
   await params.syncStore?.flush();
   if (params.cryptoInitialized) {

@@ -38,6 +38,14 @@ export type SystemEvent = {
   deliveryContext?: DeliveryContext;
   deliveryHeld?: boolean;
   sessionStorePath?: string | null;
+  /** Agent run that started the async work this event completes. */
+  origin?: SystemEventOrigin;
+};
+
+export type SystemEventOrigin = {
+  runId: string;
+  sessionKey: string;
+  outcome: "success" | "failure";
 };
 
 const MAX_EVENTS = 20;
@@ -168,6 +176,7 @@ type SystemEventOptions = {
   sessionStorePath?: string | null;
   contextKey?: string | null;
   deliveryContext?: DeliveryContext;
+  origin?: SystemEventOrigin;
   replace?: boolean;
   dedupeText?: string;
 };
@@ -215,6 +224,7 @@ function cloneSystemEvent(event: SystemEvent): SystemEvent {
   return {
     ...event,
     ...(event.deliveryContext ? { deliveryContext: { ...event.deliveryContext } } : {}),
+    ...(event.origin ? { origin: { ...event.origin } } : {}),
   };
 }
 
@@ -360,6 +370,7 @@ function enqueueOwnedSystemEventEntry(
       ...(sessionStorePath === undefined ? {} : { sessionStorePath }),
       contextKey: normalizedContextKey,
       deliveryContext: normalizedDeliveryContext,
+      ...(options.origin ? { origin: { ...options.origin } } : {}),
     },
     readExecRequestOwners(options),
   );

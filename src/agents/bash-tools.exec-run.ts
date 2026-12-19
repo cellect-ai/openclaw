@@ -56,6 +56,10 @@ import {
   runExecProcess,
 } from "./bash-tools.exec-runtime.js";
 import {
+  shouldSkipExecScriptPreflight,
+  validateScriptFileForShellBleed,
+} from "./bash-tools.exec-script-preflight.js";
+import {
   attachExecApprovalReview,
   buildExecForegroundResult,
   buildExecRunningResult,
@@ -346,6 +350,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       }
       await rejectUnsafeExecControlShellCommand(params.command, host);
       let workdir: string | undefined;
+      let scriptPreflightCwd: string | null = null;
       let containerWorkdir = sandbox?.containerWorkdir;
       let discardPreparedSandboxWorkdir: (() => void) | null = null;
       const workdirResolution =
@@ -373,6 +378,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       if (workdirResolution.kind === "sandbox") {
         workdir = workdirResolution.hostCwd;
         containerWorkdir = workdirResolution.containerCwd;
+        scriptPreflightCwd = workdirResolution.scriptPreflightCwd;
         if (sandbox?.discardPreparedWorkdir && sandbox.workdirValidation === "backend") {
           const preparedContainerWorkdir = containerWorkdir;
           discardPreparedSandboxWorkdir = () => {
@@ -381,6 +387,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         }
       } else if (workdirResolution.kind === "local") {
         workdir = workdirResolution.hostCwd;
+        scriptPreflightCwd = workdirResolution.hostCwd;
       } else {
         workdir = workdirResolution.remoteCwd;
       }
@@ -578,6 +585,16 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           );
         }
 
+        // Preflight: check Python shell-syntax mistakes and ambiguous interpreter commands
+        // before execution. JavaScript source diagnostics belong to Node.
+        if (scriptPreflightCwd && !shouldSkipExecScriptPreflight({ host, security, ask })) {
+          await validateScriptFileForShellBleed({
+            command: params.command,
+            workdir: scriptPreflightCwd,
+            resolveCompoundCommands: host === "sandbox",
+          });
+        }
+
         signal?.throwIfAborted();
         await admitShellDispatch?.();
         run = await runExecProcess({
@@ -617,6 +634,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           agentId,
           eventRouting: defaults?.eventRouting,
           notifyDeliveryContext,
+          ...requestPreparation.executionCustody(params, toolCallId, hookContext),
           timeoutSec,
           deadlineSource,
           processContinuationAvailable: backgroundAvailable,

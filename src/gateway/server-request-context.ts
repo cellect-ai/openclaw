@@ -283,6 +283,7 @@ export function createGatewayRequestContext(
     }
   }
   const context: GatewayRequestContext = {
+    lifecycleScheduler: runtime.scheduler,
     trackExecution: (run) =>
       isInsideGatewayShutdownCleanupChain() ? trackAsyncWork(run) : connectionWork.track(run),
     deps: runtime.deps,

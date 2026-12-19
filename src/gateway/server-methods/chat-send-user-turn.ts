@@ -169,6 +169,10 @@ export function prepareChatSendUserTurn(params: {
   };
 }) {
   const { request, session, admission, attachments, client, logGateway, userTurn } = params;
+  const channelRequester = admission.channelRequester;
+  // The browser owns the relay transport, not the Matrix speaker's execution authority.
+  const executionClient = channelRequester ? null : client;
+  const suppressCommandInterpretation = request.suppressCommandInterpretation || !!channelRequester;
   const persistedMediaForTranscriptPromise = (async (): ReturnType<
     typeof persistInboundImagesForTranscript
   > => {
@@ -210,8 +214,8 @@ export function prepareChatSendUserTurn(params: {
   });
   void pluginBoundMediaPromise.catch(() => undefined);
   const commandBody = request.inboundMessage;
-  const suppressCommands = request.suppressCommandInterpretation || Boolean(request.participating);
-  const commandSource = isChatSendTextCommand(request) ? "text" : undefined;
+  const suppressCommands = suppressCommandInterpretation || Boolean(request.participating);
+  const commandSource = !channelRequester && isChatSendTextCommand(request) ? "text" : undefined;
   const buildTextContext = (text: string) => {
     const parsedMessage =
       text === request.inboundMessage
@@ -230,7 +234,7 @@ export function prepareChatSendUserTurn(params: {
   };
   const queuedFollowupOwnerDeviceId = normalizeOptionalString(client?.connect?.device?.id);
   const queuedFollowupOwnerConnId = normalizeOptionalString(client?.connId);
-  const gatewayUiCommandTarget = captureGatewayUiCommandTarget(client);
+  const gatewayUiCommandTarget = captureGatewayUiCommandTarget(executionClient);
   const queuedFollowupOwnerKey = queuedFollowupOwnerDeviceId
     ? `device:${queuedFollowupOwnerDeviceId}`
     : queuedFollowupOwnerConnId
@@ -238,7 +242,16 @@ export function prepareChatSendUserTurn(params: {
       : undefined;
   const { originatingChannel, originatingTo, accountId, messageThreadId, explicitDeliverRoute } =
     admission.originatingRoute;
-  const creation = resolveOperatorSessionCreation(client);
+  const creation = channelRequester
+    ? {
+        via: "channel" as const,
+        actor: {
+          type: "human" as const,
+          source: "channel" as const,
+          id: channelRequester.speakerMxid!,
+        },
+      }
+    : resolveOperatorSessionCreation(client);
   admission.assertWorkAdmissionCurrent?.();
   const sandbox = session.cfg ? resolveCreatorSandbox(session.cfg, creation) : undefined;
   const ctx: MsgContext = {
@@ -275,7 +288,22 @@ export function prepareChatSendUserTurn(params: {
     ...(suppressCommands ? { CommandInterpretationSuppressed: true } : {}),
     MessageSid: session.clientRunId,
     SessionCreation: { ...creation, ...(sandbox ? { sandbox } : {}) },
-    ...resolveChatSendCallerContext(client, request.clientInfo, originatingChannel),
+    ...resolveChatSendCallerContext(
+      executionClient,
+      channelRequester ? undefined : request.clientInfo,
+      originatingChannel,
+    ),
+    ...(channelRequester
+      ? {
+          Provider: originatingChannel,
+          Surface: originatingChannel,
+          ChatType: "group",
+          SenderId: channelRequester.speakerMxid,
+          ChannelContext: channelRequester.channelContext,
+          ChatId: channelRequester.channelContext?.chat?.id,
+          NativeChannelId: channelRequester.channelContext?.chat?.id,
+        }
+      : {}),
     GatewayRunToolBindings: request.toolBindings,
     TurnGrant: admission.operatorAuthority?.grant,
     GatewayUiCommandTarget: gatewayUiCommandTarget,
@@ -283,8 +311,10 @@ export function prepareChatSendUserTurn(params: {
   if (request.participating) {
     delete ctx.ApprovalReviewerDeviceId;
   }
-  const recoveredRequester = readQueuedChatInputAdmission(session.clientRunId)?.requesterProfile;
-  const requester = client?.authenticatedUserProfile;
+  const recoveredRequester = channelRequester
+    ? undefined
+    : readQueuedChatInputAdmission(session.clientRunId)?.requesterProfile;
+  const requester = executionClient?.authenticatedUserProfile;
   const externalInput =
     !request.systemInputProvenance || request.systemInputProvenance.kind === "external_user";
   if (recoveredRequester && externalInput) {
@@ -329,7 +359,7 @@ export function prepareChatSendUserTurn(params: {
       },
     });
   }
-  if (client) {
+  if (client && !channelRequester) {
     transferGatewayLocalUserIngress(client, ctx);
   }
   if (attachments.mediaPathOffloads.length > 0) {
@@ -382,8 +412,15 @@ export function prepareChatSendUserTurn(params: {
       };
     }),
   );
-  const participant =
-    recoveredRequester && externalInput && recoveredRequester.isCurrent()
+  const participant = channelRequester
+    ? {
+        type: "observation" as const,
+        pluginId: originatingChannel,
+        accountId: accountId ?? null,
+        senderKind: "human" as const,
+        id: channelRequester.speakerMxid!,
+      }
+    : recoveredRequester && externalInput && recoveredRequester.isCurrent()
       ? { type: "profile" as const, id: recoveredRequester.id }
       : resolveGatewayInputParticipant(client, request.systemInputProvenance);
   if (participant) {
@@ -393,7 +430,7 @@ export function prepareChatSendUserTurn(params: {
     prepareSessionCreation: async (library?: PreparedSkillLibrarySession) => {
       if (!request.systemInputProvenance) {
         const prepared = await prepareSkillLibrarySessionCreation(
-          client,
+          executionClient,
           params.getConfig ?? session.cfg ?? {},
           creation,
           library,

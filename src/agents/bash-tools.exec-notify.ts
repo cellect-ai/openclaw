@@ -55,6 +55,7 @@ import {
   renderExecExitLabel,
   renderExecOutputFile,
 } from "./bash-tools.exec-output.js";
+import { captureActiveRequesterContinuationAuthority } from "./cron-creator-authority-context.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 export { hasExecYieldWake, listChatRunningSessions, listYieldAwaitableExecs };
@@ -80,12 +81,33 @@ export function prepareExecExitNotification(
   if (!owner) {
     return undefined;
   }
-  const { operatorAuthority, gatewayContextResolver } = getGatewayToolCallerIdentity() ?? {};
+  const caller = getGatewayToolCallerIdentity();
+  const { operatorAuthority, gatewayContextResolver } = caller ?? {};
+  const originRunId =
+    session.startedByRunId ??
+    (caller?.agentId === owner ? caller.operationalRunInstance?.runId : undefined);
+  const continuation =
+    targetKey === session.sessionKey && originRunId
+      ? captureActiveRequesterContinuationAuthority({
+          runId: originRunId,
+          sessionKey: session.sessionKey,
+          agentId: owner,
+        })
+      : undefined;
   return captureSessionEventTarget(owner, targetKey, {
     operatorAuthority,
     retainScheduledOrigin: true,
     runtimePolicySessionKey: targetKey === session.sessionKey ? runtimePolicySessionKey : undefined,
     retainRequesterOwner: true,
+    ...(continuation?.requesterOwner
+      ? {
+          requesterContinuation: {
+            sessionId: continuation.sessionId,
+            lifecycleGeneration: continuation.lifecycleGeneration,
+            requesterOwner: continuation.requesterOwner,
+          },
+        }
+      : {}),
   }).then(
     (target) => {
       if (oneShot && sessionsYieldAvailable) {
@@ -394,6 +416,7 @@ export function wakeOwedExec(
       agentId: owed.to.agentId,
       sessionKey: owed.to.sessionKey,
       source: "exec",
+      replyExpectation: "optional",
       sourceRunId: owed.originFacts?.sourceRunId,
       contextKey: owed.id,
       sourceTurnId: owed.id,
@@ -458,6 +481,18 @@ async function notifyOnExit(
     {
       sessionKey: eventSessionKey,
       contextKey: `exec:${session.id}`,
+      ...(session.startedByRunId
+        ? {
+            origin: {
+              runId: session.startedByRunId,
+              sessionKey,
+              outcome:
+                status === "completed" && session.exitCode === 0
+                  ? ("success" as const)
+                  : ("failure" as const),
+            },
+          }
+        : {}),
       deliveryContext: session.notifyDeliveryContext,
     },
     readExecRequestOwners(session),

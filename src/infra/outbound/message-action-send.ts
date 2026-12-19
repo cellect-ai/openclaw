@@ -12,7 +12,10 @@ import {
   setReplyPayloadMetadata,
   type ReplyPayload,
 } from "../../auto-reply/reply-payload.js";
-import { resolveResponsePrefixTemplate } from "../../auto-reply/reply/response-prefix-template.js";
+import {
+  resolveResponsePrefixTemplate,
+  UNRESOLVED_RESPONSE_PREFIX_VAR_PATTERN,
+} from "../../auto-reply/reply/response-prefix-template.js";
 import { normalizeOutboundLocation } from "../../channels/location.js";
 import type { ChannelId, ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import { resolveSessionStorePathCore } from "../../config/sessions.js";
@@ -368,8 +371,6 @@ export async function buildMessagePayload(params: {
   };
 }
 
-const UNRESOLVED_PREFIX_VAR_PATTERN = /\{[a-zA-Z][a-zA-Z0-9.]*\}/;
-
 export async function executeMessageSend(ctx: ResolvedActionContext): Promise<MessageActionResult> {
   const {
     cfg,
@@ -407,7 +408,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     },
   );
   const prefixHasUnresolvedVar =
-    responsePrefix !== undefined && UNRESOLVED_PREFIX_VAR_PATTERN.test(responsePrefix);
+    responsePrefix !== undefined && UNRESOLVED_RESPONSE_PREFIX_VAR_PATTERN.test(responsePrefix);
   if (
     responsePrefix &&
     !prefixHasUnresolvedVar &&

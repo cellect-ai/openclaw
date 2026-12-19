@@ -107,7 +107,7 @@ export const QuestionStatusSchema = stringLiteralUnion([
 export const QuestionRecordSchema = closedObject({
   id: NonEmptyString,
   message: QuestionMessageSchema,
-  questions: Type.Array(QuestionSchema, { minItems: 1, maxItems: 3 }),
+  questions: Type.Array(QuestionSchema, { minItems: 1, maxItems: 5 }),
   agentId: Type.Optional(NonEmptyString),
   sessionKey: Type.Optional(NonEmptyString),
   requesterSessionKey: Type.Optional(
@@ -124,7 +124,7 @@ export const QuestionRecordSchema = closedObject({
 export const QuestionRequestParamsSchema = closedObject({
   id: Type.Optional(NonEmptyString),
   message: QuestionMessageSchema,
-  questions: Type.Array(QuestionRequestQuestionSchema, { minItems: 1, maxItems: 3 }),
+  questions: Type.Array(QuestionRequestQuestionSchema, { minItems: 1, maxItems: 5 }),
   agentId: Type.Optional(NonEmptyString),
   sessionKey: Type.Optional(NonEmptyString),
   runId: Type.Optional(NonEmptyString),

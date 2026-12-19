@@ -34,6 +34,7 @@ import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { TtsAutoMode } from "../types.tts.js";
 import type { CliSessionBinding } from "./cli-session-binding.types.js";
 import type {
+  CompletedFinalDelivery,
   PendingDeliveryNoticeState,
   PendingFinalDeliveryState,
 } from "./pending-final-delivery-types.js";
@@ -335,6 +336,8 @@ type SessionEntryCore = SessionEntryProvenance &
     chatType?: SessionChatType;
     contextWindow?: string;
     thinkingLevel?: string;
+    /** Execution allowance for subsequent runs; explicit per-run overrides take precedence. */
+    timeoutSeconds?: number;
     cronRunContinuation?: {
       lifecycleRevision: string;
       phase: "running" | "ready" | "continuing";
@@ -398,6 +401,8 @@ type SessionEntryCore = SessionEntryProvenance &
     usageReport?: { state: "available" | "unavailable" };
     totalTokens?: number;
     pendingFinalDelivery?: PendingFinalDeliveryState;
+    /** Bounded descriptive receipts; cannot grant a run, writer, or publication. */
+    completedFinalDeliveries?: CompletedFinalDelivery[];
     /** @deprecated No longer written or read; dropped on the next write of the row. */
     pendingDeliveryNotice?: PendingDeliveryNoticeState;
     pendingTranscriptRepair?: PendingTranscriptRepairState[];

@@ -365,6 +365,13 @@ type ChannelDirectTargetResolution =
     };
 
 export type ChannelMessagingAdapter = {
+  /** Authenticated account scope used while matching agent routing bindings.
+   * Configured team/guild labels alone are not proof of an installation's scope. */
+  resolveAccountBindingScope?: (params: {
+    cfg: OpenClawConfig;
+    accountId: string;
+    target?: string;
+  }) => { groupSpace?: string; memberRoleIds?: string[] } | undefined;
   resolveDirectTarget?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;
@@ -501,6 +508,12 @@ export type ChannelMessagingAdapter = {
     accountId?: string | null;
   }) => ReplyPayload | null;
   hasStructuredReplyPayload?: (params: { payload: ReplyPayload }) => boolean;
+  /**
+   * Channel-native mention of the original requester, for `{sender.mention}`
+   * on replies routed outside the inbound turn. Return "" where the channel's
+   * own inbound replies would not mention the sender (for example a DM).
+   */
+  formatSenderMention?: (params: { senderId: string; to: string }) => string;
   targetResolver?: {
     looksLikeId?: (raw: string, normalized?: string) => boolean;
     hint?: string;

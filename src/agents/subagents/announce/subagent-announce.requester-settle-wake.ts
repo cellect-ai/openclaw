@@ -411,15 +411,17 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       areCompletionRowsCurrent() &&
       isRequesterCurrent() &&
       !isBatchDeliveryClosed();
+    const earlyPartition = state.requesterYieldBatch === true && pendingMembers.length > 0;
     const continuationCaller = captureRequesterContinuationCaller({
       requesterSessionKey,
       requesterSessionId: requesterEntry.sessionId,
       requesterAgentId,
       batch: settledBatch,
-      rearmGeneration:
-        state.requesterYieldBatch && pendingMembers.length === 0
-          ? state.rearmGeneration
-          : undefined,
+      // Like a followup, the yield's automation authority continues on the last partition.
+      // Earlier partitions still carry the captured requester owner identity (without cron
+      // management authority) so channel entitlement gates can re-admit the returning turn.
+      rearmGeneration: state.requesterYieldBatch ? state.rearmGeneration : undefined,
+      ...(earlyPartition ? { earlyPartition: true as const } : {}),
       runId: directIdempotencyKey,
       isCurrent: isSourceSessionEffectsAllowed,
       deliveryRoute: normalizeDeliveryContext(params.requesterOrigin),

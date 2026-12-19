@@ -22,6 +22,7 @@ import {
   resolveAuthProfileMetadata,
   resolveExplicitAuthOrderSelection,
 } from "../../agents/auth-profiles.js";
+import { refreshRetainedAuthProfileAuthorizationObservations } from "../../agents/auth-profiles/authorization.js";
 import { resolveAuthProfileDisplayNameTarget } from "../../agents/auth-profiles/display-name.js";
 import { buildAuthProfileUnusableHint } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { refreshRuntimeAuthProfileStoreSources } from "../../agents/auth-profiles/runtime-snapshots.js";
@@ -471,6 +472,11 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
       cfg = preparedSnapshot.config;
       const nameSources = { config: cfg, owners: preparedSnapshot.metadataSnapshot.owners };
       const { agentId, agentDir } = preparedSnapshot;
+      if (refreshRequested) {
+        await refreshRetainedAuthProfileAuthorizationObservations({ agentDir, agentId }).catch(
+          () => undefined,
+        );
+      }
       const store: RuntimeAuthProfileStore = preparedSnapshot.authStore;
       const {
         authAliasLookupParams,

@@ -35,17 +35,24 @@ export function isOrdinaryFinalText(
   );
 }
 
+export function canAttemptLiveFinalRecovery(entry: QueuedDelivery): boolean {
+  return (
+    entry.retryAmbiguousFinalText === true &&
+    (entry.ambiguousTransportError === true || entry.recoveryState === "send_attempt_started") &&
+    resolveDeliveryQueueAttemptCount(entry) <
+      Math.min(FINAL_TEXT_RECOVERY_MAX_ATTEMPTS, resolveMaxRetries(entry))
+  );
+}
+
 export function canReplayAmbiguousFinalText(
   entry: QueuedDelivery,
   reconciliation?: ChannelMessageUnknownSendReconciliationResult | null,
 ): boolean {
   return (
-    entry.retryAmbiguousFinalText === true &&
+    canAttemptLiveFinalRecovery(entry) &&
+    entry.requireUnknownSendReconciliation !== true &&
     reconciliation?.status !== "not_sent" &&
-    !(reconciliation?.status === "unresolved" && reconciliation.retryable === true) &&
-    (entry.ambiguousTransportError === true || entry.recoveryState === "send_attempt_started") &&
-    resolveDeliveryQueueAttemptCount(entry) <
-      Math.min(FINAL_TEXT_RECOVERY_MAX_ATTEMPTS, resolveMaxRetries(entry))
+    !(reconciliation?.status === "unresolved" && reconciliation.retryable === true)
   );
 }
 

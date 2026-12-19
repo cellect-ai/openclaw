@@ -478,6 +478,7 @@ function* createOpenClawToolsSteps(
     config: sessionConfig,
     requesterAgentIdOverride: sessionAgentId,
     requesterRunId: options?.runId,
+    parentTurnMedia: options?.currentTurnMedia,
     workspaceDir: spawnWorkspaceDir,
   };
   const tools: AnyAgentTool[] = [

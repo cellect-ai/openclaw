@@ -1,0 +1,9 @@
+{
+  "name": "@openclaw/cellect-connections",
+  "version": "2026.9.24",
+  "private": true,
+  "description": "A person's own mail, calendar and drive sources for Cellect agents",
+  "type": "module",
+  "openclaw": { "extensions": ["./index.js"] },
+  "scripts": { "test": "node --test" }
+}

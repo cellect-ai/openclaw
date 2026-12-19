@@ -177,6 +177,8 @@ export type PluginSessionActionRegistryRegistration = PluginRegistrationOwner & 
 
 export type PluginRecord = {
   id: string;
+  /** Manifest ids this plugin was renamed from; bounded keyed state is copied from them once. */
+  legacyPluginIds?: readonly string[];
   generationOverlap?: boolean;
   nativeSessionCatalog?: PluginManifestNativeSessionCatalogSetup;
   manifestModelDefaults?: PluginManifestRecord["manifestModelDefaults"];

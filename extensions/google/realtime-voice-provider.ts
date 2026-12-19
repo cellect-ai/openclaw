@@ -294,6 +294,22 @@ function buildFunctionDeclarations(
   return declarations;
 }
 
+function normalizeGoogleTranscriptionLanguage(value: unknown): string | undefined {
+  const language = normalizeOptionalString(value)?.replaceAll("_", "-");
+  if (!language) {
+    return undefined;
+  }
+  // Google Live documents language hints as BCP-47. The shared UI's English
+  // default is intentionally provider-neutral (`en`); use an explicit locale
+  // for Live's transcription configuration.
+  return language.toLowerCase() === "en" ? "en-US" : language;
+}
+
+function buildGoogleInputAudioTranscription(language?: string) {
+  const normalizedLanguage = normalizeGoogleTranscriptionLanguage(language);
+  return normalizedLanguage ? { languageCodes: [normalizedLanguage] } : {};
+}
+
 function buildGoogleLiveConnectConfig(
   config: GoogleRealtimeLiveConfig,
   model: string,
@@ -349,6 +365,7 @@ function buildGoogleLiveConnectConfig(
     systemInstruction: buildGoogleRealtimeSystemInstruction(config.instructions, config.language),
     ...(functionDeclarations.length > 0 ? { tools: [{ functionDeclarations }] } : {}),
     ...(realtimeInputConfig ? { realtimeInputConfig } : {}),
+    inputAudioTranscription: buildGoogleInputAudioTranscription(config.language),
     ...(!isGemini31LiveModel(model) &&
     !isGemini4LiveModel(model) &&
     config.enableAffectiveDialog !== undefined
@@ -1182,7 +1199,14 @@ async function createGoogleRealtimeBrowserSession(
   const apiVersion =
     isGemini4LiveModel(model) || isGoogleLiveTranslateModel(model) ? "v1beta" : "v1alpha";
   const liveConfig = buildGoogleLiveConnectConfig(
-    { ...config, apiKey, voice, instructions: req.instructions, tools: req.tools },
+    {
+      ...config,
+      apiKey,
+      voice,
+      instructions: req.instructions,
+      tools: req.tools,
+      language: req.language,
+    },
     model,
   );
   const nowMs = Date.now();
@@ -1233,7 +1257,7 @@ async function createGoogleRealtimeBrowserSession(
             ? { thinkingConfig: liveConfig.thinkingConfig }
             : {}),
         },
-        inputAudioTranscription: {},
+        inputAudioTranscription: buildGoogleInputAudioTranscription(req.language),
         outputAudioTranscription: {},
       },
     },

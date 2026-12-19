@@ -41,25 +41,80 @@ type CronCreatorAuthorityResolverScope = {
 
 export function createCronCreatorAuthorityCapability(
   runId: string,
-  callerOrigin: CronScheduledToolCallerOrigin = { kind: "unknown" },
+  callerOrigin?: CronScheduledToolCallerOrigin,
   managementEntitlement?: CronManagementEntitlement,
   isCurrent?: () => boolean,
   channelRequester?: CronAuthenticatedChannelRequester,
   callerScopedCreation?: true,
   personal?: Pick<CronCreatorAuthorityRunScope, "personalProfileId" | "personalEditsOnly">,
+  requesterOwner?: CronCreatorAuthorityCapability["requesterOwner"],
+): CronCreatorAuthorityCapability | undefined;
+export function createCronCreatorAuthorityCapability(
+  runId: string,
+  callerOrigin: CronScheduledToolCallerOrigin | undefined,
+  managementEntitlement: CronManagementEntitlement | undefined,
+  isCurrent: (() => boolean) | undefined,
+  channelRequester: CronAuthenticatedChannelRequester | undefined,
+  requesterOwner: CronCreatorAuthorityCapability["requesterOwner"],
+  callerScopedCreation?: true,
+  personal?: Pick<CronCreatorAuthorityRunScope, "personalProfileId" | "personalEditsOnly">,
+): CronCreatorAuthorityCapability | undefined;
+export function createCronCreatorAuthorityCapability(
+  runId: string,
+  callerOrigin: CronScheduledToolCallerOrigin = { kind: "unknown" },
+  managementEntitlement?: CronManagementEntitlement,
+  isCurrent?: () => boolean,
+  channelRequester?: CronAuthenticatedChannelRequester,
+  callerScopedOrRequesterOwner?: true | CronCreatorAuthorityCapability["requesterOwner"],
+  callerScopedOrPersonal?:
+    | true
+    | Pick<CronCreatorAuthorityRunScope, "personalProfileId" | "personalEditsOnly">,
+  personalOrRequesterOwner?:
+    | Pick<CronCreatorAuthorityRunScope, "personalProfileId" | "personalEditsOnly">
+    | CronCreatorAuthorityCapability["requesterOwner"],
 ): CronCreatorAuthorityCapability | undefined {
   const normalizedRunId = runId.trim();
-  return normalizedRunId
-    ? createCronCreatorAuthorityRunScope(
-        normalizedRunId,
-        callerOrigin,
-        managementEntitlement,
-        isCurrent,
-        channelRequester,
-        callerScopedCreation,
-        personal,
-      )
-    : undefined;
+  if (!normalizedRunId) {
+    return undefined;
+  }
+  const hasRequesterOwnerInArg6 =
+    typeof callerScopedOrRequesterOwner === "object" && callerScopedOrRequesterOwner !== null;
+  const hasRequesterOwnerInArg8 =
+    typeof personalOrRequesterOwner === "object" &&
+    personalOrRequesterOwner !== null &&
+    "isCurrent" in personalOrRequesterOwner;
+  const requesterOwner = hasRequesterOwnerInArg6
+    ? callerScopedOrRequesterOwner
+    : hasRequesterOwnerInArg8
+      ? personalOrRequesterOwner
+      : undefined;
+  const callerScopedCreation =
+    callerScopedOrRequesterOwner === true
+      ? true
+      : callerScopedOrPersonal === true
+        ? true
+        : undefined;
+  const personal =
+    typeof callerScopedOrPersonal === "object" && callerScopedOrPersonal !== null
+      ? callerScopedOrPersonal
+      : !hasRequesterOwnerInArg8
+        ? (personalOrRequesterOwner as
+            | Pick<CronCreatorAuthorityRunScope, "personalProfileId" | "personalEditsOnly">
+            | undefined)
+        : undefined;
+  const scope = createCronCreatorAuthorityRunScope(
+    normalizedRunId,
+    callerOrigin,
+    managementEntitlement,
+    isCurrent,
+    channelRequester,
+    callerScopedCreation,
+    personal,
+  );
+  if (requesterOwner) {
+    Object.assign(scope, { requesterOwner });
+  }
+  return scope;
 }
 
 const activeCronCreatorAuthority = new AsyncContext<CronCreatorAuthorityRunScope>(
@@ -105,9 +160,14 @@ export function bindCronManagementToolConstruction(
 export function bindRequesterYieldCronAuthority(
   runId: string | undefined,
 ): (<T>(run: () => T) => T) | undefined {
-  const scope = getCronManagementScope(runId);
+  const scope = activeCronCreatorAuthority.getStore();
   const authority = getGatewayToolCallerIdentity()?.approvalAuthority;
-  if (!scope || !authority || authority.operationalRunInstance.runId !== runId) {
+  if (
+    (!scope?.managementEntitlement && !scope?.personalProfileId && !scope?.requesterOwner) ||
+    scope.runId !== runId ||
+    !authority ||
+    authority.operationalRunInstance.runId !== runId
+  ) {
     return undefined;
   }
   return <T>(run: () => T): T => {
@@ -124,7 +184,8 @@ export function bindRequesterYieldCronAuthority(
   };
 }
 
-export function captureActiveCronManagementAuthority(params: {
+/** Capture live management and separately admitted owner identity before the requester yields. */
+export function captureActiveRequesterContinuationAuthority(params: {
   runId: string;
   sessionKey: string;
   agentId: string;
@@ -134,17 +195,22 @@ export function captureActiveCronManagementAuthority(params: {
       lifecycleGeneration: string;
       managementEntitlement?: CronManagementEntitlement;
       personalProfileId?: string;
+      requesterOwner?: CronCreatorAuthorityCapability["requesterOwner"];
       isActive: () => boolean;
     }
   | undefined {
-  const scope = getCronManagementScope(params.runId);
+  const scope = activeCronCreatorAuthority.getStore();
   const caller = getGatewayToolCallerIdentity();
   const authority = caller?.approvalAuthority;
   const context = getAgentRunContext(params.runId);
   const sessionId = context?.sessionId;
+  const hasManagementOrPersonal = Boolean(
+    scope && !scope.personalEditsOnly && (scope.managementEntitlement || scope.personalProfileId),
+  );
   if (
     !scope ||
-    scope.personalEditsOnly ||
+    scope.runId !== params.runId ||
+    (!hasManagementOrPersonal && !scope.requesterOwner) ||
     caller?.sessionKey !== params.sessionKey ||
     caller.agentId !== params.agentId ||
     context?.sessionKey !== params.sessionKey ||
@@ -162,6 +228,7 @@ export function captureActiveCronManagementAuthority(params: {
         scope.active &&
         !scope.signal.aborted &&
         scope.isCurrent?.() !== false &&
+        scope.requesterOwner?.isCurrent() !== false &&
         !caller.approvalSignals?.some((signal) => signal.aborted) &&
         getAgentRunContext(params.runId) === context &&
         validateAgentRunDelegatedAuthority(authority)
@@ -174,11 +241,103 @@ export function captureActiveCronManagementAuthority(params: {
     ? {
         sessionId,
         lifecycleGeneration: authority.lifecycleGeneration,
-        managementEntitlement: scope.managementEntitlement,
-        personalProfileId: scope.personalProfileId,
+        managementEntitlement: scope.personalEditsOnly ? undefined : scope.managementEntitlement,
+        personalProfileId: scope.personalEditsOnly ? undefined : scope.personalProfileId,
+        requesterOwner: scope.requesterOwner,
         isActive,
       }
     : undefined;
+}
+
+/** Bind only the separately captured owner identity of an admitted requester continuation. */
+export function bindRequesterOwnerIdentity(params: {
+  runId?: string;
+  sessionKey?: string;
+  sessionId?: string;
+  agentId?: string;
+  commandOwnerOnly?: boolean;
+  allowPreAdmission?: boolean;
+}):
+  | {
+      isCurrent: () => boolean;
+      assertCurrent: () => void;
+      senderId?: string;
+      channel?: string;
+      accountId?: string;
+      sourceTurnId?: string;
+      chatId?: string;
+      eventId?: string;
+    }
+  | undefined {
+  const scope = activeCronCreatorAuthority.getStore();
+  const owner = scope?.requesterOwner;
+  const caller = getGatewayToolCallerIdentity();
+  const context = params.runId ? getAgentRunContext(params.runId) : undefined;
+  const authority = caller?.approvalAuthority ?? context?.delegatedAuthority;
+  const requireAuthority = !params.allowPreAdmission || Boolean(authority);
+  if (
+    !scope ||
+    !owner ||
+    (params.commandOwnerOnly && !scope.managementEntitlement) ||
+    scope.callerOrigin.kind !== "unknown" ||
+    !scope.isCurrent ||
+    !params.runId ||
+    scope.runId !== params.runId ||
+    !params.sessionKey ||
+    !params.sessionId ||
+    !params.agentId ||
+    (caller
+      ? caller.sessionKey !== params.sessionKey || caller.agentId !== params.agentId
+      : false) ||
+    context?.sessionKey !== params.sessionKey ||
+    context.sessionId !== params.sessionId ||
+    context.agentId !== params.agentId ||
+    (requireAuthority &&
+      (!authority ||
+        authority.operationalRunInstance.runId !== params.runId ||
+        !validateAgentRunDelegatedAuthority(authority)))
+  ) {
+    return undefined;
+  }
+  const runId = params.runId;
+  let latchedAuthority = authority;
+  const isCurrent = () => {
+    try {
+      caller?.receiptAuthority?.();
+      const liveAuthority = caller?.approvalAuthority ?? context.delegatedAuthority;
+      if (liveAuthority && !latchedAuthority) {
+        latchedAuthority = liveAuthority;
+      }
+      return (
+        scope.active &&
+        !scope.signal.aborted &&
+        scope.isCurrent?.() === true &&
+        owner.isCurrent() &&
+        !caller?.approvalSignals?.some((signal) => signal.aborted) &&
+        getAgentRunContext(runId) === context &&
+        (!latchedAuthority ||
+          (liveAuthority === latchedAuthority &&
+            latchedAuthority.operationalRunInstance.runId === runId &&
+            validateAgentRunDelegatedAuthority(latchedAuthority)))
+      );
+    } catch {
+      return false;
+    }
+  };
+  return {
+    isCurrent,
+    senderId: owner.senderId,
+    channel: owner.channel,
+    accountId: owner.accountId,
+    sourceTurnId: owner.sourceTurnId,
+    chatId: owner.chatId,
+    eventId: owner.eventId,
+    assertCurrent: () => {
+      if (!isCurrent()) {
+        throw new Error("Requester owner identity is no longer active for this continuation");
+      }
+    },
+  };
 }
 
 export function bindCronManagementGrant(runId: string | undefined, config?: OpenClawConfig) {
@@ -338,6 +497,13 @@ export function runWithCronCreatorAuthorityResolver<T>(params: {
   );
 }
 
+// Inbound message custody retains the sender for Fi reauthorization alone.
+function hasRequesterIdentityOnly(scope: CronCreatorAuthorityRunScope): boolean {
+  return Boolean(
+    scope.requesterOwner && !scope.managementEntitlement && !hasCronAuthenticatedRequester(scope),
+  );
+}
+
 export function bindActiveCronCreatorAuthorityResolver(
   runId: string | undefined,
 ): CronCreatorAuthorityResolver | undefined {
@@ -352,7 +518,8 @@ export function bindActiveCronCreatorAuthorityResolver(
     authority.personalEditsOnly ||
     ((authority.managementEntitlement ||
       (authority.personalProfileId && !authority.callerScopedCreation)) &&
-      authority.callerOrigin.kind === "unknown")
+      authority.callerOrigin.kind === "unknown") ||
+    hasRequesterIdentityOnly(authority)
   ) {
     return undefined;
   }
@@ -405,7 +572,8 @@ export function bindActiveOperatorTurnAuthority(runId: string | undefined):
     !normalizedRunId ||
     authority?.active !== true ||
     authority.runId !== normalizedRunId ||
-    authority.callerOrigin.kind === "unknown"
+    authority.callerOrigin.kind === "unknown" ||
+    hasRequesterIdentityOnly(authority)
   ) {
     return undefined;
   }

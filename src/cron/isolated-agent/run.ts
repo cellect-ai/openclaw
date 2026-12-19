@@ -485,6 +485,13 @@ async function runCronIsolatedAgentTurnInTrace(
                   },
                   executionIdentity: params.executionIdentity,
                   admissionSource: params.admissionSource,
+                  mailRequesterSenderId: params.mailRequesterSenderId,
+                  sourceLockCapability: params.sourceLockCapability,
+                  mailWakeSessionKey: params.sessionKey.startsWith("hook:fi-mail:")
+                    ? `agent:${prepared.context.agentId}:${params.sessionKey}`
+                    : undefined,
+                  hookRequesterAttestation: params.hookRequesterAttestation,
+                  hookRequesterEnvironment: params.hookRequesterEnvironment,
                 });
               const evidence =
                 params.job.payload.kind === "agentTurn"

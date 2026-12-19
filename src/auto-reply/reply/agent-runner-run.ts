@@ -9,11 +9,16 @@ import { readChannelContextGatewayContextResolver } from "../../channels/message
 import { isChannelRunAuthorizationError } from "../../channels/message-access/run-authorization-error.js";
 import { logVerbose } from "../../globals.js";
 import {
+  deriveInboundMessageHookContext,
+  toPluginMessageContext,
+} from "../../hooks/message-hook-mappers.js";
+import {
   assertAgentRunLifecycleGenerationCurrent,
   getAgentEventLifecycleGeneration,
 } from "../../infra/agent-events.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
+import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import {
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
@@ -33,6 +38,7 @@ import {
 } from "../../sessions/session-controller.state.js";
 import { isExplicitFollowupCommandTurn } from "../command-turn-context.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
+import type { FinalizedMsgContext } from "../templating.js";
 import type { ReplyPayload } from "../types.js";
 import {
   BLOCK_REPLY_SEND_TIMEOUT_MS,
@@ -74,7 +80,7 @@ import * as replyRunState from "./reply-operation-run-state.js";
 import { bindReplyOperationTyping } from "./reply-run-typing.js";
 import { enqueueReplySourceAdmission } from "./reply-source-admission.js";
 import { bindReplySourceToFollowup, retireUnadoptedReplySource } from "./reply-source-binding.js";
-import { prepareReplyRunToolAuthority } from "./reply-tool-authority.js";
+import { prepareReplyRunToolAuthority, prepareReplyToolAuthority } from "./reply-tool-authority.js";
 import { runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission-lifecycle.js";
 import { resolveReplyTurnKind } from "./reply-turn-kind.js";
 import { createReplyTurnRotationEvidence } from "./reply-turn-rotation.js";
@@ -82,6 +88,50 @@ import { resolveRoutedDeliveryThreadId } from "./routed-delivery-thread.js";
 import { resolveSourceReplyExpectation } from "./source-reply-delivery-mode.js";
 import { readChannelSourceTurnId } from "./source-turn-id.js";
 import { createTypingSignaler } from "./typing-mode.js";
+/**
+ * A plugin may refuse to have a channel message written into the run that is
+ * active (it cannot act for that message's sender). The message then takes the
+ * existing FIFO followup path and runs as its own turn, keeping its channel
+ * proof and its message-id dedupe. A failing plugin never blocks steering.
+ */
+async function askPluginsToQueueSteer(params: {
+  sessionCtx: RunReplyAgentParams["sessionCtx"];
+  sessionKey: string | undefined;
+  messageId: string | undefined;
+  /** Report that a claimed message could not be queued. */
+  queueRefused?: true;
+}): Promise<boolean> {
+  const runner = getGlobalHookRunner();
+  // Without a message id the queued copy cannot be deduplicated: steer as before.
+  if (!params.messageId || !runner?.hasHooks("before_steer")) {
+    return false;
+  }
+  try {
+    const context = toPluginMessageContext(
+      deriveInboundMessageHookContext(params.sessionCtx as FinalizedMsgContext, {
+        messageId: params.messageId,
+      }),
+    );
+    const result = await runner.runBeforeSteer(
+      {
+        messageId: params.messageId,
+        ...(params.queueRefused ? { queueRefused: true as const } : {}),
+        ...(context.channelId ? { channel: context.channelId } : {}),
+        ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
+        ...(context.senderId ? { senderId: context.senderId } : {}),
+      },
+      context,
+    );
+    if (!params.queueRefused && result?.handled) {
+      logVerbose("queue: a plugin kept this message out of the active run; queuing instead");
+      return true;
+    }
+  } catch {
+    // Fail open: a plugin fault must not change steering.
+  }
+  return false;
+}
+
 export async function runReplyAgent(
   params: RunReplyAgentParams,
 ): Promise<ReplyPayload | ReplyPayload[] | undefined> {
@@ -194,6 +244,30 @@ export async function runReplyAgent(
     const activeReplyOperation = controllerInput.mailbox.owner.active;
     const steeringRequesterMismatch =
       isActiveSteer && hasReplySteeringRequesterMismatch(followupRun, activeReplyOperation);
+    let steeringToolAuthorityMismatch = false;
+    if (
+      isActiveSteer &&
+      !steeringRequesterMismatch &&
+      messageInjectionDisposition === "none" &&
+      followupRun.messageId &&
+      getGlobalHookRunner()?.hasHooks("before_steer") &&
+      activeReplyOperation?.toolAuthorityFingerprint
+    ) {
+      const incomingAuthority = prepareReplyToolAuthority(followupRun);
+      try {
+        const incomingFingerprint = await incomingAuthority.fingerprintAsync();
+        steeringToolAuthorityMismatch =
+          incomingFingerprint !== activeReplyOperation.toolAuthorityFingerprint;
+      } finally {
+        incomingAuthority.close();
+      }
+    }
+    const pluginQueuesSteer =
+      isActiveSteer &&
+      !steeringRequesterMismatch &&
+      !steeringToolAuthorityMismatch &&
+      messageInjectionDisposition === "none" &&
+      (await askPluginsToQueueSteer({ sessionCtx, sessionKey, messageId: followupRun.messageId }));
     const collaborationBlocked = messageInjectionDisposition === "collaborative-steering-disabled";
     if (
       collaborationBlocked &&
@@ -208,7 +282,8 @@ export async function runReplyAgent(
     }
     const shouldQueueUnavailableSteer =
       isActiveSteer &&
-      (collaborationBlocked ||
+      (pluginQueuesSteer ||
+        collaborationBlocked ||
         messageInjectionDisposition === "rejected" ||
         (messageInjectionDisposition === "none" && !activeReplyOperation));
     const typingSignals = createTypingSignaler({
@@ -317,6 +392,14 @@ export async function runReplyAgent(
         void controllerInput.settlement.promise.then(waiting.dispose, waiting.dispose);
       }
       bindReplyOperationQueueDisposition(followupRun, replyOperationRunState);
+      let refusedByQueueCap = false;
+      if (pluginQueuesSteer) {
+        const observeDisposition = followupRun.onQueueDisposition;
+        followupRun.onQueueDisposition = (disposition) => {
+          observeDisposition?.(disposition);
+          refusedByQueueCap ||= disposition === "queue-cap-new";
+        };
+      }
       const enqueued = await enqueueReplySourceAdmission({
         options: explicitFollowup ? opts : undefined,
         input: controllerInput,
@@ -333,6 +416,14 @@ export async function runReplyAgent(
             false,
           ),
       });
+      if (!enqueued && pluginQueuesSteer && refusedByQueueCap) {
+        await askPluginsToQueueSteer({
+          sessionCtx,
+          sessionKey,
+          messageId: followupRun.messageId,
+          queueRefused: true,
+        });
+      }
       if (shouldQueueUnavailableSteer) {
         const supersededPlanFollowup =
           enqueued && yieldPlanFollowupToQueuedInput(followupRun, activeReplyOperation);

@@ -10,7 +10,10 @@ import {
   expectSinglePayloadText,
   expectSingleToolErrorPayload,
 } from "./payloads.test-helpers.js";
-import { createToolFailureWarningPayload } from "./tool-error-warning.js";
+import { buildFailureWarning, createToolFailureWarningPayload } from "./tool-error-warning.js";
+
+const HINT =
+  " I stopped there. Check any partial results before asking me to try again, or tell me to take a different route.";
 
 describe("embedded run tool warnings", () => {
   const makeStoppedAssistant = (text = "") =>
@@ -72,7 +75,7 @@ describe("embedded run tool warnings", () => {
         { toolName, meta: "private command", error: "private output\nCommand exited with code 7" },
         { verboseLevel: "off" },
       ),
-    ).toBe(`⚠️ ${label} failed (exit 7)`);
+    ).toBe(`⚠️ ${label} failed (exit 7).${HINT}`);
   });
 
   it("does not add synthetic completion text", () => {
@@ -126,9 +129,9 @@ describe("embedded run tool warnings", () => {
   );
 
   it.each([
-    [false, "off", "⚠️ Exec blocked (exit 7)"],
+    [false, "off", "⚠️ Exec blocked (exit 7)." + HINT],
     [false, "full", "⚠️ Exec blocked: `make build`: Command exited with code 7"],
-    [undefined, "off", "⚠️ Exec failed (exit 7)"],
+    [undefined, "off", "⚠️ Exec failed (exit 7)." + HINT],
     [undefined, "full", "⚠️ Exec failed: `make build`: Command exited with code 7"],
   ] as const)(
     "renders executionStarted=%s at %s verbosity from structured state",
@@ -148,8 +151,12 @@ describe("embedded run tool warnings", () => {
   );
 
   it.each([
-    { toolName: "browser", verboseLevel: "off", expected: "⚠️ Browser failed: invalid arguments" },
-    { toolName: "exec", verboseLevel: "on", expected: "⚠️ Exec failed: invalid arguments" },
+    {
+      toolName: "browser",
+      verboseLevel: "off",
+      expected: "⚠️ Browser failed: invalid arguments." + HINT,
+    },
+    { toolName: "exec", verboseLevel: "on", expected: "⚠️ Exec failed: invalid arguments." + HINT },
     {
       toolName: "exec",
       verboseLevel: "full",
@@ -239,3 +246,17 @@ describe("embedded run tool warnings", () => {
     );
   });
 });
+
+it.each([true, false, undefined])(
+  "does not infer rollback from executionStarted=%s",
+  (executionStarted) => {
+    const warning = buildFailureWarning({
+      lastToolError: { toolName: "exec", error: "exit 1", executionStarted },
+      hasUserFacingReply: false,
+      useMarkdown: false,
+      verboseLevel: "off",
+    });
+    expect(warning).toContain("Check any partial results");
+    expect(warning).not.toContain("nothing was saved or sent");
+  },
+);

@@ -74,6 +74,12 @@ function prune(databasePath: string, owner: Publication): void {
     publications.delete(databasePath);
   }
 }
+export function hasRetainedAuthProfileAuthorizationObservations(inputPath: string): boolean {
+  const databasePath = resolvePathViaExistingAncestorSync(inputPath);
+  const owner = publications.get(databasePath);
+  return Boolean(owner && owner.profiles.size > 0 && !owner.pending && !owner.uncertain);
+}
+
 export function publishAuthProfileAuthorization(inputPath: string, raw: unknown): void {
   const databasePath = resolvePathViaExistingAncestorSync(inputPath);
   const owner = publications.get(databasePath);

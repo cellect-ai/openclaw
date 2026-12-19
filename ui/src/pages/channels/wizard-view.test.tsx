@@ -284,13 +284,21 @@ describe("ChannelWizard", () => {
       createdAt: "2026-11-23T10:00:00.000Z",
       lastSeenAt: "2026-11-23T10:00:00.000Z",
       expiresAt: "2026-11-23T11:00:00.000Z",
+      status: "pending" as const,
+      stale: false,
       notifySupported: true,
     };
     const pairing = {
       accounts: [],
       requests: [request],
+      history: [],
       commandOwnerConfigured: true,
-      limits: { pendingPerAccount: 3, ttlMs: 3_600_000 },
+      limits: {
+        pendingPerAccount: 3,
+        historyPerAccount: 25,
+        ttlMs: 3_600_000,
+        staleAfterMs: 900_000,
+      },
     };
     const props = {
       whatsappConnected: true,

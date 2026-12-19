@@ -186,6 +186,7 @@ export function describeSessionStatusTool(): string {
     '`sessionKey="current"` for current; UI labels are not keys.',
     "`model` overrides; `model=default` resets. Use for active model/session questions.",
     "`capabilities=true` lists this session's available tools and why others are missing.",
+    "If a nickname is rejected, retry with a matching configured canonical ID returned by the tool; nickname rejection does not mean the model is unavailable.",
   ].join(" ");
 }
 
@@ -198,6 +199,9 @@ export function describeAskUserTool(): string {
     "Use this tool whenever you need an answer from the user to continue or complete their request, or when progress requires an action only they can perform.",
     "Use your judgment and sensible defaults for decisions you can make independently.",
     "The run waits for the user's response before continuing.",
+    "When the active conversation advertises an OpenUI presentation surface (such as `choices`, `interview`, `paginated-card`, or `comparison`), prefer publishing an interactive OpenUI card/interview instead of calling this tool so the user gets rich evidence tables, collapsible disclosures, and structured multi-choice controls; use this tool when no OpenUI presentation surface is available, for external prerequisites, or when a blocking in-turn answer is strictly required.",
+    "After retrieving available facts and prior answers, ask about an unresolved material decision that would change dependent work. If a described plan, dry-run, or slate still needs a go-ahead, ask with Proceed (Recommended) vs Hold rather than asking them to type yes. Skip that card when they already said to execute, send, or go.",
+    "If the result is no_answer, continue only independent work or choices with a safe default. Consequential unresolved facts and consent remain unanswered; wait before dependent work.",
   ].join(" ");
 }
 

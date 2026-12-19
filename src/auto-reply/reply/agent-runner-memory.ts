@@ -11,6 +11,7 @@ import {
   resolveCompatibleAgentRuntimeForProvider,
   resolveSessionRuntimeOverrideForProvider,
 } from "../../agents/session-runtime-compat.js";
+import { isRestrictedBackgroundHookRun } from "../../agents/shadow-hook-tool-policy.js";
 import {
   resolveAgentIdFromSessionKey,
   resolveFreshSessionTotalTokens,
@@ -92,6 +93,11 @@ export async function runMemoryFlushIfNeeded(
     params.sessionEntry ??
     (params.sessionKey ? params.sessionStore?.[params.sessionKey] : undefined);
   if (entry?.incognito === true || isIncognitoSessionKey(params.sessionKey)) {
+    return { sessionEntry: entry, outcome: "skipped" };
+  }
+  // A shadow hook run reads untrusted inbound mail with a member's private data in reach; its
+  // content must never be written into the agent's shared memory.
+  if (isRestrictedBackgroundHookRun(params.sessionKey, params.runtimePolicySessionKey)) {
     return { sessionEntry: entry, outcome: "skipped" };
   }
   const runtimeParams = { ...params, sessionEntry: entry };
