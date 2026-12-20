@@ -182,8 +182,15 @@ describe("managed PDF staging recovery at the admitted reply owner", () => {
   it("keeps a real managed PDF readable after actual local mkdir failure", async () =>
     withFixture(async (f) => {
       const mkdir = fs.mkdir.bind(fs);
+      const isStageRoot = (target: unknown) => {
+        const value = String(target);
+        return (
+          value === f.policy.workspaceDir ||
+          (path.dirname(value) === getMediaDir() && path.basename(value).startsWith("turn-input-"))
+        );
+      };
       const stageFailure = vi.spyOn(fs, "mkdir").mockImplementation(async (...args) => {
-        if (String(args[0]) === f.policy.workspaceDir) throw f.error;
+        if (isStageRoot(args[0])) throw f.error;
         return mkdir(...args);
       });
       const disclose = vi.fn();
@@ -207,9 +214,7 @@ describe("managed PDF staging recovery at the admitted reply owner", () => {
         contexts: [f.policy.sessionCtx],
         assertCurrent() {},
       });
-      expect(
-        stageFailure.mock.calls.some(([target]) => String(target) === f.policy.workspaceDir),
-      ).toBe(true);
+      expect(stageFailure.mock.calls.some(([target]) => isStageRoot(target))).toBe(true);
       expect(disclose).toHaveBeenCalledExactlyOnceWith([f.policy.sessionCtx], undefined);
       const result = await createReadTool(f.policy.workspaceDir).execute("read-pdf", {
         path: f.filePath,
