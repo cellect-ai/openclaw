@@ -32,7 +32,6 @@ type PersistPendingFinalDeliveryMarkerParams = {
   deliveryContext?: DeliveryContext;
   runOwnedSessionId: string;
   commandOwnerReference?: CommandOwnerAssertion["recoveryReference"];
-  sourceRunId?: string;
   sourceGeneration?: string;
   assertCurrent?: () => void;
 };

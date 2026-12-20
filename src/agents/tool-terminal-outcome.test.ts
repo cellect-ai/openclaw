@@ -201,7 +201,7 @@ describe("tool terminal outcome observer", () => {
         { id: "missing", args: {} },
         { id: "skills_search", args: { task: "ok" } },
       ],
-      expected: ["⚠️ Sub-agent failed"],
+      expected: [`⚠️ Sub-agent failed. ${RECOVERY_HINT}`],
     },
     {
       name: "recovers the original target after an intervening catalog miss",

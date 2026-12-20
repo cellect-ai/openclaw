@@ -190,6 +190,7 @@ describe("managed PDF staging recovery at the admitted reply owner", () => {
       await prepareReplyAttachmentPaths({
         stage: () =>
           stageReplyMedia({
+            run: undefined,
             ctx: f.policy.sessionCtx,
             sessionCtx: f.policy.sessionCtx,
             cfg: f.cfg,

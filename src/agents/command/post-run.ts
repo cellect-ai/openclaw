@@ -288,7 +288,6 @@ export async function finalizeEmbeddedAgentCommand(params: {
       payloads: selectSourceDeliverablePayloads(payloads, params.opts),
       deliveryContext: params.currentRunDeliveryContext,
       runOwnedSessionId,
-      sourceRunId: runId,
       sourceGeneration: lifecycleGeneration,
     });
     sessionEntry = pendingFinalDeliveryMarker.sessionEntry;
