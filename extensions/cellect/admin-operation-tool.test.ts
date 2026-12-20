@@ -390,9 +390,13 @@ describe("registered Fi-admin structured operation transport", () => {
 
   it("names the missing variant of an execute call, and how to find it, before minting", async () => {
     const { tool } = await ready();
-    const error = await tool
-      .execute("no-variant", { action: "execute", operation: "build.rfi.show", input: {} })
-      .catch((caught: Error) => caught);
+    const { Value } = await import("typebox/value");
+    // Outer Code Mode validators check tool.parameters before calling execute(); the flat schema
+    // must admit this payload so execute() can emit the specific missing-variant hint instead of
+    // a misleading discover-branch error.
+    const missingVariant = { action: "execute", operation: "build.rfi.show", input: {} };
+    expect(Value.Check(tool.parameters as never, missingVariant)).toBe(true);
+    const error = await tool.execute("no-variant", missingVariant).catch((caught: Error) => caught);
     expect(String(error)).toContain("Invalid Fi operation request (variant: required, missing)");
     expect(String(error)).toContain('{action:"discover", operation:"<area.noun.verb>"}');
     expect(mints()).toHaveLength(0);

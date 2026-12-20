@@ -68,6 +68,32 @@ const memberExecuteSchema = Type.Object(
 );
 const schema = Type.Union([discoverSchema, executeSchema]);
 const memberSchema = Type.Union([discoverSchema, memberExecuteSchema]);
+/**
+ * Flat transport schemas advertised to outer tool-call validators (such as Code Mode's AJV bridge).
+ * Keeping the union inside execute() ensures missing action-specific fields (like omitted `variant`
+ * on `execute`) reach invalidRequest() instead of failing AJV on branch 0 with a misleading
+ * `action: must be equal to constant (allowed: "discover")` error.
+ */
+const adminParametersSchema = Type.Object(
+  {
+    action: Type.Union([Type.Literal("discover"), Type.Literal("execute")]),
+    operation: Type.Optional(operation),
+    variant: Type.Optional(variant),
+    input: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+    dryRun: Type.Optional(Type.Boolean()),
+    limit: discoverSchema.properties.limit,
+    offset: discoverSchema.properties.offset,
+  },
+  { additionalProperties: false },
+);
+const memberParametersSchema = Type.Object(
+  {
+    ...adminParametersSchema.properties,
+    artifactId: memberExecuteSchema.properties.artifactId,
+    confirmApply: memberExecuteSchema.properties.confirmApply,
+  },
+  { additionalProperties: false },
+);
 const DISCOVER_HINT =
   'Execute needs operation, variant and input: call {action:"discover", operation:"<area.noun.verb>"} for its variants and input schema; discover without operation lists them.';
 
@@ -304,7 +330,7 @@ export function createAdminOperationTool(
     name: flavor.name,
     label: flavor.label,
     description: flavor.description,
-    parameters: flavor.readArtifact ? memberSchema : schema,
+    parameters: flavor.readArtifact ? memberParametersSchema : adminParametersSchema,
     async execute(_toolCallId, raw, signal) {
       context.assertInvocationCurrent();
       signal?.throwIfAborted();
