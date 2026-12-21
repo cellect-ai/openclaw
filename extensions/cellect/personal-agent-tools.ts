@@ -168,14 +168,15 @@ export function createPersonalAgentTools(
     name: "desk_handoff",
     label: "Hand work to its own conversation",
     description:
-      "Start a new private conversation for long work, the same one the person's + button opens, and post the task there for their agent; or list the tasks already handed off. Never use agent-deck or any other launcher.\n" +
+      "Start a new private conversation for long work, the same one the person's + button opens, and post the task there for their agent; list the tasks already handed off; or archive one of the person's own private non-Main conversations when done. Never use agent-deck or any other launcher.\n" +
       "start input: {task (stable key, 6-63 of a-z 0-9 -, e.g. wilson-secondary-booking), title (max 120, used only when the conversation is created), message (max 8000, self-contained: who, what, entities, amounts, dates, sources, what done looks like, what needs approval)}. " +
-      "The same task key always reaches the same conversation: send a later instruction for that task with the same key and only the new instruction. It started only when the result has an eventId.\n" +
-      "list input: {}; returns each task's key, conversation title, last activity and link.\n" +
+      "The same task key always reaches the same conversation: send a later instruction for that task with the same key and only the new instruction (if archived, use a fresh task key). It started only when the result has an eventId.\n" +
+      "list input: {}; returns each task's key, conversation title, status, last activity, archived flag and link.\n" +
+      "archive input: {task? (stable key), conversationId? (UUID)}; supply task or conversationId to archive that private non-Main conversation.\n" +
       'Example: {"action":"start","input":{"task":"wilson-secondary-booking","title":"Wilson secondary booking","message":"Book the secondary ..."}}',
     parameters: Type.Object(
       {
-        action: Type.Union([Type.Literal("start"), Type.Literal("list")]),
+        action: Type.Union([Type.Literal("start"), Type.Literal("list"), Type.Literal("archive")]),
         input: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
       },
       { additionalProperties: false },
@@ -185,20 +186,26 @@ export function createPersonalAgentTools(
       if (value.action === "list") {
         return send("desk/tasks", {});
       }
-      // A scheduled review reports handed-off work; only the person's own instruction starts one.
-      if (value.action !== "start" || reviewToolAttestation(context)) {
+      // A scheduled review reports handed-off work; only the person's own instruction starts or archives one.
+      if (
+        (value.action !== "start" && value.action !== "archive") ||
+        reviewToolAttestation(context)
+      ) {
         throw new Error(
-          "Starting a conversation requires the person's instruction in their own Desk",
+          "Starting or archiving a conversation requires the person's instruction in their own Desk",
         );
       }
       // Fi admits only the person's own Desk; the room comes from this turn, never from the model.
       const fromRoom = mailItemsPrivateRoomId(context, admin);
       if (!fromRoom) {
         throw new Error(
-          "Starting a conversation requires the person's instruction in their own Desk",
+          "Starting or archiving a conversation requires the person's instruction in their own Desk",
         );
       }
-      return send("desk/handoff", { ...value.input, fromRoom });
+      return send(value.action === "archive" ? "desk/archive" : "desk/handoff", {
+        ...value.input,
+        fromRoom,
+      });
     },
   });
   if (reviewToolAttestation(context)) {

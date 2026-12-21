@@ -66,11 +66,26 @@ describe("personal review tools", () => {
     await expect(
       handoff.execute("2", { action: "start", input: { actor: "other@example.test" } }),
     ).rejects.toThrow("bound by Fi");
+    await handoff.execute("3", {
+      action: "archive",
+      input: { task: "wilson-secondary-booking", fromRoom: "!other:example.test" },
+    });
+    expect(delegatedFetch.mock.calls[1]![2]).toBe("/api/shape/desk/archive");
+    expect(JSON.parse(delegatedFetch.mock.calls[1]![3].body)).toEqual({
+      input: {
+        task: "wilson-secondary-booking",
+        fromRoom: "!main:example.test",
+        actor: "owner@example.test",
+      },
+    });
   });
-  it("lets a scheduled review list handed-off tasks but never start one", async () => {
+  it("lets a scheduled review list handed-off tasks but never start or archive one", async () => {
     const handoff = tool("desk_handoff");
     await expect(
       handoff.execute("1", { action: "start", input: { task: "wilson-secondary-booking" } }),
+    ).rejects.toThrow("requires the person's instruction");
+    await expect(
+      handoff.execute("1b", { action: "archive", input: { task: "wilson-secondary-booking" } }),
     ).rejects.toThrow("requires the person's instruction");
     expect(delegatedFetch).not.toHaveBeenCalled();
     await handoff.execute("2", { action: "list" });
