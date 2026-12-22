@@ -106,3 +106,31 @@ export async function exchangeDesk(
   }
   return { delegation, config: proven.connection };
 }
+
+/**
+ * General (non-private-audience) admin delegation for read-only Fi GET routes
+ * outside the requester's private Desk Main (e.g. task/email-bridged threads).
+ * Personal `mail-agent/...` reads must continue using `exchangeDesk`.
+ */
+export async function exchangeAdminRead(
+  context: OpenClawPluginToolContext,
+  admin: AdminDeskRequester,
+): Promise<{ delegation: Delegation; config: ResolvedPluginConfig }> {
+  if (context.agentId?.toLowerCase() !== FI_ADMIN_DELEGATION_AGENT_ID) {
+    throw new Error("Admin read delegation requires the admin agent");
+  }
+  const proven = admin();
+  if (!proven) {
+    throw new Error("This turn has no current verified Fi-admin requester");
+  }
+  const delegation = await lookupDelegation(proven.connection, proven.body, {
+    agentId: FI_ADMIN_DELEGATION_AGENT_ID,
+    turn: proven.turn,
+    expectedSlackRequesterEmail: proven.expectedSlackRequesterEmail,
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!delegation) {
+    throw new Error("The current requester is not linked to an active Fi member");
+  }
+  return { delegation, config: proven.connection };
+}

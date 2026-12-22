@@ -9,7 +9,7 @@ import type {
 } from "openclaw/plugin-sdk/core";
 import { extractPdfContent } from "openclaw/plugin-sdk/document-extractor";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
-import { isGuestHookSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
+import { isGuestHookSessionKey, isShadowHookSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { jsonResult, type AgentToolResult } from "openclaw/plugin-sdk/tool-results";
 import { Type } from "typebox";
 import { registerAdminActionRpc } from "./admin-action-rpc.js";
@@ -34,6 +34,7 @@ import {
   type SlackProjectionContext,
 } from "./channel-projection-registration.js";
 import { createDataRoomTool } from "./dataroom-tool.js";
+import { adminDeskMatrixRequester } from "./desk-admin-main.js";
 import { isSlackDirectSessionKey } from "./direct-projection.js";
 import { createEsignTool } from "./esign-tool.js";
 import { createFiUserApiTool } from "./fi-api-tool.js";
@@ -686,9 +687,17 @@ export default definePluginEntry({
           // admin agent gets Desk's and mail's tools as the user agent has them in a member's Main; each call asks
           // Fi for a private token, which Fi issues only for the person's own admin-tier Main.
           const deskRequester = () => adminDelegation.provenToolRequester(context);
+          // General read-only Fi GET routes are available on every non-shadow Matrix
+          // turn with a proven admin requester, even outside the person's private Desk
+          // Main (personal mail-agent/... reads still enforce privateConversation inside fi_api).
+          const matrixFiApi =
+            context.messageChannel === "matrix" &&
+            !isShadowHookSessionKey(context.sessionKey) &&
+            adminDeskMatrixRequester(context, deskRequester)
+              ? [createFiUserApiTool(api, context, deskRequester)]
+              : [];
           const deskTools = offersMailItemsTool(context, deskRequester)
             ? [
-                createFiUserApiTool(api, context, deskRequester),
                 createMailItemsTool(api, context, deskRequester),
                 ...createPersonalAgentTools(api, context, deskRequester),
               ]
@@ -697,6 +706,7 @@ export default definePluginEntry({
             ...conversationTools,
             ...workbookTools,
             createAdminOperationTool(context, () => adminDelegation.provenToolRequester(context)),
+            ...matrixFiApi,
             ...deskTools,
           ];
         }

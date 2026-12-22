@@ -160,20 +160,34 @@ describe("the admin agent in an owner's or admin's admin-tier Desk Main (owner d
     expect(exchange).not.toHaveBeenCalled();
   });
 
-  it("reads only mail-agent paths through fi_api on the admin agent and advertises only mail-agent paths in its schema", async () => {
+  it("allows general Fi GET reads on the admin agent without privateConversation while keeping mail-agent private", async () => {
     const tool = createFiUserApiTool(api, adminTurn(), () => matrixProof);
     const schemaText = JSON.stringify(tool.parameters);
-    expect(schemaText).toContain("mail-agent/");
-    expect(schemaText).not.toContain("documents/search");
-    expect(schemaText).not.toContain("nav/search");
-    expect(schemaText).not.toContain("fi-view/context");
-    await expect(tool.execute("1", { path: "shape-project/budget/text" })).rejects.toThrow(
-      "only your own mail items",
+    expect(schemaText).toContain("documents/search");
+    expect(schemaText).toContain("nav/search");
+    expect(schemaText).toContain("fi-view/context");
+    expect(tool.description).toContain("mail-agent/...");
+
+    // General read-only GET route outside Desk Main mints a regular admin delegation (no privateConversation).
+    delegatedFetch.mockImplementationOnce(async () => Response.json({ budget: [] }));
+    await tool.execute("1", { path: "shape-project/budget/text" });
+    expect(lookupDelegation).toHaveBeenCalledTimes(1);
+    expect(lookupDelegation).toHaveBeenCalledWith(
+      connection,
+      matrixProof.body,
+      expect.objectContaining({
+        agentId: "cellect-fi-admin",
+        turn: matrixProof.turn,
+      }),
     );
-    expect(lookupDelegation).not.toHaveBeenCalled();
+    expect(lookupDelegation.mock.calls[0]![2]).not.toHaveProperty("privateConversation");
+    expect(delegatedFetch.mock.calls[0]![2]).toBe("/api/shape/shape-project/budget/text");
+
+    // Personal mail-agent/... read strictly requires privateConversation bound to the requester's Desk Main.
     delegatedFetch.mockImplementationOnce(async () => Response.json({ items: [] }));
     await tool.execute("2", { path: "mail-agent/items" });
-    expect(lookupDelegation).toHaveBeenCalledWith(
+    expect(lookupDelegation).toHaveBeenCalledTimes(2);
+    expect(lookupDelegation).toHaveBeenLastCalledWith(
       connection,
       matrixProof.body,
       expect.objectContaining({
@@ -181,6 +195,17 @@ describe("the admin agent in an owner's or admin's admin-tier Desk Main (owner d
         privateConversation: { roomId: ROOM },
       }),
     );
+
+    // After Fi says the room is not the person's admin Main, mail-agent/... is refused
+    // while general Fi GET reads continue to work.
+    lookupDelegation.mockRejectedValueOnce(new Error("Fi user delegation failed (403)"));
+    await expect(tool.execute("3", { path: "mail-agent/items" })).rejects.toThrow(
+      "Desk tools are only available in your private Desk Main conversation",
+    );
+    await expect(tool.execute("4", { path: "mail-agent/items" })).rejects.toThrow("private Desk");
+    delegatedFetch.mockImplementationOnce(async () => Response.json({ results: [] }));
+    await tool.execute("5", { path: "documents/search", query: { q: "CO-008" } });
+    expect(delegatedFetch.mock.calls[2]![2]).toBe("/api/shape/documents/search?q=CO-008");
   });
 
   it("gives the admin agent Desk's rules in its Main through the same proven requester", async () => {

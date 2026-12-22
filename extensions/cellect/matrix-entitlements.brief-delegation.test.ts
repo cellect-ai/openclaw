@@ -152,10 +152,19 @@ describe("a Desk brief and the admin agent's delegated token", () => {
       ["fi_api", { path: "projects" }],
       ["threads_read", { roomId: "!dm:matrix.example" }],
       ["rooms", { action: "list" }],
+      ["rooms", { action: "upload_to_project_library", project: "p", artifactId: "ga_1" }],
       ["cellect_operation", { action: "discover" }],
       [
         "cellect_operation",
         { action: "execute", operation: "a.b.c", variant: "v", input: {}, dryRun: true },
+      ],
+      [
+        "cellect_operation",
+        { action: "execute", operation: "build.change-order.show", variant: "default", input: {} },
+      ],
+      [
+        "cellect_operation",
+        { action: "execute", operation: "build.change-order.attach", variant: "default", input: {} },
       ],
     ];
     for (const [toolName, params] of allowed) {

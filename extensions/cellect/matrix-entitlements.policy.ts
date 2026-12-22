@@ -280,10 +280,65 @@ export const actionIn =
     typeof params.action === "string" && actions.includes(params.action);
 
 /**
+ * Read-only cellect_operation verbs permitted to execute on Desk briefs (q1a).
+ * Any operation verb not listed here stays blocked unless dryRun === true.
+ */
+export const BRIEF_OPERATION_READ_VERBS: ReadonlySet<string> = new Set([
+  "show",
+  "list",
+  "search",
+  "get",
+  "read",
+  "status",
+  "compare",
+  "verify",
+  "export",
+]);
+
+/**
+ * Reversible internal filing/attachment verbs permitted on Desk briefs (q3b).
+ * External sends, shares, deliveries, signatures, payments, approvals,
+ * rejections, legal revisions, and bookings remain strictly blocked.
+ */
+export const BRIEF_OPERATION_INTERNAL_WRITE_VERBS: ReadonlySet<string> = new Set([
+  "attach",
+  "file",
+  "upload",
+]);
+
+const BRIEF_OPERATION_NAME = /^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$/;
+const BRIEF_OPERATION_BLOCKED_AREAS =
+  /(?:^|\.)(?:mail|email|gmail|m365|slack|whatsapp|message|messages|send|share|deliver|delivery|esign|sign|signature|payment|payments|payout|wire|ach|bank|banking|approval|approvals|legal|booking|revision)(?:\.|$)/;
+
+function briefOperationAllowed(params: Record<string, unknown>): boolean {
+  if (params.action === "discover") {
+    return true;
+  }
+  if (params.action !== "execute") {
+    return false;
+  }
+  if (params.dryRun === true) {
+    return true;
+  }
+  const op = typeof params.operation === "string" ? params.operation : "";
+  if (!BRIEF_OPERATION_NAME.test(op)) {
+    return false;
+  }
+  const verb = op.slice(op.lastIndexOf(".") + 1);
+  if (BRIEF_OPERATION_READ_VERBS.has(verb)) {
+    return true;
+  }
+  return (
+    BRIEF_OPERATION_INTERNAL_WRITE_VERBS.has(verb) && !BRIEF_OPERATION_BLOCKED_AREAS.test(op)
+  );
+}
+
+/**
  * What a turn answering a Desk brief may do: read, prepare, draft, preview,
- * dry-run, work in its own workspace, and talk in this conversation. A tool or
- * action not named here is refused, so a tool added later is held until it is
- * listed. `true` allows every call of the tool; a list allows those actions.
+ * dry-run, perform reversible internal Fi library/record filings, work in its
+ * own workspace, and talk in this conversation. A tool or action not named here
+ * is refused, so a tool added later is held until it is listed. `true` allows
+ * every call of the tool; a list allows those actions.
  */
 const BRIEF_RULES: Readonly<Record<string, BriefRule>> = {
   // Core reads.
@@ -343,7 +398,7 @@ const BRIEF_RULES: Readonly<Record<string, BriefRule>> = {
     (params.action === "send_envelope" && params.confirmRoute === undefined),
   // Without an action the tool delivers a Fi or Drive document.
   files: ["prepare", "register", "inspect"],
-  rooms: ["list", "get", "available_docs"],
+  rooms: ["list", "get", "available_docs", "upload_to_project_library"],
   desk_mail_items: ["list"],
   desk_work_items: ["list", "show"],
   desk_agent_profile: ["show"],
@@ -351,8 +406,7 @@ const BRIEF_RULES: Readonly<Record<string, BriefRule>> = {
   // A brief must not start another Desk conversation: that could loop.
   desk_handoff: ["list"],
   // Both the administrator's and the member agent's operation tool.
-  cellect_operation: (params) =>
-    params.action === "discover" || (params.action === "execute" && params.dryRun === true),
+  cellect_operation: briefOperationAllowed,
   // The requester mail plugin (infra cellect-requester-google): reads and drafts only.
   m365_mail: [
     "account",
