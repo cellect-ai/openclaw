@@ -106,7 +106,9 @@ it("prunes in bounded batches, keeps retained rows and resumes after a capped pa
   }
   values.set("chunk;outside", "retained");
 
-  await expect(pruneMatrixStateChunks(store, retained, "chunk:", 2)).resolves.toBe(false);
+  await expect(pruneMatrixStateChunks(store, retained, "chunk:", { maxBatches: 2 })).resolves.toBe(
+    false,
+  );
   const remaining = values.size;
   expect(remaining).toBeGreaterThan(90);
   await expect(pruneMatrixStateChunks(store, retained, "chunk:")).resolves.toBe(true);

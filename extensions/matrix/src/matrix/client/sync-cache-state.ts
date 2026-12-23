@@ -10,9 +10,10 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   chunkMatrixStateJson,
   pruneMatrixStateChunks,
+  publishMatrixStateChunks,
   readMatrixStateChunks,
-  writeMatrixStateChunks,
 } from "../chunked-state.js";
+import { LogService } from "../sdk/logger.js";
 import { resolveMatrixSqliteStateEnv } from "../sqlite-state.js";
 
 export const MATRIX_SYNC_CACHE_VERSION = 1;
@@ -27,6 +28,9 @@ const SYNC_CACHE_CHUNK_BYTES = 256_000;
 // Earlier releases could leave gigabytes of orphaned chunks. Sweep a bounded
 // slice per persist so shutdown never waits for the whole backlog.
 const SYNC_CACHE_SWEEP_BATCHES = 32;
+// Chunks precede their metadata, so a recent unknown chunk may belong to another
+// process that is still publishing.
+const SYNC_CACHE_SWEEP_MIN_AGE_MS = 5 * 60_000;
 
 const syncCacheOperations = new KeyedAsyncQueue();
 
@@ -342,32 +346,22 @@ export async function writeMatrixSyncCacheStateToStore(params: {
   payload: PersistedMatrixSyncStore;
   store: MatrixSyncCacheAsyncStore;
   beforeCleanPublish?: () => Promise<void>;
+  shouldStopCleanup?: () => boolean;
 }): Promise<void> {
   const { storageRootDir, store, payload } = params;
   const resolvedRoot = path.resolve(storageRootDir);
   const rows = buildSyncCacheRows(payload);
   return syncCacheOperations.enqueue(resolvedRoot, async () => {
-    // Delete the previous generation by exact key. Chunks this process did not
-    // write are swept separately, after the snapshot is durable. A failed write
-    // forgets both facts, so the next persist sweeps whatever it left behind.
+    // A failed write forgets the previous generation, so a later sweep finds it.
     const previous = syncCacheChunks.get(resolvedRoot);
     syncCacheChunks.delete(resolvedRoot);
-    const chunkKeys = rows.chunks.map((row) => row.key);
     // Publish the snapshot unclean first. Its chunks and token-storage ownership
     // must both settle before this same generation can become shutdown evidence.
-    await writeMatrixStateChunks(
-      store,
-      {
-        ...rows,
-        meta: {
-          ...rows.meta,
-          value: uncleanSyncCacheMeta(rows.meta.value),
-        },
-      },
-      SYNC_CACHE_CHUNK_PREFIX,
-      previous?.keys ?? [],
-    );
-    const current = { keys: chunkKeys, swept: previous?.swept === true };
+    await publishMatrixStateChunks(store, {
+      ...rows,
+      meta: { ...rows.meta, value: uncleanSyncCacheMeta(rows.meta.value) },
+    });
+    const current = { keys: rows.chunks.map((row) => row.key), swept: false };
     syncCacheChunks.set(resolvedRoot, current);
     if (payload.cleanShutdown) {
       await params.beforeCleanPublish?.();
@@ -376,13 +370,27 @@ export async function writeMatrixSyncCacheStateToStore(params: {
         throw new Error("Matrix checkpoint generation changed before clean publication");
       }
       await store.register(rows.meta.key, rows.meta.value);
-    } else if (!current.swept) {
-      current.swept = await pruneMatrixStateChunks(
-        store,
-        chunkKeys,
-        SYNC_CACHE_CHUNK_PREFIX,
-        SYNC_CACHE_SWEEP_BATCHES,
-      );
+      // Shutdown is time-limited; the next process sweeps what remains.
+      return;
+    }
+    // The snapshot is durable. Cleanup is retried by later persists and must
+    // neither fail this one nor hold up a shutdown that starts meanwhile.
+    try {
+      for (const key of previous?.keys ?? []) {
+        if (params.shouldStopCleanup?.()) {
+          return;
+        }
+        await store.delete(key);
+      }
+      current.swept =
+        previous?.swept === true ||
+        (await pruneMatrixStateChunks(store, current.keys, SYNC_CACHE_CHUNK_PREFIX, {
+          maxBatches: SYNC_CACHE_SWEEP_BATCHES,
+          createdBefore: Date.now() - SYNC_CACHE_SWEEP_MIN_AGE_MS,
+          shouldStop: params.shouldStopCleanup,
+        }));
+    } catch (error) {
+      LogService.warn("MatrixSyncCacheStore", "Failed to clean up old Matrix sync chunks:", error);
     }
   });
 }

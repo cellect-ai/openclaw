@@ -455,6 +455,7 @@ export class SqliteBackedMatrixSyncStore extends MemoryStore {
         storageRootDir: this.storageRootDir,
         payload,
         store,
+        shouldStopCleanup: () => this.frozen,
         ...(payload.cleanShutdown
           ? {
               beforeCleanPublish: async () => {

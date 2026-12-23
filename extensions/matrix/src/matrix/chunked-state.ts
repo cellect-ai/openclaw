@@ -129,28 +129,26 @@ export async function readMatrixStateChunks<T>(
   return chunks;
 }
 
-export async function writeMatrixStateChunks<T>(
-  store: Pick<PluginStateKeyedStore<T>, "register" | "entries" | "entriesInKeyRange" | "delete">,
+/** Store every chunk before the metadata that makes the generation current. */
+export async function publishMatrixStateChunks<T>(
+  store: Pick<PluginStateKeyedStore<T>, "register">,
   rows: {
     chunks: { key: string; value: T }[];
     meta: { key: string; value: T };
   },
-  chunkKeyPrefix: string,
-  previousChunkKeys?: readonly string[],
 ): Promise<void> {
   for (const row of rows.chunks) {
     await store.register(row.key, row.value);
   }
   await store.register(rows.meta.key, rows.meta.value);
-  if (previousChunkKeys) {
-    const nextChunkKeys = new Set(rows.chunks.map((row) => row.key));
-    for (const key of previousChunkKeys) {
-      if (!nextChunkKeys.has(key)) {
-        await store.delete(key);
-      }
-    }
-    return;
-  }
+}
+
+export async function writeMatrixStateChunks<T>(
+  store: Pick<PluginStateKeyedStore<T>, "register" | "entries" | "entriesInKeyRange" | "delete">,
+  rows: Parameters<typeof publishMatrixStateChunks<T>>[1],
+  chunkKeyPrefix: string,
+): Promise<void> {
+  await publishMatrixStateChunks(store, rows);
   await pruneMatrixStateChunks(
     store,
     rows.chunks.map((row) => row.key),
@@ -158,21 +156,34 @@ export async function writeMatrixStateChunks<T>(
   );
 }
 
-/** Returns false when maxBatches ended the scan before the last stale chunk. */
+/** Returns false when a limit, a stop or a recent chunk left stale rows behind. */
 export async function pruneMatrixStateChunks<T>(
   store: Pick<PluginStateKeyedStore<T>, "entries" | "entriesInKeyRange" | "delete">,
   retainedKeys: string[],
   chunkKeyPrefix: string,
-  maxBatches = Infinity,
+  options: { maxBatches?: number; createdBefore?: number; shouldStop?: () => boolean } = {},
 ): Promise<boolean> {
+  const { maxBatches = Infinity, createdBefore = Infinity, shouldStop } = options;
   const nextChunkKeys = new Set(retainedKeys);
-  if (!store.entriesInKeyRange) {
-    for (const { key } of await store.entries()) {
-      if (key.startsWith(chunkKeyPrefix) && !nextChunkKeys.has(key)) {
-        await store.delete(key);
+  let complete = true;
+  const deleteStale = async (rows: { key: string; createdAt: number }[]): Promise<boolean> => {
+    for (const { key, createdAt } of rows) {
+      if (!key.startsWith(chunkKeyPrefix) || nextChunkKeys.has(key)) {
+        continue;
       }
+      if (createdAt >= createdBefore) {
+        complete = false;
+        continue;
+      }
+      if (shouldStop?.()) {
+        return false;
+      }
+      await store.delete(key);
     }
     return true;
+  };
+  if (!store.entriesInKeyRange) {
+    return (await deleteStale(await store.entries())) && complete;
   }
   // Prefixes end in ASCII ":", so the next code unit bounds exactly their keys.
   const keyEndExclusive =
@@ -180,19 +191,20 @@ export async function pruneMatrixStateChunks<T>(
     String.fromCharCode(chunkKeyPrefix.charCodeAt(chunkKeyPrefix.length - 1) + 1);
   let lastKey: string | undefined;
   for (let batch = 0; batch < maxBatches; batch += 1) {
+    if (shouldStop?.()) {
+      return false;
+    }
     const rows = await store.entriesInKeyRange({
       keyStartInclusive: lastKey ?? chunkKeyPrefix,
       keyEndExclusive,
       limit: MATRIX_STATE_CHUNK_BATCH_ROWS,
       exclusiveStart: lastKey !== undefined,
     });
-    for (const { key } of rows) {
-      if (!nextChunkKeys.has(key)) {
-        await store.delete(key);
-      }
+    if (!(await deleteStale(rows))) {
+      return false;
     }
     if (rows.length < MATRIX_STATE_CHUNK_BATCH_ROWS) {
-      return true;
+      return complete;
     }
     lastKey = rows.at(-1)!.key;
   }

@@ -628,6 +628,99 @@ describe("SqliteBackedMatrixSyncStore", () => {
     });
   });
 
+  describe("orphan cleanup during shutdown", () => {
+    const orphanKeys = () => {
+      const { db } = openOpenClawStateDatabase({ env: cacheOptions().env });
+      return db
+        .prepare(
+          "SELECT entry_key FROM plugin_state_entries WHERE entry_key LIKE 'current:sync:orphan:%'",
+        )
+        .all();
+    };
+    const seedOrphans = () => {
+      const { db } = openOpenClawStateDatabase({ env: cacheOptions().env });
+      const insert = db.prepare(
+        "INSERT INTO plugin_state_entries (plugin_id, namespace, entry_key, value_json, created_at, expires_at) VALUES ('matrix', 'sync-cache', ?, ?, 1, NULL)",
+      );
+      for (let index = 0; index < 40; index += 1) {
+        insert.run(
+          `current:sync:orphan:${index}`,
+          JSON.stringify({ kind: "sync-chunk", index, data: "stale" }),
+        );
+      }
+    };
+    const interceptChunkDeletes = (beforeDelete: (key: string) => void) => {
+      const runtime = getMatrixRuntime();
+      const openKeyedStore = runtime.state.openKeyedStoreV2.bind(runtime.state);
+      vi.spyOn(runtime.state, "openKeyedStoreV2").mockImplementation((options) => {
+        const store = openKeyedStore(options);
+        return {
+          ...store,
+          delete: async (key, opts) => {
+            if (key.startsWith("current:sync:")) {
+              beforeDelete(key);
+            }
+            return store.delete(key, opts);
+          },
+        };
+      });
+    };
+    const expectCleanRestore = async (store: SqliteBackedMatrixSyncStore, token: string) => {
+      store.markCleanShutdown(operation);
+      await store.flush();
+      const successor = await SqliteBackedMatrixSyncStore.create(storage.root, identity);
+      expect(successor.getSyncToken()).toBe(token);
+      expect(successor.getCheckpointStatus().restored).toMatchObject({
+        requestId: operation.requestId,
+      });
+    };
+
+    it("stops a running sweep as soon as the store freezes", async () => {
+      seedOrphans();
+      let freezing: Promise<void> | undefined;
+      const deleted: string[] = [];
+      interceptChunkDeletes((key) => {
+        deleted.push(key);
+        freezing ??= store.freezeSyncCursorPersistence();
+      });
+      const store = await SqliteBackedMatrixSyncStore.create(storage.root, identity);
+      await store.setSyncData(createSyncResponse("swept-cursor"));
+      await store.flush();
+      expect(freezing).toBeDefined();
+      await freezing;
+
+      expect(deleted).toHaveLength(1);
+      expect(orphanKeys()).toHaveLength(39);
+      await expectCleanRestore(store, "swept-cursor");
+    });
+
+    it("keeps a saved snapshot and its checkpoint when cleanup fails, then retries", async () => {
+      seedOrphans();
+      let failing = false;
+      interceptChunkDeletes(() => {
+        if (failing) {
+          throw new Error("cleanup unavailable");
+        }
+      });
+      const store = await SqliteBackedMatrixSyncStore.create(storage.root, identity);
+      failing = true;
+      await store.setSyncData(createSyncResponse("sweep-failed"));
+      await expect(store.flush()).resolves.toBeUndefined();
+      expect(orphanKeys()).toHaveLength(40);
+
+      failing = false;
+      await store.setSyncData(createSyncResponse("sweep-retried"));
+      await store.flush();
+      expect(orphanKeys()).toHaveLength(0);
+
+      // Deleting the previous generation is cleanup too.
+      failing = true;
+      await store.setSyncData(createSyncResponse("previous-delete-failed"));
+      await store.freezeSyncCursorPersistence();
+      await expectCleanRestore(store, "previous-delete-failed");
+    });
+  });
+
   const operation = {
     requestId: "release-1",
     suspensionId: "suspend-1",
