@@ -6,6 +6,7 @@ import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { sha256Hex as digestText } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { asSafeIntegerInRange } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
+import { isTruthyEnvValue } from "openclaw/plugin-sdk/runtime-env";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   chunkMatrixStateJson,
@@ -25,8 +26,10 @@ const SYNC_CACHE_CHUNK_PREFIX = "current:sync:";
 // JSON is escaped once more in the row; 256KB remains below the 1MiB value limit.
 const SYNC_CACHE_CHUNK_BYTES = 256_000;
 
-// Earlier releases could leave gigabytes of orphaned chunks. Sweep a bounded
-// slice per persist so shutdown never waits for the whole backlog.
+// Earlier releases could leave gigabytes of orphaned chunks. Deleting them is an
+// operator decision, so the sweep is opt-in; the row cap bounds them otherwise.
+const SYNC_CACHE_SWEEP_ENV = "OPENCLAW_MATRIX_SYNC_CACHE_SWEEP";
+// Sweep a bounded slice per persist so shutdown never waits for the whole backlog.
 const SYNC_CACHE_SWEEP_BATCHES = 32;
 // Chunks precede their metadata, so a recent unknown chunk may belong to another
 // process that is still publishing.
@@ -352,7 +355,8 @@ export async function writeMatrixSyncCacheStateToStore(params: {
   const resolvedRoot = path.resolve(storageRootDir);
   const rows = buildSyncCacheRows(payload);
   return syncCacheOperations.enqueue(resolvedRoot, async () => {
-    // A failed write forgets the previous generation, so a later sweep finds it.
+    // A failed write forgets the previous generation, so only a sweep or the row
+    // cap removes it.
     const previous = syncCacheChunks.get(resolvedRoot);
     syncCacheChunks.delete(resolvedRoot);
     // Publish the snapshot unclean first. Its chunks and token-storage ownership
@@ -370,7 +374,7 @@ export async function writeMatrixSyncCacheStateToStore(params: {
         throw new Error("Matrix checkpoint generation changed before clean publication");
       }
       await store.register(rows.meta.key, rows.meta.value);
-      // Shutdown is time-limited; the next process sweeps what remains.
+      // Shutdown is time-limited, so cleanup never runs here.
       return;
     }
     // The snapshot is durable. Cleanup is retried by later persists and must
@@ -385,6 +389,9 @@ export async function writeMatrixSyncCacheStateToStore(params: {
         if (!currentKeys.has(key)) {
           await store.delete(key);
         }
+      }
+      if (!isTruthyEnvValue(process.env[SYNC_CACHE_SWEEP_ENV])) {
+        return;
       }
       current.swept =
         previous?.swept === true ||

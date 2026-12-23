@@ -12,7 +12,7 @@ import {
   createPluginStateSyncKeyedStoreForTests,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getMatrixRuntime } from "../../runtime.js";
 import { MatrixClient } from "../sdk.js";
 import { SqliteBackedMatrixSyncStore } from "./file-sync-store.js";
@@ -37,6 +37,10 @@ function createSyncResponse(nextBatch: string): ISyncResponse {
   ]);
 }
 describe("SqliteBackedMatrixSyncStore", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   const storage = useSyncStoreFixture("openclaw-matrix-sync-store-");
   const openStore = () => SqliteBackedMatrixSyncStore.create(storage.root);
   const cacheOptions = () => openMatrixSyncCacheStoreOptions(storage.root);
@@ -567,7 +571,54 @@ describe("SqliteBackedMatrixSyncStore", () => {
       expect(JSON.stringify(saved?.accountData).length).toBeGreaterThan(18_000_000);
     });
 
+    it("restores an exact checkpoint from a full namespace without sweeping it", async () => {
+      vi.stubEnv("OPENCLAW_MATRIX_SYNC_CACHE_SWEEP", undefined);
+      const { db } = openOpenClawStateDatabase({ env: cacheOptions().env });
+      const cap = cacheOptions().maxEntries;
+      db.prepare(
+        'WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < ?) INSERT INTO plugin_state_entries (plugin_id, namespace, entry_key, value_json, created_at, expires_at) SELECT \'matrix\', \'sync-cache\', \'current:sync:orphan:\' || i, \'{"kind":"sync-chunk","index":0,"data":"stale"}\', i + 1, NULL FROM n',
+      ).run(cap);
+      const orphans = () =>
+        storedChunkKeys()
+          .filter((key) => key.startsWith("current:sync:orphan:"))
+          .map((key) => Number(key.split(":").at(-1)))
+          .toSorted((a, b) => a - b);
+
+      const previous = await SqliteBackedMatrixSyncStore.create(storage.root, identity);
+      await previous.setSyncData(oversizedSync("first-cursor"));
+      await previous.flush();
+      const { chunkCount } = await readMeta();
+      expect(chunkCount).toBeGreaterThan(64);
+      // Only the row cap removes old rows, oldest first: one per inserted row.
+      expect(orphans()).toHaveLength(cap - chunkCount - 1);
+      expect(orphans()[0]).toBe(chunkCount + 1);
+
+      for (const token of ["second-cursor", "third-cursor", "fourth-cursor"]) {
+        await previous.setSyncData(createSyncResponse(token));
+        await previous.flush();
+      }
+      // Deleting its own previous generation leaves room for the next one.
+      const settled = orphans().length;
+      expect(settled).toBeGreaterThanOrEqual(cap - 2 * (chunkCount + 1));
+
+      await previous.freezeSyncCursorPersistence();
+      previous.markCleanShutdown(operation);
+      await previous.flush();
+      const successor = await SqliteBackedMatrixSyncStore.create(storage.root, identity);
+      expect(successor.getSyncToken()).toBe("fourth-cursor");
+      expect(successor.getCheckpointStatus().restored).toMatchObject({
+        requestId: operation.requestId,
+        suspensionId: operation.suspensionId,
+        predecessorProcessInstanceId: operation.processInstanceId,
+        storeId: previous.getCheckpointStatus().storeId,
+      });
+      const saved = await successor.getSavedSync();
+      expect(JSON.stringify(saved?.accountData).length).toBeGreaterThan(18_000_000);
+      expect(orphans()).toHaveLength(settled);
+    });
+
     it("recovers a namespace that failed persists already filled with orphans", async () => {
+      vi.stubEnv("OPENCLAW_MATRIX_SYNC_CACHE_SWEEP", "1");
       // Seed rows directly: like a replacement process, this one has never
       // written the namespace and does not know which chunks are orphaned.
       const { db } = openOpenClawStateDatabase({ env: cacheOptions().env });
@@ -643,6 +694,10 @@ describe("SqliteBackedMatrixSyncStore", () => {
   });
 
   describe("orphan cleanup during shutdown", () => {
+    beforeEach(() => {
+      vi.stubEnv("OPENCLAW_MATRIX_SYNC_CACHE_SWEEP", "1");
+    });
+
     const orphanKeys = () => {
       const { db } = openOpenClawStateDatabase({ env: cacheOptions().env });
       return db
