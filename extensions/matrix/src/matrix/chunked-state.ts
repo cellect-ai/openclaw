@@ -1,6 +1,10 @@
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
+// Rows hold up to 256 KB of JSON, so one batch stays well below the state worker's
+// 32 MiB read limit however large the namespace grows.
+const MATRIX_STATE_CHUNK_BATCH_ROWS = 32;
+
 export function chunkMatrixStateJson(
   value: string,
   maxBytes: number,
@@ -100,10 +104,14 @@ export async function readMatrixStateChunks<T>(
   keys: string[],
   kind: string,
 ): Promise<string[] | null> {
-  const records = await store.lookupMany?.(keys);
   const chunks: string[] = [];
+  let records: Awaited<ReturnType<NonNullable<typeof store.lookupMany>>> | undefined;
   for (let index = 0; index < keys.length; index += 1) {
-    const result = records?.[index];
+    const batchIndex = index % MATRIX_STATE_CHUNK_BATCH_ROWS;
+    if (batchIndex === 0) {
+      records = await store.lookupMany?.(keys.slice(index, index + MATRIX_STATE_CHUNK_BATCH_ROWS));
+    }
+    const result = records?.[batchIndex];
     if (result && !result.ok) {
       throw result.error;
     }
@@ -122,7 +130,7 @@ export async function readMatrixStateChunks<T>(
 }
 
 export async function writeMatrixStateChunks<T>(
-  store: Pick<PluginStateKeyedStore<T>, "register" | "entries" | "delete">,
+  store: Pick<PluginStateKeyedStore<T>, "register" | "entries" | "entriesInKeyRange" | "delete">,
   rows: {
     chunks: { key: string; value: T }[];
     meta: { key: string; value: T };
@@ -150,15 +158,43 @@ export async function writeMatrixStateChunks<T>(
   );
 }
 
+/** Returns false when maxBatches ended the scan before the last stale chunk. */
 export async function pruneMatrixStateChunks<T>(
-  store: Pick<PluginStateKeyedStore<T>, "entries" | "delete">,
+  store: Pick<PluginStateKeyedStore<T>, "entries" | "entriesInKeyRange" | "delete">,
   retainedKeys: string[],
   chunkKeyPrefix: string,
-): Promise<void> {
+  maxBatches = Infinity,
+): Promise<boolean> {
   const nextChunkKeys = new Set(retainedKeys);
-  for (const row of await store.entries()) {
-    if (row.key.startsWith(chunkKeyPrefix) && !nextChunkKeys.has(row.key)) {
-      await store.delete(row.key);
+  if (!store.entriesInKeyRange) {
+    for (const { key } of await store.entries()) {
+      if (key.startsWith(chunkKeyPrefix) && !nextChunkKeys.has(key)) {
+        await store.delete(key);
+      }
     }
+    return true;
   }
+  // Prefixes end in ASCII ":", so the next code unit bounds exactly their keys.
+  const keyEndExclusive =
+    chunkKeyPrefix.slice(0, -1) +
+    String.fromCharCode(chunkKeyPrefix.charCodeAt(chunkKeyPrefix.length - 1) + 1);
+  let lastKey: string | undefined;
+  for (let batch = 0; batch < maxBatches; batch += 1) {
+    const rows = await store.entriesInKeyRange({
+      keyStartInclusive: lastKey ?? chunkKeyPrefix,
+      keyEndExclusive,
+      limit: MATRIX_STATE_CHUNK_BATCH_ROWS,
+      exclusiveStart: lastKey !== undefined,
+    });
+    for (const { key } of rows) {
+      if (!nextChunkKeys.has(key)) {
+        await store.delete(key);
+      }
+    }
+    if (rows.length < MATRIX_STATE_CHUNK_BATCH_ROWS) {
+      return true;
+    }
+    lastKey = rows.at(-1)!.key;
+  }
+  return false;
 }

@@ -9,6 +9,7 @@ import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-run
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   chunkMatrixStateJson,
+  pruneMatrixStateChunks,
   readMatrixStateChunks,
   writeMatrixStateChunks,
 } from "../chunked-state.js";
@@ -22,6 +23,10 @@ const SYNC_CACHE_META_KEY = "current:meta";
 const SYNC_CACHE_CHUNK_PREFIX = "current:sync:";
 // JSON is escaped once more in the row; 256KB remains below the 1MiB value limit.
 const SYNC_CACHE_CHUNK_BYTES = 256_000;
+
+// Earlier releases could leave gigabytes of orphaned chunks. Sweep a bounded
+// slice per persist so shutdown never waits for the whole backlog.
+const SYNC_CACHE_SWEEP_BATCHES = 32;
 
 const syncCacheOperations = new KeyedAsyncQueue();
 
@@ -115,7 +120,7 @@ export type MatrixSyncCacheRecord = MatrixSyncCacheMeta | MatrixSyncCacheChunk;
 
 type MatrixSyncCacheAsyncStore = Pick<
   PluginStateKeyedStore<MatrixSyncCacheRecord>,
-  "delete" | "entries" | "lookup" | "lookupMany" | "register"
+  "delete" | "entries" | "entriesInKeyRange" | "lookup" | "lookupMany" | "register"
 >;
 
 function normalizeRoomsData(value: unknown): IRooms | null {
@@ -330,7 +335,7 @@ export async function hasMatrixSyncCacheStateInStore(params: {
   return Boolean((await readPersistedStoreFromStore(params))?.savedSync);
 }
 
-const lastSyncCacheChunkKeys = new Map<string, string[]>();
+const syncCacheChunks = new Map<string, { keys: string[]; swept: boolean }>();
 
 export async function writeMatrixSyncCacheStateToStore(params: {
   storageRootDir: string;
@@ -342,10 +347,12 @@ export async function writeMatrixSyncCacheStateToStore(params: {
   const resolvedRoot = path.resolve(storageRootDir);
   const rows = buildSyncCacheRows(payload);
   return syncCacheOperations.enqueue(resolvedRoot, async () => {
-    // After the first full prune cleans any crash-orphaned chunks, subsequent
-    // generations delete only the previous generation's exact keys instead of
-    // deserializing 2x tens of MB via store.entries().
-    const previousChunkKeys = lastSyncCacheChunkKeys.get(resolvedRoot);
+    // Delete the previous generation by exact key. Chunks this process did not
+    // write are swept separately, after the snapshot is durable. A failed write
+    // forgets both facts, so the next persist sweeps whatever it left behind.
+    const previous = syncCacheChunks.get(resolvedRoot);
+    syncCacheChunks.delete(resolvedRoot);
+    const chunkKeys = rows.chunks.map((row) => row.key);
     // Publish the snapshot unclean first. Its chunks and token-storage ownership
     // must both settle before this same generation can become shutdown evidence.
     await writeMatrixStateChunks(
@@ -358,19 +365,24 @@ export async function writeMatrixSyncCacheStateToStore(params: {
         },
       },
       SYNC_CACHE_CHUNK_PREFIX,
-      previousChunkKeys,
+      previous?.keys ?? [],
     );
-    lastSyncCacheChunkKeys.set(
-      resolvedRoot,
-      rows.chunks.map((row) => row.key),
-    );
+    const current = { keys: chunkKeys, swept: previous?.swept === true };
+    syncCacheChunks.set(resolvedRoot, current);
     if (payload.cleanShutdown) {
       await params.beforeCleanPublish?.();
-      const current = await store.lookup(rows.meta.key);
-      if (!isSyncCacheMeta(current) || current.generation !== rows.meta.value.generation) {
+      const published = await store.lookup(rows.meta.key);
+      if (!isSyncCacheMeta(published) || published.generation !== rows.meta.value.generation) {
         throw new Error("Matrix checkpoint generation changed before clean publication");
       }
       await store.register(rows.meta.key, rows.meta.value);
+    } else if (!current.swept) {
+      current.swept = await pruneMatrixStateChunks(
+        store,
+        chunkKeys,
+        SYNC_CACHE_CHUNK_PREFIX,
+        SYNC_CACHE_SWEEP_BATCHES,
+      );
     }
   });
 }
@@ -390,13 +402,9 @@ export async function deleteMatrixSyncCacheStateFromStore(params: {
   const { storageRootDir, store } = params;
   const resolvedRoot = path.resolve(storageRootDir);
   return syncCacheOperations.enqueue(resolvedRoot, async () => {
-    lastSyncCacheChunkKeys.delete(resolvedRoot);
+    syncCacheChunks.delete(resolvedRoot);
     await store.delete(SYNC_CACHE_META_KEY);
-    for (const row of await store.entries()) {
-      if (row.key.startsWith(SYNC_CACHE_CHUNK_PREFIX)) {
-        await store.delete(row.key);
-      }
-    }
+    await pruneMatrixStateChunks(store, [], SYNC_CACHE_CHUNK_PREFIX);
     await fs.rm(resolveLegacySyncCachePath(storageRootDir), { force: true }).catch(() => undefined);
   });
 }

@@ -1,4 +1,7 @@
-import { createPluginStateSyncKeyedStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import {
+  createPluginStateKeyedStoreV2ForTests,
+  createPluginStateSyncKeyedStoreForTests,
+} from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { expect, it, vi } from "vitest";
 import {
@@ -67,4 +70,35 @@ it("keeps a committed snapshot across equal flushes and publishes only changed s
   await sqlite.delete(missing!.key);
   await flush(true);
   await expect(read()).resolves.toMatchObject({ savedSync, cleanShutdown: true });
+});
+
+it("publishes a clean checkpoint without waiting for the orphan sweep", async () => {
+  const store = createPluginStateKeyedStoreV2ForTests<MatrixSyncCacheRecord>(
+    "matrix",
+    openMatrixSyncCacheStoreOptions(fixture.root),
+    { assertCurrent() {} },
+  );
+  await store.register("current:sync:orphan:0", { kind: "sync-chunk", index: 0, data: "stale" });
+  const entriesInKeyRange = vi.fn(store.entriesInKeyRange);
+  const savedSync: NonNullable<PersistedMatrixSyncStore["savedSync"]> = {
+    nextBatch: "shutdown-token",
+    roomsData: { join: {}, invite: {}, leave: {}, knock: {} },
+    accountData: [],
+  };
+  const flush = (cleanShutdown: boolean) =>
+    writeMatrixSyncCacheStateToStore({
+      storageRootDir: fixture.root,
+      store: { ...store, entriesInKeyRange },
+      payload: { version: MATRIX_SYNC_CACHE_VERSION, savedSync, cleanShutdown },
+    });
+
+  await flush(true);
+  expect(entriesInKeyRange).not.toHaveBeenCalled();
+  await expect(
+    readPersistedStoreFromStore({ storageRootDir: fixture.root, store }),
+  ).resolves.toMatchObject({ savedSync, cleanShutdown: true });
+
+  await flush(false);
+  await expect(store.lookup("current:sync:orphan:0")).resolves.toBeUndefined();
+  await expect(store.count()).resolves.toBe(2);
 });

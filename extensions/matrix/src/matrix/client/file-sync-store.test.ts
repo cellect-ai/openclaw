@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
 import { ClientEvent, createClient, type ISyncResponse } from "matrix-js-sdk/lib/matrix.js";
 import { RustCrypto } from "matrix-js-sdk/lib/rust-crypto/rust-crypto.js";
@@ -510,6 +511,121 @@ describe("SqliteBackedMatrixSyncStore", () => {
     ).entries();
     const replacedMeta = replacedRows.find((row) => row.key === "current:meta")?.value;
     expect(replacedRows).toHaveLength((replacedMeta as { chunkCount: number }).chunkCount + 1);
+  });
+
+  describe("state beyond the worker read limit", () => {
+    // The state worker refuses a namespace listing above 32 MiB, counting two
+    // bytes per stored byte. One 18 MB generation is already past that.
+    const oversizedSync = (token: string) => {
+      const response = createSyncResponse(token);
+      response.account_data.events.push({
+        type: "com.openclaw.large",
+        content: { value: "x".repeat(18_000_000) },
+      });
+      return response;
+    };
+    const storedChunkKeys = () => {
+      const { db } = openOpenClawStateDatabase({ env: cacheOptions().env });
+      return db
+        .prepare(
+          "SELECT entry_key FROM plugin_state_entries WHERE namespace = 'sync-cache' AND entry_key LIKE 'current:sync:%'",
+        )
+        .all()
+        .map((row) => String(row.entry_key));
+    };
+    const readMeta = async () => {
+      const meta = await asyncCache().lookup("current:meta");
+      assert(meta?.kind === "meta");
+      return meta;
+    };
+
+    it("persists, reloads and restores a clean checkpoint", async () => {
+      const previous = await SqliteBackedMatrixSyncStore.create(storage.root, identity);
+      await previous.setSyncData(oversizedSync("first-cursor"));
+      await previous.flush();
+      await previous.setSyncData(createSyncResponse("second-cursor"));
+      await previous.flush();
+      expect(storedChunkKeys()).toHaveLength((await readMeta()).chunkCount);
+
+      const reloaded = await SqliteBackedMatrixSyncStore.create(storage.root, identity);
+      expect(reloaded.hasSavedSync()).toBe(true);
+      expect(reloaded.getSyncToken()).toBe("second-cursor");
+
+      await previous.freezeSyncCursorPersistence();
+      previous.markCleanShutdown(operation);
+      await previous.flush();
+      const successor = await SqliteBackedMatrixSyncStore.create(storage.root, identity);
+      expect(successor.getSyncToken()).toBe("second-cursor");
+      expect(successor.hasSavedSyncFromCleanShutdown()).toBe(true);
+      expect(successor.getCheckpointStatus().restored).toMatchObject({
+        requestId: operation.requestId,
+        suspensionId: operation.suspensionId,
+        predecessorProcessInstanceId: operation.processInstanceId,
+        storeId: previous.getCheckpointStatus().storeId,
+      });
+      const saved = await successor.getSavedSync();
+      expect(JSON.stringify(saved?.accountData).length).toBeGreaterThan(18_000_000);
+    });
+
+    it("recovers a namespace that failed persists already filled with orphans", async () => {
+      // Seed rows directly: like a replacement process, this one has never
+      // written the namespace and does not know which chunks are orphaned.
+      const { db } = openOpenClawStateDatabase({ env: cacheOptions().env });
+      const insert = db.prepare(
+        "INSERT INTO plugin_state_entries (plugin_id, namespace, entry_key, value_json, created_at, expires_at) VALUES ('matrix', 'sync-cache', ?, ?, 1, NULL)",
+      );
+      const syncJson = JSON.stringify({
+        nextBatch: "published-before-prune-failed",
+        accountData: [],
+        roomsData: { join: {}, invite: {}, leave: {}, knock: {} },
+      });
+      insert.run(
+        "current:sync:published:0",
+        JSON.stringify({ kind: "sync-chunk", index: 0, data: syncJson }),
+      );
+      insert.run(
+        "current:meta",
+        JSON.stringify({
+          kind: "meta",
+          version: 1,
+          generation: "published",
+          chunkCount: 1,
+          syncDigest: createHash("sha256").update(syncJson).digest("hex"),
+          cleanShutdown: false,
+          storeId: "store-before-upgrade",
+          identity,
+        }),
+      );
+      for (let index = 0; index < 80; index += 1) {
+        insert.run(
+          `current:sync:orphan${index % 4}:${index}`,
+          JSON.stringify({ kind: "sync-chunk", index, data: "x".repeat(256_000) }),
+        );
+      }
+
+      const upgraded = await SqliteBackedMatrixSyncStore.create(storage.root, identity);
+      expect(upgraded.hasSavedSync()).toBe(true);
+      expect(upgraded.getSyncToken()).toBe("published-before-prune-failed");
+      expect(upgraded.getCheckpointStatus()).toMatchObject({
+        storeId: "store-before-upgrade",
+        restored: null,
+      });
+
+      await upgraded.setSyncData(createSyncResponse("first-persist-on-fix"));
+      await upgraded.flush();
+      const { generation, chunkCount } = await readMeta();
+      const keys = storedChunkKeys();
+      expect(keys).toHaveLength(chunkCount);
+      expect(keys.every((key) => key.startsWith(`current:sync:${generation}:`))).toBe(true);
+
+      await upgraded.freezeSyncCursorPersistence();
+      upgraded.markCleanShutdown(operation);
+      await upgraded.flush();
+      const successor = await SqliteBackedMatrixSyncStore.create(storage.root, identity);
+      expect(successor.getCheckpointStatus().restored).toMatchObject({
+        requestId: operation.requestId,
+      });
+    });
   });
 
   const operation = {
