@@ -110,3 +110,37 @@ it("leaves chunks another process may still be publishing until they age out", a
   await flush();
   await expect(store.lookup("current:sync:unpublished:0")).resolves.toBeUndefined();
 });
+
+it("skips the sweep on a clean shutdown", async () => {
+  const store = createPluginStateKeyedStoreV2ForTests<MatrixSyncCacheRecord>(
+    "matrix",
+    openMatrixSyncCacheStoreOptions(fixture.root),
+    { assertCurrent() {} },
+  );
+  const entriesInKeyRange = vi.fn(store.entriesInKeyRange);
+  const deleteRow = vi.fn(store.delete);
+  const flush = (cleanShutdown: boolean) =>
+    writeMatrixSyncCacheStateToStore({
+      storageRootDir: fixture.root,
+      store: { ...store, entriesInKeyRange, delete: deleteRow },
+      payload: {
+        version: MATRIX_SYNC_CACHE_VERSION,
+        savedSync: {
+          nextBatch: "token",
+          roomsData: { join: {}, invite: {}, leave: {}, knock: {} },
+          accountData: [],
+        },
+        cleanShutdown,
+      },
+    });
+
+  await flush(true);
+  expect(entriesInKeyRange).not.toHaveBeenCalled();
+  expect(deleteRow).not.toHaveBeenCalled();
+  await expect(
+    readPersistedStoreFromStore({ storageRootDir: fixture.root, store }),
+  ).resolves.toMatchObject({ savedSync: { nextBatch: "token" }, cleanShutdown: true });
+
+  await flush(false);
+  expect(entriesInKeyRange).toHaveBeenCalled();
+});

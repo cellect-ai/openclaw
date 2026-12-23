@@ -628,6 +628,20 @@ describe("SqliteBackedMatrixSyncStore", () => {
     });
   });
 
+  it("keeps the snapshot when a later persist reuses the checkpoint generation", async () => {
+    const store = await SqliteBackedMatrixSyncStore.create(storage.root, identity);
+    await store.setSyncData(createSyncResponse("clean-cursor"));
+    store.markCleanShutdown(operation);
+    await store.flush();
+    await store.setSyncData(createSyncResponse("cursor-after-checkpoint"));
+    await store.flush();
+
+    const reloaded = await SqliteBackedMatrixSyncStore.create(storage.root, identity);
+    expect(reloaded.hasSavedSync()).toBe(true);
+    expect(reloaded.getSyncToken()).toBe("cursor-after-checkpoint");
+    expect(reloaded.getCheckpointStatus().restored).toBeNull();
+  });
+
   describe("orphan cleanup during shutdown", () => {
     const orphanKeys = () => {
       const { db } = openOpenClawStateDatabase({ env: cacheOptions().env });

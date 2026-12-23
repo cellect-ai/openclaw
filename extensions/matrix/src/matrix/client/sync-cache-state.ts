@@ -376,11 +376,15 @@ export async function writeMatrixSyncCacheStateToStore(params: {
     // The snapshot is durable. Cleanup is retried by later persists and must
     // neither fail this one nor hold up a shutdown that starts meanwhile.
     try {
+      const currentKeys = new Set(current.keys);
       for (const key of previous?.keys ?? []) {
         if (params.shouldStopCleanup?.()) {
           return;
         }
-        await store.delete(key);
+        // A persist after a checkpoint reuses its generation, and so its keys.
+        if (!currentKeys.has(key)) {
+          await store.delete(key);
+        }
       }
       current.swept =
         previous?.swept === true ||
