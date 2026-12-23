@@ -70,6 +70,11 @@ describe("personal review tools", () => {
       action: "archive",
       input: { task: "wilson-secondary-booking", fromRoom: "!other:example.test" },
     });
+    expect(handoff.description).toContain(
+      "conversations (other open private non-Main conversations)",
+    );
+    expect(handoff.description).toContain("running (true only when a run is actually active)");
+    expect(handoff.description).toContain("canArchiveFromDesk");
     expect(delegatedFetch.mock.calls[1]![2]).toBe("/api/shape/desk/archive");
     expect(JSON.parse(delegatedFetch.mock.calls[1]![3].body)).toEqual({
       input: {

@@ -168,11 +168,11 @@ export function createPersonalAgentTools(
     name: "desk_handoff",
     label: "Hand work to its own conversation",
     description:
-      "Start a new private conversation for long work, the same one the person's + button opens, and post the task there for their agent; list the tasks already handed off; or archive one of the person's own private non-Main conversations when done. Never use agent-deck or any other launcher.\n" +
+      "Start a new private conversation for long work, the same one the person's + button opens, and post the task there for their agent; list handed-off tasks and the person's other open private conversations with their live board state; or archive one of the person's own private non-Main conversations when done. Never use agent-deck or any other launcher.\n" +
       "start input: {task (stable key, 6-63 of a-z 0-9 -, e.g. wilson-secondary-booking), title (max 120, used only when the conversation is created), message (max 8000, self-contained: who, what, entities, amounts, dates, sources, what done looks like, what needs approval)}. " +
       "The same task key always reaches the same conversation: send a later instruction for that task with the same key and only the new instruction (if archived, use a fresh task key). It started only when the result has an eventId.\n" +
-      "list input: {}; returns each task's key, conversation title, status, last activity, archived flag and link.\n" +
-      "archive input: {task? (stable key), conversationId? (UUID)}; supply task or conversationId to archive that private non-Main conversation.\n" +
+      "list input: {}; returns tasks (handed-off conversations) and conversations (other open private non-Main conversations), each with title, lastActivityAt, running (true only when a run is actually active), lane, laneReason, disposition, pendingResponse, waitingOn, openItems, archived, canArchiveFromDesk, and url.\n" +
+      "archive input: {task? (stable key), conversationId? (UUID)}; supply task or conversationId to archive any sole-owner private non-Main conversation (canArchiveFromDesk: true).\n" +
       'Example: {"action":"start","input":{"task":"wilson-secondary-booking","title":"Wilson secondary booking","message":"Book the secondary ..."}}',
     parameters: Type.Object(
       {
