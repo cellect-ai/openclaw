@@ -127,4 +127,30 @@ describe("matrix group chat history", () => {
     expect(f.history(0)).toEqual(["pending msg"]);
     expect(f.history(1)).toEqual(["pending msg"]);
   });
+
+  it("skips dispatching silent Desk context notes even when mentioned, but keeps them in pending history", async () => {
+    const f = setup();
+    await f.receive({
+      type: "m.room.message",
+      sender: "@user:example.org",
+      event_id: "$silent-desk-note",
+      origin_server_ts: 1000,
+      content: {
+        msgtype: "m.text",
+        body: "Context note from Desk: waiting on Alek",
+        "m.mentions": { user_ids: ["@bot:example.org"] },
+        "com.cellect.origin": {
+          kind: "desk_handoff",
+          writtenBy: "agent",
+          deskConversationId: "desk-1",
+          operation: "desk-note-conv-1",
+          silent: true,
+        },
+      },
+    });
+    expect(f.finalizeInboundContext).not.toHaveBeenCalled();
+    await f.trigger("$next-human", "what is the latest?", 2000);
+    expect(f.finalizeInboundContext).toHaveBeenCalledTimes(1);
+    expect(f.history(0)).toEqual(["Context note from Desk: waiting on Alek"]);
+  });
 });

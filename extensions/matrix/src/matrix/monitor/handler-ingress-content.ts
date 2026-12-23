@@ -346,7 +346,14 @@ export async function resolveMatrixIngressContent(config: {
   });
   const { effectiveWasMentioned, shouldBypassMention } = mentionDecision;
   const canDetectMention = agentMentionRegexes.length > 0 || hasExplicitMention;
-  if (mentionDecision.shouldSkip) {
+  const cellectOrigin = (content as Record<string, unknown>)["com.cellect.origin"];
+  const isSilentContextNote =
+    Boolean(cellectOrigin) &&
+    typeof cellectOrigin === "object" &&
+    !Array.isArray(cellectOrigin) &&
+    (cellectOrigin as { silent?: unknown }).silent === true;
+  if (isSilentContextNote || mentionDecision.shouldSkip) {
+    const skipReason = isSilentContextNote ? "silent-context-note" : "no-mention";
     const pendingHistoryBody = preflightAudioTranscript
       ? formatAudioTranscriptForAgent(preflightAudioTranscript)
       : pendingHistoryText || pendingHistoryPollText;
@@ -371,7 +378,7 @@ export async function resolveMatrixIngressContent(config: {
     }
     logMatrixInboundRoute({
       outcome: "skip",
-      reason: "no-mention",
+      reason: skipReason,
       roomId,
       eventId: messageId,
       accountId,
@@ -382,7 +389,7 @@ export async function resolveMatrixIngressContent(config: {
       sessionThreadId: thread.threadId,
       mentioned: wasMentioned,
     });
-    logger.info("skipping room message", { roomId, reason: "no-mention" });
+    logger.info("skipping room message", { roomId, reason: skipReason });
     return undefined;
   }
   if (preflightAudioTranscript) {

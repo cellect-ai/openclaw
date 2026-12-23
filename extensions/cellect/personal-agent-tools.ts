@@ -168,15 +168,21 @@ export function createPersonalAgentTools(
     name: "desk_handoff",
     label: "Hand work to its own conversation",
     description:
-      "Start a new private conversation for long work, the same one the person's + button opens, and post the task there for their agent; list handed-off tasks and the person's other open private conversations with their live board state; or archive one of the person's own private non-Main conversations when done. Never use agent-deck or any other launcher.\n" +
-      "start input: {task (stable key, 6-63 of a-z 0-9 -, e.g. wilson-secondary-booking), title (max 120, used only when the conversation is created), message (max 8000, self-contained: who, what, entities, amounts, dates, sources, what done looks like, what needs approval)}. " +
-      "The same task key always reaches the same conversation: send a later instruction for that task with the same key and only the new instruction (if archived, use a fresh task key). It started only when the result has an eventId.\n" +
+      "Start a new private conversation for long work, steer an existing sole-owner private conversation, record a silent context note into one without waking its agent, list handed-off tasks and other open private conversations with live board state, or archive a sole-owner private non-Main conversation when done. Never use agent-deck or any other launcher.\n" +
+      "start input: {task? (stable key, 6-63 of a-z 0-9 -, e.g. wilson-secondary-booking), conversationId? (UUID of an existing sole-owner private non-Main conversation), title? (max 120, required only when creating a new task), message (max 8000, self-contained for a new task or the new direction for an existing one)}. " +
+      "Wakes the conversation's agent; the same task key always reaches the same conversation (if archived, use a fresh task key). It posted only when the result has an eventId.\n" +
+      "note input: {task? (stable key), conversationId? (UUID), message (max 8000)}; appends a silent Desk context update to an existing sole-owner private non-Main conversation (canArchiveFromDesk: true) so its transcript and board summary stay current without waking its agent.\n" +
       "list input: {}; returns tasks (handed-off conversations) and conversations (other open private non-Main conversations), each with title, lastActivityAt, running (true only when a run is actually active), lane, laneReason, disposition, pendingResponse, waitingOn, openItems, archived, canArchiveFromDesk, and url.\n" +
       "archive input: {task? (stable key), conversationId? (UUID)}; supply task or conversationId to archive any sole-owner private non-Main conversation (canArchiveFromDesk: true).\n" +
       'Example: {"action":"start","input":{"task":"wilson-secondary-booking","title":"Wilson secondary booking","message":"Book the secondary ..."}}',
     parameters: Type.Object(
       {
-        action: Type.Union([Type.Literal("start"), Type.Literal("list"), Type.Literal("archive")]),
+        action: Type.Union([
+          Type.Literal("start"),
+          Type.Literal("note"),
+          Type.Literal("list"),
+          Type.Literal("archive"),
+        ]),
         input: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
       },
       { additionalProperties: false },
@@ -186,24 +192,28 @@ export function createPersonalAgentTools(
       if (value.action === "list") {
         return send("desk/tasks", {});
       }
-      // A scheduled review reports handed-off work; only the person's own instruction starts or archives one.
+      // A scheduled review reports handed-off work; only the person's own instruction starts, notes, or archives one.
       if (
-        (value.action !== "start" && value.action !== "archive") ||
+        (value.action !== "start" && value.action !== "note" && value.action !== "archive") ||
         reviewToolAttestation(context)
       ) {
         throw new Error(
-          "Starting or archiving a conversation requires the person's instruction in their own Desk",
+          "Starting, updating, or archiving a conversation requires the person's instruction in their own Desk",
         );
       }
       // Fi admits only the person's own Desk; the room comes from this turn, never from the model.
       const fromRoom = mailItemsPrivateRoomId(context, admin);
       if (!fromRoom) {
         throw new Error(
-          "Starting or archiving a conversation requires the person's instruction in their own Desk",
+          "Starting, updating, or archiving a conversation requires the person's instruction in their own Desk",
         );
       }
-      return send(value.action === "archive" ? "desk/archive" : "desk/handoff", {
+      if (value.action === "archive") {
+        return send("desk/archive", { ...value.input, fromRoom });
+      }
+      return send("desk/handoff", {
         ...value.input,
+        ...(value.action === "note" ? { notify: false } : {}),
         fromRoom,
       });
     },

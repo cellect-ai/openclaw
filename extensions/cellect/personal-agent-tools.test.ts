@@ -83,11 +83,35 @@ describe("personal review tools", () => {
         actor: "owner@example.test",
       },
     });
+    await handoff.execute("4", {
+      action: "note",
+      input: {
+        conversationId: "00000000-0000-4000-8000-000000000077",
+        message: "Waiting on Alek.",
+        fromRoom: "!other:example.test",
+      },
+    });
+    expect(delegatedFetch.mock.calls[2]![2]).toBe("/api/shape/desk/handoff");
+    expect(JSON.parse(delegatedFetch.mock.calls[2]![3].body)).toEqual({
+      input: {
+        conversationId: "00000000-0000-4000-8000-000000000077",
+        message: "Waiting on Alek.",
+        notify: false,
+        fromRoom: "!main:example.test",
+        actor: "owner@example.test",
+      },
+    });
   });
-  it("lets a scheduled review list handed-off tasks but never start or archive one", async () => {
+  it("lets a scheduled review list handed-off tasks but never start, note, or archive one", async () => {
     const handoff = tool("desk_handoff");
     await expect(
       handoff.execute("1", { action: "start", input: { task: "wilson-secondary-booking" } }),
+    ).rejects.toThrow("requires the person's instruction");
+    await expect(
+      handoff.execute("1a", {
+        action: "note",
+        input: { conversationId: "00000000-0000-4000-8000-000000000077", message: "Context" },
+      }),
     ).rejects.toThrow("requires the person's instruction");
     await expect(
       handoff.execute("1b", { action: "archive", input: { task: "wilson-secondary-booking" } }),
