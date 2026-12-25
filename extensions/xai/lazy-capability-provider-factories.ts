@@ -11,6 +11,7 @@ import type { RealtimeVoiceProviderPlugin } from "openclaw/plugin-sdk/realtime-v
 import type { SpeechProviderPlugin } from "openclaw/plugin-sdk/speech";
 import type { VideoGenerationProvider } from "openclaw/plugin-sdk/video-generation";
 import {
+  createLiteLlmRealtimeVoiceProviderMetadata,
   createXaiImageGenerationProviderMetadata,
   createXaiMediaUnderstandingProviderMetadata,
   createXaiRealtimeTranscriptionProviderMetadata,
@@ -19,7 +20,11 @@ import {
   normalizeXaiRealtimeTranscriptionProviderConfig,
   resolveXaiTranscriptionLocality,
 } from "./capability-provider-metadata-factory.js";
-import { createLazyXaiRealtimeVoiceBridge } from "./realtime-voice-lazy.js";
+import { attachLiteLlmRealtimeVoiceCapabilities } from "./realtime-voice-capabilities.js";
+import {
+  createLazyLiteLlmRealtimeVoiceBridge,
+  createLazyXaiRealtimeVoiceBridge,
+} from "./realtime-voice-lazy.js";
 import { createXaiSpeechProviderMetadata } from "./speech-provider-metadata-factory.js";
 
 const MAX_LAZY_REALTIME_TRANSCRIPTION_AUDIO_BYTES = 2 * 1024 * 1024;
@@ -218,4 +223,16 @@ export function createLazyXaiRealtimeVoiceProvider(
     ...createXaiRealtimeVoiceProviderMetadata(context),
     createBridge: createLazyXaiRealtimeVoiceBridge,
   };
+}
+
+export function createLazyLiteLlmRealtimeVoiceProvider(
+  context: Pick<
+    PluginCapabilityCatalogHostContext,
+    "isProviderAuthProfileConfigured" | "isProviderAuthProfileConfiguredAsync" | "resolveAgentDir"
+  >,
+): RealtimeVoiceProviderPlugin {
+  return attachLiteLlmRealtimeVoiceCapabilities({
+    ...createLiteLlmRealtimeVoiceProviderMetadata(context),
+    createBridge: createLazyLiteLlmRealtimeVoiceBridge,
+  });
 }

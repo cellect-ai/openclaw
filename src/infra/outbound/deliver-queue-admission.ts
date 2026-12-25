@@ -13,6 +13,7 @@ import { resolveConversationDeliveryScope } from "./delivery-completion.js";
 import { releaseSpoolArtifacts, stageQueuePayloadMedia } from "./delivery-queue-media-spool.js";
 import { cancelDeliveryQueueMediaRetention } from "./delivery-queue-media-staging.js";
 import { projectQueuedDeliveryOptions } from "./delivery-queue-projection.js";
+import { assertDeliveryPublicationOwner } from "./delivery-queue-publication-owner.js";
 import {
   loadPendingDelivery,
   type QueuedDelivery,
@@ -33,6 +34,7 @@ export function restoreQueuedDeliveryCustody(
   params: InternalDeliverOutboundPayloadsParams,
   entry: QueuedDelivery,
 ): InternalDeliverOutboundPayloadsParams {
+  assertDeliveryPublicationOwner(entry);
   const {
     id: _id,
     enqueuedAt: _enqueuedAt,
@@ -145,6 +147,7 @@ export async function stageAndEnqueueOutboundDelivery(
       queuePolicy,
       requireUnknownSendReconciliation: params.requireUnknownSendReconciliation,
       retryAmbiguousFinalText: params.retryAmbiguousFinalText,
+      recoveryPolicy: params.recoveryPolicy,
       ...(params.reusePendingDeliveryIntent ? { requiresProducerClaim: true } : {}),
       ...(initialProducerClaim ? { initialProducerClaim } : {}),
       preparedBatch: queuedPreparedBatch,

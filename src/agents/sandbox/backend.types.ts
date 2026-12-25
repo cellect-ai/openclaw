@@ -28,6 +28,8 @@ export type CreateSandboxBackendParams = {
   registeredRuntimeIds?: readonly string[];
   runtimeId?: string;
   assertRuntimeCurrent?: () => void;
+  /** Preparation-only configuration fence; existing tool handles keep their admitted generation. */
+  assertProvisionCurrent?: () => void;
   workspaceDir: string;
   workspaceSource?: "managed-worktree";
   agentWorkspaceDir: string;

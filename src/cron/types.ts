@@ -400,6 +400,8 @@ export type CronToolsAllowProvenance =
     ));
 
 export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource"> & {
+  /** Doctor-only legacy producer marker; preserves explicit-only finals, never grants authority. */
+  legacyHeartbeatReplyPolicy?: true;
   openClawIdSuspension?: import("../gateway/openclaw-id/schedule-lineage.js").ScheduleLineage & {
     wasEnabled: boolean;
   };

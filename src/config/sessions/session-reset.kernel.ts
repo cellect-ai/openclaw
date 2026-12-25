@@ -1,6 +1,7 @@
 import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import { deferOpenClawAgentPostCommitPublication } from "../../state/openclaw-agent-db.js";
+import { assertNoPendingFinalProjectionDebt } from "./pending-final-delivery-receipt.js";
 import {
   assertLifecycleTargetSnapshotUnchanged,
   sqliteSessionEntriesEqual,
@@ -23,6 +24,7 @@ export function applySessionResetInDatabase(
   const snapshot = readLifecycleTargetSnapshot(database, input.target);
   assertLifecycleTargetSnapshotUnchanged(input.prepared, snapshot, "reset");
   const current = snapshot[0];
+  assertNoPendingFinalProjectionDebt(current?.entry);
   const replaced = !sqliteSessionEntriesEqual(current?.entry, input.nextEntry);
   const progressCardReset = Boolean(
     input.resetBoundary &&

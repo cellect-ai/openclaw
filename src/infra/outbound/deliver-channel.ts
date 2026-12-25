@@ -386,7 +386,7 @@ function createPluginHandler(
         })
       : outbound?.presentationCapabilities,
     renderPresentation: outbound?.renderPresentation
-      ? async (payload, sourcePresentation) => {
+      ? async (payload, sourcePresentation, fallbackText) => {
           const presentation = payload.presentation;
           if (!presentation) {
             return payload;
@@ -405,6 +405,7 @@ function createPluginHandler(
             payload,
             presentation,
             sourcePresentation,
+            fallbackText,
             ctx,
           });
         }

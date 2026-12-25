@@ -9,6 +9,10 @@ import {
 } from "../../infra/agent-run-registry.js";
 import { notifyGatewayWorkMetricsChanged } from "../../infra/gateway-work-metrics-events.js";
 import {
+  matchesVerifiedRunStopActor,
+  type VerifiedRunStopActor,
+} from "../../infra/run-stop-actor.js";
+import {
   isDiagnosticEmbeddedRunOwnerClosed,
   markDiagnosticEmbeddedRunEnded,
   markDiagnosticEmbeddedRunStarted,
@@ -17,8 +21,8 @@ import {
 import { diagnosticLogger as diag, logSessionStateChange } from "../../logging/diagnostic.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import type {
-  SessionControllerEntry,
   ReplyBackendHandle,
+  SessionControllerEntry,
 } from "../../sessions/session-controller.contracts.js";
 import {
   abortActiveReplyRuns,
@@ -64,15 +68,15 @@ import {
   ACTIVE_EMBEDDED_RUNS_BY_RUN_ID,
   ACTIVE_EMBEDDED_RUNS_BY_FILE,
   ACTIVE_EMBEDDED_RUN_PROMPTS,
-  ABANDONED_EMBEDDED_RUNS,
   EMBEDDED_RUN_COMPLETION_CLAIMS,
   EMBEDDED_RUN_FORCED_TERMINAL_SETTLEMENTS,
-  type AbandonedEmbeddedRun,
   type EmbeddedAgentQueueHandle,
   type EmbeddedRunCompletionClaim,
   type EmbeddedRunCompletionRegistration,
   type ActiveEmbeddedRunAttachment,
   type EmbeddedRunRegistration,
+  ABANDONED_EMBEDDED_RUNS,
+  type AbandonedEmbeddedRun,
 } from "./run-state.js";
 import { isEmbeddedRunHandleAbortable, isEmbeddedRunHandleInProgress } from "./runs.probes.js";
 import { normalizeSessionFileRegistryKey } from "./runs.session-index.js";
@@ -82,6 +86,7 @@ export type { EmbeddedAgentQueueHandle, EmbeddedAgentQueueMessageOptions } from 
 export { claimPendingEmbeddedAgentQuestionAnswer } from "./runs.question-answer.js";
 
 type AbandonmentOwner = SessionControllerEntry | string;
+
 type AbandonmentQuery = {
   sessionId?: string;
   sessionKey?: string;
@@ -414,8 +419,8 @@ export type ActiveEmbeddedRunOwner = {
   sessionKey?: string;
   agentId?: string;
   startedAtMs?: number;
-  abort: () => boolean;
-  stop: () => "aborted" | "finalizing" | "unchanged";
+  abort: (stopActor?: VerifiedRunStopActor) => boolean;
+  stop: (stopActor?: VerifiedRunStopActor) => "aborted" | "finalizing" | "unchanged";
   waitForSettlement: () => Promise<void>;
 };
 
@@ -427,7 +432,7 @@ function projectActiveEmbeddedRunOwner(
   if (!runId || !isEmbeddedRunHandleInProgress(handle)) {
     return undefined;
   }
-  const stop = (): "aborted" | "finalizing" | "unchanged" => {
+  const stop = (stopActor?: VerifiedRunStopActor): "aborted" | "finalizing" | "unchanged" => {
     if (
       (registration.operation
         ? getControllerEmbeddedAttachment(registration.operation) !== registration
@@ -441,15 +446,24 @@ function projectActiveEmbeddedRunOwner(
       return "finalizing";
     }
     try {
+      const actor = matchesVerifiedRunStopActor(stopActor, {
+        sessionKey: registration.sessionKey,
+        agentId:
+          registration.agentId ??
+          getAgentRunContext(runId)?.agentId ??
+          parseAgentSessionKey(registration.sessionKey ?? "")?.agentId,
+      })
+        ? stopActor
+        : undefined;
       if (registration.operation) {
-        if (!registration.operation.abortByUser()) {
+        if (!registration.operation.abortByUser(actor)) {
           return "unchanged";
         }
       } else if (handle.cancel) {
-        handle.cancel("user_abort");
-      } else {
-        handle.abort();
-      }
+        if (actor) handle.cancel("user_abort", actor);
+        else handle.cancel("user_abort"); // no verified actor: keep the stock call shape
+      } else if (actor) handle.abort(undefined, actor);
+      else handle.abort();
       revokeCompletionClaim(
         registration.sessionId,
         runId,
@@ -470,7 +484,7 @@ function projectActiveEmbeddedRunOwner(
     ...(handle.startedAtMs === undefined ? {} : { startedAtMs: handle.startedAtMs }),
     waitForSettlement: () => waitForEmbeddedRunOwnerSettlement(registration),
     stop,
-    abort: () => stop() === "aborted",
+    abort: (actor) => stop(actor) === "aborted",
   };
 }
 

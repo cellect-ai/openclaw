@@ -12,6 +12,7 @@ import { type ChannelId, listChannelPlugins } from "../channels/plugins/index.js
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { closeSessionTranscriptReconcileWorkerPool } from "../config/sessions/session-transcript-reconcile-pool.js";
 import { createInternalHookEvent, triggerInternalHook } from "../hooks/internal-hooks.js";
+import { drainRequiredAgentRunPersistence } from "../infra/agent-events.js";
 import { formatErrorMessage, hasErrnoCode } from "../infra/errors.js";
 import { heartbeatNotifications } from "../infra/heartbeat-events.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -589,6 +590,10 @@ async function closeGatewayResources(
                   "process-supervisor",
                   () => shutdownProcessSupervisor().catch((error: unknown) => ({ error })),
                   GRACEFUL_CANCEL_TIMEOUT_MS + 1_000,
+                );
+                await measureCloseStep(
+                  "required-agent-run-persistence",
+                  drainRequiredAgentRunPersistence,
                 );
                 await measureCloseStep("agent-databases", closeOpenClawAgentDatabasesAsync);
                 if (supervisorFailure) {

@@ -5,6 +5,7 @@ import { findModelInCatalog, modelSupportsInput } from "../../agents/model-catal
 import { modelTransportRoutesMatch } from "../../agents/model-compat-catalog.js";
 import {
   modelFallbackOverrideFromAvailability,
+  resolveFormatFailureFallbackModels,
   resolveModelFallbackAvailability,
 } from "../../agents/model-selection-config.js";
 import { resolveScheduledToolPolicyContext } from "../../agents/scheduled-tool-policy.js";
@@ -53,14 +54,14 @@ export function resolveReplyScheduledToolPolicy(
   });
 }
 
-export function resolveModelSelectionFallbackPolicy(
+function buildModelFallbackAvailabilityParams(
   run: FollowupRun["run"],
   config: FollowupRun["run"]["config"] = run.config,
   selectionContext?: "chat",
 ) {
   const automation =
     run.scheduledAutomation?.job.payload.kind === "agentTurn" ? run.scheduledAutomation : undefined;
-  return resolveModelFallbackAvailability({
+  return {
     cfg: config,
     agentId: run.agentId,
     sessionKey: run.sessionKey,
@@ -84,21 +85,31 @@ export function resolveModelSelectionFallbackPolicy(
           hasAutoFallbackProvenance: run.hasAutoFallbackProvenance === true,
           subagentSpawnLineage: run.subagentSpawnLineage,
         }),
-  });
+  };
+}
+
+export function resolveModelSelectionFallbackPolicy(
+  run: FollowupRun["run"],
+  config: FollowupRun["run"]["config"] = run.config,
+  selectionContext?: "chat",
+) {
+  return resolveModelFallbackAvailability(
+    buildModelFallbackAvailabilityParams(run, config, selectionContext),
+  );
 }
 
 export function resolveModelFallbackOptions(
   run: FollowupRun["run"],
   config: FollowupRun["run"]["config"] = run.config,
 ) {
-  const modelFallbackAvailability = resolveModelSelectionFallbackPolicy(
-    run,
-    config,
+  const selectionContext =
     !isHostGeneratedInputProvenance(run.inputProvenance) &&
-      resolveReplyRunTrigger({ followupRun: { run } }) === "user"
+    resolveReplyRunTrigger({ followupRun: { run } }) === "user"
       ? "chat"
-      : undefined,
-  );
+      : undefined;
+  const availabilityParams = buildModelFallbackAvailabilityParams(run, config, selectionContext);
+  const modelFallbackAvailability = resolveModelFallbackAvailability(availabilityParams);
+  const formatFailureFallbacks = resolveFormatFailureFallbackModels(availabilityParams);
   return {
     cfg: config,
     provider: run.provider,
@@ -109,6 +120,9 @@ export function resolveModelFallbackOptions(
     sessionKey: run.runtimePolicySessionKey ?? run.sessionKey,
     modelFallbackAvailability,
     fallbacksOverride: modelFallbackOverrideFromAvailability(modelFallbackAvailability),
+    ...(formatFailureFallbacks && formatFailureFallbacks.length > 0
+      ? { formatFailureFallbacks }
+      : {}),
   };
 }
 
@@ -123,6 +137,7 @@ export function buildRunEntrySelection(
     requestedRouteResolution: selection.requestedRouteResolution,
     agentDir: selection.agentDir,
     fallbacksOverride: selection.fallbacksOverride,
+    formatFailureFallbacks: selection.formatFailureFallbacks,
     cyberAccessProgram: run.cyberAccessProgram,
     userLockedAuthProfileId: run.authProfileIdSource === "user" ? run.authProfileId : undefined,
   };

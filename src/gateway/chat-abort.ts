@@ -19,6 +19,11 @@ import {
   releaseAgentRunDelegatedAuthority,
   type AgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
+import {
+  isPersonRunStopReason,
+  matchesVerifiedRunStopActor,
+  type VerifiedRunStopActor,
+} from "../infra/run-stop-actor.js";
 import { isIncognitoDiagnosticSession } from "../logging/diagnostic-session-state.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
@@ -81,6 +86,7 @@ import {
   resolveSessionSubscriptionKey,
   resolveSessionSubscriptionKeys,
 } from "./session-subscription-keys.js";
+import type { WebchatCompletionDeliveryState } from "./webchat-completion-delivery.js";
 
 export { resolveAgentRunExpiresAtMs, resolveChatRunExpiresAtMs } from "./chat-run-deadline.js";
 
@@ -120,14 +126,21 @@ export function resolveChatAbortStopReason(signal: AbortSignal): string {
 export function createChatAbortSignalReason(
   stopReason: string | undefined,
   cause: ChatAbortDiagnosticReason,
+  stopActor?: VerifiedRunStopActor,
 ): Error {
   if (stopReason === "restart") {
     return createAgentRunRestartAbortError();
   }
   if (stopReason !== "timeout") {
-    return Object.assign(createAgentRunDirectAbortError(cause), {
-      gatewayStopReason: stopReason,
-    });
+    // A verified actor implies a person stop when the cause or reason allows it.
+    const effectiveActor =
+      stopActor && (cause === "user-stop" || isPersonRunStopReason(stopReason))
+        ? stopActor
+        : undefined;
+    return Object.assign(
+      createAgentRunDirectAbortError(cause, ...(effectiveActor ? [effectiveActor] : [])),
+      { gatewayStopReason: stopReason },
+    );
   }
   const reason = new Error("chat run timed out");
   reason.name = "TimeoutError";
@@ -161,6 +174,7 @@ export function registerChatAbortController(params: {
   timeoutMs: number;
   ownerConnId?: string;
   ownerDeviceId?: string;
+  webchatCompletionDelivery?: WebchatCompletionDeliveryState;
   providerId?: string;
   authProviderId?: string;
   controlUiVisible?: boolean;
@@ -195,6 +209,7 @@ export function registerChatAbortController(params: {
   }
   const adapter: RpcSourceAdapter = {
     authority: params.authority,
+    webchatCompletionDelivery: params.webchatCompletionDelivery,
     requester: { connectionId: params.ownerConnId, deviceId: params.ownerDeviceId },
     lifecycleGeneration: params.lifecycleGeneration ?? getAgentEventLifecycleGeneration(),
     operationalRunInstance: params.operationalRunInstance,
@@ -395,6 +410,7 @@ export function abortChatRunById(
   params: {
     runId: string;
     stopReason?: string;
+    stopActor?: VerifiedRunStopActor;
     diagnosticReason: ChatAbortDiagnosticReason;
     onAbortPrepared?: () => (() => void) | void;
     onAbortCommitted?: () => void;
@@ -414,6 +430,10 @@ export function abortChatRunById(
   }
   const identity = getRpcSourceIdentity(active);
   const { sessionKey } = identity;
+  const stopActor =
+    isPersonRunStopReason(stopReason) && matchesVerifiedRunStopActor(params.stopActor, identity)
+      ? Object.freeze({ ...params.stopActor })
+      : undefined;
   const executionStarted = isRpcSourceExecuting(active);
   const waitingForTurn =
     isRpcSourceWaitingForTurn(active) &&
@@ -438,6 +458,7 @@ export function abortChatRunById(
   const previousTerminalPending = active.adapter.projectSessionTerminalPending;
   const previous = {
     abortStopReason: active.adapter.abortStopReason,
+    stopActor: active.adapter.stopActor,
     abortDiagnosticReason: active.adapter.abortDiagnosticReason,
     projectSessionTerminalObservedAt: active.adapter.projectSessionTerminalObservedAt,
   };
@@ -453,6 +474,7 @@ export function abortChatRunById(
   if (stopReason) {
     active.adapter.abortStopReason = stopReason;
   }
+  active.adapter.stopActor = stopActor;
   active.adapter.abortDiagnosticReason = params.diagnosticReason;
   let revokeAbortPreparation: (() => void) | undefined;
   try {
@@ -482,7 +504,7 @@ export function abortChatRunById(
       ? params.cancel()
       : requestRpcSourceCancellation(
           active,
-          createChatAbortSignalReason(stopReason, params.diagnosticReason),
+          createChatAbortSignalReason(stopReason, params.diagnosticReason, stopActor),
           params.assertCurrent,
         );
   } catch (error) {
@@ -566,6 +588,7 @@ export function abortChatRunById(
       status: "cancelled",
       aborted: true,
       stopReason,
+      ...(stopActor ? { stopActor } : {}),
       ...(active.adapter.toolErrorSummary
         ? { toolErrorSummary: active.adapter.toolErrorSummary }
         : {}),

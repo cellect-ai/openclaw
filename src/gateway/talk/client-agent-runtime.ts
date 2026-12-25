@@ -51,7 +51,9 @@ export function createTalkClientAgentRuntime(params: {
   rawSourceRef?: string;
   getRegisteredSource?: () => RpcSourceRef | undefined;
   runAuthority?: TalkClientRunAuthority;
+  forwardOperatorAuthority?: boolean;
   assertCurrent?: () => void;
+  getAdditionalSystemPrompt?: () => string | undefined;
   bindOperationalRunInstance?: (instance: OperationalRunInstanceRef) => void;
   onSessionIdChanged?: (sessionId: string) => void;
   onCommandCompleted?: (instance: OperationalRunInstanceRef) => void;
@@ -187,7 +189,10 @@ export function createTalkClientAgentRuntime(params: {
                     workspaceDir: runParams.workspaceDir,
                     cwd: runParams.cwd,
                     lane: runParams.lane,
-                    extraSystemPrompt: runParams.extraSystemPrompt,
+                    extraSystemPrompt:
+                      [runParams.extraSystemPrompt, params.getAdditionalSystemPrompt?.()]
+                        .filter(Boolean)
+                        .join("\n\n") || undefined,
                     thinkingOnce: runParams.thinkLevel,
                     normalizeThinkingLevelOverride: runParams.thinkLevel !== undefined,
                     fastMode: runParams.fastMode,
@@ -206,7 +211,8 @@ export function createTalkClientAgentRuntime(params: {
                     runContext,
                     abortSignal: runParams.abortSignal,
                     operationalRunInstance,
-                    operatorAuthority: retained?.authority,
+                    operatorAuthority:
+                      params.forwardOperatorAuthority === false ? undefined : retained?.authority,
                     assertSourceCurrent: retained?.assertSourceCurrent,
                     onSessionIdChanged: (nextSessionId) => {
                       runParams.abortSignal?.throwIfAborted();

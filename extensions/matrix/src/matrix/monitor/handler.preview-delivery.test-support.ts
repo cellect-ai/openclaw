@@ -205,6 +205,7 @@ export function registerMatrixPreviewDeliveryTests(harness: PreviewDeliveryHarne
         currentId,
         text,
         expect.objectContaining({
+          includeMentions: false,
           extraContent: { [MATRIX_OPENCLAW_FINALIZED_PREVIEW_KEY]: true },
         }),
       );

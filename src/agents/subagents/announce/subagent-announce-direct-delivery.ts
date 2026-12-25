@@ -170,9 +170,39 @@ async function sendSubagentAnnounceDirectlyBound(
       params.targetRequesterSessionKey,
       requester,
     );
+    if (params.steerActiveRequester) {
+      const input = params.controllerInput;
+      const target = input?.target;
+      if (
+        !target ||
+        target.storeScope !== requester.storePath ||
+        target.physicalStorePath !== requester.physicalStorePath ||
+        target.sessionKey !== requester.canonicalKey ||
+        target.agentId !== requester.agentId ||
+        target.incarnation !== requesterSessionId
+      ) {
+        return { delivered: false, path: "none", reason: "source_owner_changed" };
+      }
+    }
     const requesterSessionBound =
       parentOnly || sourceToolId === "subagent_settle" || agentMediatedCompletion;
     if (requesterSessionBound && !requesterActivity.sessionId) {
+      return {
+        delivered: false,
+        path: "none",
+        reason: "completion_handoff_unavailable",
+        error: "completion requester session is unavailable",
+      };
+    }
+    const requesterIncarnationBound =
+      params.steerActiveRequester === true ||
+      (requesterSessionBound && params.completionRequesterSessionId !== undefined);
+    if (
+      requesterIncarnationBound &&
+      (!params.completionRequesterSessionId ||
+        requesterActivity.sessionId !== params.completionRequesterSessionId ||
+        requesterEntry?.lifecycleRevision !== params.completionRequesterLifecycleRevision)
+    ) {
       return {
         delivered: false,
         path: "none",
@@ -237,7 +267,7 @@ async function sendSubagentAnnounceDirectlyBound(
       !participating &&
       !parentOnly &&
       !params.requireDirectDelivery &&
-      params.expectsCompletionMessage &&
+      (params.expectsCompletionMessage || params.steerActiveRequester) &&
       params.controllerInput
     ) {
       let steer: SessionControllerSteerResult;
@@ -300,6 +330,16 @@ async function sendSubagentAnnounceDirectlyBound(
       if (steer.status === "accepted") {
         return { delivered: true, path: "steered" };
       }
+      if (steer.status === "indeterminate" && params.steerActiveRequester) {
+        // Shadow steering consumed admission without a confirmed commit; it is never
+        // replayed, even if the source retired after native acceptance.
+        return {
+          delivered: false,
+          path: "steered",
+          disposition: "ambiguous",
+          error: steer.errorMessage,
+        };
+      }
       if (!isCompletionDeliveryAllowed()) {
         return { delivered: false, path: "none", reason: "source_owner_changed" };
       }
@@ -347,10 +387,11 @@ async function sendSubagentAnnounceDirectlyBound(
               inputProvenance: { kind: "inter_session" },
             },
           });
+    const explicitDirectAgentId = params.requesterAgentId?.trim() || requesterAgentId;
     const directReplyMode = retainedReplyMode ?? completionSourceReplyDeliveryMode;
     let directAgentParams: Record<string, unknown> = {
       sessionKey: canonicalRequesterSessionKey,
-      ...(requesterAgentId ? { agentId: requesterAgentId } : {}),
+      ...(explicitDirectAgentId ? { agentId: explicitDirectAgentId } : {}),
       message: turnMessage,
       deliver: shouldDeliverAgentFinal,
       bestEffortDeliver: params.bestEffortDeliver,

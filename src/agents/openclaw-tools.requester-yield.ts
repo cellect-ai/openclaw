@@ -135,6 +135,7 @@ export function createRequesterYieldCallback(params: {
       ? false
       : ((await params.claimYieldCompletion?.()) ?? false);
     let completionClaimed = runtimeClaim === true;
+    let registryClaimed = false;
     let pendingWork = false;
     if (requesterChat && runId) {
       const { markRequesterTurnYielded, claimSubagentYield } =
@@ -146,7 +147,8 @@ export function createRequesterYieldCallback(params: {
           requesterTurnRunId: runId,
         });
       const marked = await (withCronAuthority ? withCronAuthority(markYielded) : markYielded());
-      completionClaimed ||= marked > 0;
+      registryClaimed = marked > 0;
+      completionClaimed ||= registryClaimed;
       if (participationCeiling) {
         return completionClaimed;
       }
@@ -182,6 +184,10 @@ export function createRequesterYieldCallback(params: {
     const execs = listYieldAwaitableExecs(requesterChat);
     if (execs.length > 0) {
       await awaitExecsForYield(execs, runId, wakeOwners);
+      // Preserve subagent continuation when both child subagents and exec are active.
+      if (runtimeClaim === true || registryClaimed) {
+        return true;
+      }
       return { execWakeArmed: true };
     }
     if (completionClaimed) {

@@ -61,6 +61,7 @@ it.each(["success", "provider failure", "transcript failure"])(
         entryId: expect.any(String),
         role: "user",
         text: "cancel",
+        confirmation: null,
       });
       expect([flushTranscript.mock.calls, closeLogicalSession.mock.calls]).toEqual([[], []]);
       providerGate.release();

@@ -778,6 +778,18 @@
   stroke-width: 2px;
 }
 
+/* Fill only the head. The stand stays a stroke; filling it with the head
+   draws a wedge through the mic. */
+.chat-send-btn--voice > svg .icon-mic-capsule {
+  fill: currentColor;
+  stroke: none;
+}
+
+/* The stand is an open arc. A fill on it closes a wedge through the head. */
+.chat-send-btn--voice > svg path:not(.icon-mic-capsule) {
+  fill: none;
+}
+
 .chat-send-btn:hover:not(:disabled) {
   background: var(--chat-send-hover-bg);
   color: var(--chat-send-foreground);
@@ -847,7 +859,7 @@
   color: var(--icon-interactive, var(--text));
 
   &:not(:disabled, [aria-disabled="true"]) {
-    color: var(--chat-composer-secondary, var(--text));
+    color: var(--text-strong);
   }
 
   &:disabled {
@@ -861,8 +873,8 @@
 }
 
 .chat-send-btn--voice {
-  background: var(--chat-voice-background, color-mix(in srgb, var(--accent) 10%, transparent));
-  color: var(--chat-voice-color, var(--accent));
+  background: var(--chat-voice-background, transparent);
+  color: var(--chat-voice-color, var(--text-strong));
   box-shadow: none;
 }
 

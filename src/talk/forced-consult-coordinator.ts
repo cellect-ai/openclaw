@@ -229,9 +229,10 @@ export function createRealtimeVoiceForcedConsultCoordinator<TContext = unknown>(
     ): RealtimeVoiceForcedConsultNativeMatch<TContext> {
       const question = readRealtimeVoiceConsultQuestion(args);
       recordRecentNativeConsult(question);
-      const pending = [...state.values()].findLast(
-        (candidate) => candidate.pending && matchesQuestion(candidate, question),
-      );
+      const pendingCandidates = [...state.values()].filter((candidate) => candidate.pending);
+      const pending =
+        pendingCandidates.findLast((candidate) => matchesQuestion(candidate, question)) ??
+        (pendingCandidates.length === 1 ? pendingCandidates[0] : undefined);
       if (pending) {
         pending.timer?.clear();
         pending.timer = undefined;

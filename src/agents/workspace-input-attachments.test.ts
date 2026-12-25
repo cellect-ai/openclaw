@@ -8,6 +8,7 @@ import { stageSandboxMedia } from "../auto-reply/reply/stage-sandbox-media.js";
 import { root as fsRoot } from "../infra/fs-safe.js";
 import type { MediaFact } from "../media/media-facts.js";
 import {
+  STAGED_INPUT_MAX_BYTES,
   createStagedInputPathMatcher,
   stagedInputDirectory,
   stagedInputFileName,
@@ -154,22 +155,28 @@ describe.runIf(process.platform === "linux")("workspace attachments over remote 
 
   it("retains an explicitly configured allowance above the ordinary staging limit", async () => {
     const source = await writeMedia("remote-cache/configured.bin", "");
-    await fs.truncate(source, 51 * 1024 * 1024);
+    const allowance = STAGED_INPUT_MAX_BYTES + 1024 * 1024;
+    await fs.truncate(source, allowance);
     await f.prepare(
-      { ...turn([{ path: source }]), config: { agents: { defaults: { mediaMaxMb: 51 } } } },
+      {
+        ...turn([{ path: source }]),
+        config: { agents: { defaults: { mediaMaxMb: allowance / (1024 * 1024) } } },
+      },
       () => {},
     );
-    expect((await fs.stat(f.destination(source))).size).toBe(51 * 1024 * 1024);
+    expect((await fs.stat(f.destination(source))).size).toBe(allowance);
   });
 
   it("transfers smaller files and reports one that was already over the staging limit", async () => {
     const small = await writeMedia("inbound/small.txt", "small");
     const large = await writeMedia("remote-cache/large.bin", "");
-    await fs.truncate(large, 60 * 1024 * 1024);
+    const limitMb = Math.round(STAGED_INPUT_MAX_BYTES / (1024 * 1024));
+    const overMb = limitMb + 10;
+    await fs.truncate(large, overMb * 1024 * 1024);
     const note = await prepareMedia([{ path: large, fileName: "report.zip" }, { path: small }]);
     expect(note?.split("\n")).toEqual([
       `[media attached: ${f.destination(small)}]`,
-      "[media unavailable: report.zip (60MB) is larger than the 50MB limit for files copied to a remote workspace; an operator can raise agents.defaults.mediaMaxMb]",
+      `[media unavailable: report.zip (${overMb}MB) is larger than the ${limitMb}MB limit for files copied to a remote workspace; an operator can raise agents.defaults.mediaMaxMb]`,
     ]);
     expect(await fs.readFile(f.destination(small), "utf8")).toBe("small");
   });
@@ -328,13 +335,15 @@ describe.runIf(process.platform === "linux")("workspace attachments over remote 
 describe("workspace attachments over the remote staging limit", () => {
   it("does not transfer an oversized file, and still rejects it when preparation is required", async () => {
     const large = await writeMedia("remote-cache/large.bin", "");
-    await fs.truncate(large, 60 * 1024 * 1024);
+    const limitMb = Math.round(STAGED_INPUT_MAX_BYTES / (1024 * 1024));
+    const overMb = limitMb + 10;
+    await fs.truncate(large, overMb * 1024 * 1024);
     await expect(prepareMedia([{ path: large, fileName: "report [final]\n.zip" }])).resolves.toBe(
-      "[media unavailable: report final .zip (60MB) is larger than the 50MB limit for files copied to a remote workspace; an operator can raise agents.defaults.mediaMaxMb]",
+      `[media unavailable: report final .zip (${overMb}MB) is larger than the ${limitMb}MB limit for files copied to a remote workspace; an operator can raise agents.defaults.mediaMaxMb]`,
     );
-    await fs.truncate(large, 50 * 1024 * 1024 + 1);
+    await fs.truncate(large, STAGED_INPUT_MAX_BYTES + 1);
     await expect(prepareMedia([{ path: large, fileName: "report.zip" }])).resolves.toBe(
-      "[media unavailable: report.zip (52428801 bytes) is larger than the 52428800 bytes limit for files copied to a remote workspace; an operator can raise agents.defaults.mediaMaxMb]",
+      `[media unavailable: report.zip (${STAGED_INPUT_MAX_BYTES + 1} bytes) is larger than the ${STAGED_INPUT_MAX_BYTES} bytes limit for files copied to a remote workspace; an operator can raise agents.defaults.mediaMaxMb]`,
     );
     await expect(
       f.prepare({ ...turn([{ path: large }]), requirePreparation: true }, () => {}),

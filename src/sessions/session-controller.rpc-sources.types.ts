@@ -2,8 +2,10 @@ import type { ChatEvent } from "../../packages/gateway-protocol/src/schema/logs-
 import type { OperationalRunInstanceRef } from "../agents/admitted-run-context.js";
 import type { ChatAbortDiagnosticReason } from "../agents/run-termination.js";
 import type { WorkerAssignment } from "../gateway/session-send-delivery.js";
+import type { WebchatCompletionDeliveryState } from "../gateway/webchat-completion-delivery.js";
 import type { AgentEventRuntimePayload } from "../infra/agent-events.js";
 import type { AgentRunDelegatedAuthority } from "../infra/agent-run-authority.types.js";
+import type { VerifiedRunStopActor } from "../infra/run-stop-actor.js";
 import type { Deferred } from "../shared/deferred.js";
 import type {
   SessionControllerInput,
@@ -36,6 +38,8 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   providerId?: string;
   authProviderId?: string;
   abortStopReason?: string;
+  stopActor?: VerifiedRunStopActor;
+  webchatCompletionDelivery?: WebchatCompletionDeliveryState;
   abortDiagnosticReason?: ChatAbortDiagnosticReason;
   sessionLifecycleState?: "queued-behind-writer" | "started" | "cancelled-while-queued";
   toolErrorSummary?: string;
@@ -45,6 +49,10 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   terminalErrorDetail?: Extract<ChatEvent, { state: "error" }>["errorDetail"];
   suppressErrorNotice?: true;
   chatErrorDispatchOwned?: true;
+  /** This dispatch failure publishes the client chat error; lifecycle must not add another. */
+  dispatchOwnsChatErrorTerminal?: true;
+  /** One client chat error frame has already been broadcast for this source. */
+  chatErrorTerminalBroadcast?: true;
   chatFailurePresentation?: Deferred<string | null | undefined> & {
     event?: AgentEventRuntimePayload;
   };

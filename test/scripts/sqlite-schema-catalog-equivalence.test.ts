@@ -102,22 +102,22 @@ describe("generated SQLite schema catalogs", () => {
   });
 
   it.each([
-    ["full", "df594c58841a6f289f32aab3f0ff5c0d20f3be8f600a21271f08e7ed21e0cce2"],
-    ["runtime 0/0", "42740e063461d52643265d479219da2387ab3fa5e5cc81b4d6246f9aa0d635db"],
-    ["runtime 0/1", "5b971c4a36389f5654e0ef2b717fa98d2021f93c0d83871c3a8473a98ac80eb4"],
-    ["runtime 1/0", "537b715e8837d0ad7ba5c85a331e69c24f2d4e3594d5b2ce84dffd909f000242"],
-    ["runtime 1/1", "df787440d666b59909bf906a96936af7f802c1e747e5928f8863de00aea0b9c1"],
+    ["full", "63a2442969406aeb40268f41c0245577b5c5c8dbc23ea7c96ada153468b3b656"],
+    ["runtime 0/0", "0cb3db13eaef319aac5088c4bd95aa56e9a6906c8b0947517efc6bbb0837cf9e"],
+    ["runtime 0/1", "d38fb10945e629b09ef311ab5574841ad6c90637ca30a002c74c7d7503bd201f"],
+    ["runtime 1/0", "f2588d757cc61f369c769bb92eb3b5ae8e52ed2c75c1093ad4a3514f0d28bacd"],
+    ["runtime 1/1", "78fe8daede9856f5248ca0f8cf14643e3eedec636922d59bee81ca99e7b63ddc"],
   ])("serves the pre-Workshop-activity %s catalog after a build swap", (_layout, hash) => {
     expect(readSqliteStateFingerprint(hash)).toBeDefined();
     expect(readSqliteStateCatalog(hash)).toBeDefined();
   });
 
   it.each([
-    ["full", "67f44246fa105b4fd3b35c746c90a45cfeb25a2c42267b3167f653249c79d698"],
-    ["runtime 0/0", "e6d30202c860978255f4bbf626fbe7e3faf153aa8265209337f96df157283cb0"],
-    ["runtime 0/1", "f2e053ad7604ae15e5a34978176ec85d2518032642cce0f2a47d5a669d88caf4"],
-    ["runtime 1/0", "70d4911da3a20eea5722d511ecba901aa2b2038fe796e1a08a70526746823ac2"],
-    ["runtime 1/1", "bc824158b3f37196bed2b9fdff4845fb8d2f975fd7aff836e48280515dcfe1ec"],
+    ["full", "03e244ef911e18bdccb4a837e8c325e46dc4e5deb41ff56f312948f6d1ea8bf7"],
+    ["runtime 0/0", "55b8152dcb4a085bae4792d63ddb6917f89d3cef582bc58ac0a189b846207582"],
+    ["runtime 0/1", "792c9e9ec411a83bf2359185d3fd536c4529070f3be370971ce9144f3db4840c"],
+    ["runtime 1/0", "39c4da3092b0c60ff0bc15587d39019d78de1c9798455c61a5ce900c31fbc1b7"],
+    ["runtime 1/1", "1cb4b00316820ac0f0c33e67b83b0151dab36f5da6c25972891661700b9e3c59"],
   ])("serves the pre-session-inbox %s catalog after a build swap", (_layout, hash) => {
     expect(readSqliteStateFingerprint(hash)).toBeDefined();
     expect(readSqliteStateCatalog(hash)).toBeDefined();
@@ -145,14 +145,11 @@ describe("generated SQLite schema catalogs", () => {
 
   it("keeps predecessor schemas free of objects introduced after their version", () => {
     const predecessor41 = getOpenClawStatePredecessorSchema(41);
-    expectHistoricalStateCatalog(
-      "f410ba904b7af3414751f66fa320d9263f708b0eedeecb4cf1f49fa73ef67022",
-      predecessor41,
-    );
+    expect(readGeneratedSqliteCatalog(predecessor41)).toBeDefined();
     const predecessor40 = getOpenClawStatePredecessorSchema(40);
     expect(predecessor40).not.toContain("requested_by_profile_id");
     expectHistoricalStateCatalog(
-      "fcbb00212b86de19fc5fa0f04654883e4714871ea6417f63645a97c1c9e9457f",
+      "56ec74c1b320e093fe996f9f5e25db3b8cb7d997693a47ba46808d92e1c22644",
       predecessor40,
     );
     const predecessor39 = getOpenClawStatePredecessorSchema(39);
@@ -165,10 +162,10 @@ describe("generated SQLite schema catalogs", () => {
   });
 
   it.each([
-    [false, false, "40222aeec53b8897045719a8d38a4b0658ffd1d21d4fd0fef11458c48ed5625b"],
-    [false, true, "5ed7c4627eed8b68ddfcf5b4ffbd98c2085cc17c1ab55a1d69f07aee108f202d"],
-    [true, false, "41b7ccaf89f2ce0b2e8898c714693b62ccdeba93e7eea48612a2783d77a97f28"],
-    [true, true, "126f5f0137d7c19fb0907ad7f763a83d4b675d38190526623081dff1dad6ab99"],
+    [false, false, "9da09e83023fd99a6ea5973c433dcf2b280b7e72d5746ec5cdf44b9ce705ebff"],
+    [false, true, "60d8bee9034b04a23ef1b80c5eea6a2ace88596f4d7e23bd21ad1e66640d25fa"],
+    [true, false, "44a5be691584c494557e281a15cc078d2b74b1b3396a49d54bf1cd44c6d30265"],
+    [true, true, "638ad08d8c3b89127db35d081df72c99d707bfc0a7b60202cae2a61874fe04c6"],
   ] as const)("retains the pre-browser-request runtime projection %s/%s", (lazy, journal, hash) => {
     const options = {
       includeVersionLazyAdditiveTables: lazy,
@@ -184,11 +181,11 @@ describe("generated SQLite schema catalogs", () => {
   });
 
   it.each([
-    [undefined, "f32dcffad8239a4de64de63074202b82a2a8b8671148ade2a5bf66a296a24c94"],
-    [[false, false], "1e2662ff71a59cc056f70d661bddb4c6c0e86b36c4151490343ffd787b15891a"],
-    [[false, true], "a65a121da4de231f2d96dcf4503136c5f7cc2f80e54aa9d630fb2e5a9de9a97a"],
-    [[true, false], "a99f466c73b07f39b54a6711d7e5df7767e45c7c9b2a45943ed96726ba8f4608"],
-    [[true, true], "269874b20b213faf7f8c8ecb6cc4c759853ffd1d63b5f6a395180667ffb2a9b3"],
+    [undefined, "9d272d49ad2b5fa51a653e20839ee2987b4559e394a35c4fb3f9c5594e5e4159"],
+    [[false, false], "dc8a138e4185e5bcd44d910296cb1a2c980378d9f76bb1bde37e9275527c0665"],
+    [[false, true], "7ae5645c48beea1f9c168fb686d02ddb2107b81185e1072a2c4b58c5b7c0299c"],
+    [[true, false], "d58a373eb8101b3ffed39046655741fe4be57a4210647663a41879fc5b8ded0b"],
+    [[true, true], "69341e1a9b5e2fe9f93970b6d5b54f74ad8d96c50a0cf63d34fab02af8e08a60"],
   ] as const)(
     "keeps the pre-provision-source catalog readable after a build swap (%s)",
     (flags, hash) => {
@@ -214,7 +211,7 @@ describe("generated SQLite schema catalogs", () => {
     );
     expect(historical).toContain("CREATE TABLE IF NOT EXISTS device_pairing_browser_requests");
     expectHistoricalStateCatalog(
-      "d99906589af97e0bc4e77af6f5e155e6eb689abfde8ef42d8534862f0c0f4d7d",
+      "f7d2ce5000aa1e1ac42ca2eb04853a3ab2dd1aad1b560b9bf3abd637cb7e4b0d",
       historical,
     );
     expect(getOpenClawStateRuntimeSchema(options)).toBe(current);

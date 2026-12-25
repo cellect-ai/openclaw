@@ -5,6 +5,7 @@ export type SessionActorDeliveryEvidence = {
     channel: string;
     target?: { id: string };
     platformMessageId?: string;
+    finalPlatformMessageId?: string;
     resultCount?: number;
     verifiedContext?: DeliveryContext;
   };

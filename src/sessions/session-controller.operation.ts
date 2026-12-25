@@ -11,6 +11,7 @@ import type * as replyRunSettle from "../auto-reply/reply/reply-run-finalization
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
+import { ConversationRunStopReason, matchesVerifiedRunStopActor } from "../infra/run-stop-actor.js";
 import { registerTurnObjectOwner, settleTurnObjectOwner } from "../infra/turn-object-census.js";
 import { markDiagnosticRunProgress } from "../logging/diagnostic-run-activity.js";
 import { diagnosticLogger as diag } from "../logging/diagnostic-runtime.js";
@@ -51,6 +52,7 @@ import {
 } from "./session-controller.operation-admission.js";
 import { createReplyOperationRecovery } from "./session-controller.operation-recovery.js";
 import { noteSteeredReplyInput } from "./session-controller.original-reply.js";
+import { createReplyOwnerSettlement } from "./session-controller.owner-settlement.js";
 import {
   clearReplyRunState,
   evictReplyOperationByOperation,
@@ -164,20 +166,8 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     ownerSettlement.resolve(undefined);
     releaseSessionControllerOperation(operation);
   };
-  const settleOwner = (): void => {
-    const pending = ownerCompletionBarrier;
-    if (!pending) {
-      finishOwner();
-      return;
-    }
-    void pending.then(() => {
-      if (pending !== ownerCompletionBarrier) {
-        settleOwner();
-        return;
-      }
-      finishOwner();
-    });
-  };
+  const settleOwner = createReplyOwnerSettlement(() => ownerCompletionBarrier, finishOwner);
+
   const startedAtMs = Date.now();
   const lifecycleGeneration = getAgentEventLifecycleGeneration();
   let lastActivityAtMs = startedAtMs;
@@ -376,7 +366,14 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     }
     abortInternally(abortReason);
     try {
-      backend?.cancel(reason);
+      const verified =
+        abortReason instanceof ConversationRunStopReason &&
+        matchesVerifiedRunStopActor(abortReason.actor, {
+          sessionKey: currentSessionKey,
+          agentId: currentAgentId,
+        });
+      if (verified) backend?.cancel(reason, abortReason.actor);
+      else backend?.cancel(reason); // no verified actor: keep the stock call shape
     } finally {
       watchdog.beginTerminal();
     }
@@ -693,7 +690,18 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       }
     },
     abort: (reason) => abortIfAbortable(() => reason),
-    abortByUser: () => abortIfAbortable(() => createAgentRunDirectAbortError("user-stop")),
+    abortByUser: (stopActor) =>
+      abortIfAbortable(() =>
+        createAgentRunDirectAbortError(
+          "user-stop",
+          matchesVerifiedRunStopActor(stopActor, {
+            agentId: currentAgentId,
+            sessionKey: currentSessionKey,
+          })
+            ? stopActor
+            : undefined,
+        ),
+      ),
     abortForRestart: () => abortIfAbortable(createAgentRunRestartAbortError),
     abortForStall() {
       if (!isReplyOperationAbortable(operation)) {

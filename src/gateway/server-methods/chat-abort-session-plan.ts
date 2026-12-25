@@ -5,6 +5,7 @@ import {
 import { captureExecRequestCancellation } from "../../agents/bash-process-control.js";
 import type { SubagentRequestSessionOrigin } from "../../agents/subagents/registry/subagent-exec-request-ownership.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import { matchesVerifiedRunStopActor } from "../../infra/run-stop-actor.js";
 import { isCurrentSessionControllerTurnInput } from "../../sessions/session-controller.context.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
@@ -144,7 +145,7 @@ export function prepareChatSessionAbort(
     preserveSideRuns: params.preserveSideRuns,
     includeProtectedRuns: params.includeProtectedRuns,
   };
-  const keepQueued = params.keepQueued === true;
+  const keepQueued = params.keepQueued === true || params.preservePendingInputs === true;
   const queuedPlan = selectAuthorizedRpcSourceRuns(
     keepQueued
       ? []
@@ -232,7 +233,9 @@ export function prepareChatSessionAbort(
   const hasUnauthorizedLifecycleOwner = isLifecycleAbort && hasUnauthorizedProtectedOwner;
   const canRunLifecycleCleanup =
     !params.requester.participationOnly && !hasUnauthorizedOwner && !hasProtectedLifecycleRuns;
-  const canCancelWorkerSession = !isLifecycleAbort || !hasProtectedLifecycleRuns;
+  const canCancelWorkerSession =
+    (!isLifecycleAbort || !hasProtectedLifecycleRuns) &&
+    (!params.preservePendingInputs || hasControllerRepresentedWorkerRun);
   const controllerStop = captureSessionControllerStop({
     pendingCaptures: [candidates],
     inputs: candidateInputs.filter((input) => !refusedInputs.has(input)),
@@ -278,6 +281,7 @@ export function prepareChatSessionAbort(
     lifecycleGeneration: getAgentEventLifecycleGeneration(),
     startedAt: session?.entry?.startedAt,
     stopReason: params.stopReason,
+    stopActor: params.stopActor,
     assertCurrent: params.assertCurrent,
   });
   const controllerRuns = new Map<
@@ -400,6 +404,7 @@ export function prepareChatSessionAbort(
         cancel,
         assertCurrent: params.assertCurrent,
         stopReason: params.stopReason,
+        stopActor: params.stopActor,
         diagnosticReason: params.diagnosticReason,
         onAbortCommitted: () => recordRun(runId),
       }).aborted;
@@ -414,7 +419,7 @@ export function prepareChatSessionAbort(
         ) {
           cancelWorker();
         }
-        if (commands.cancel()) {
+        if ((!params.preservePendingInputs || result.aborted) && commands.cancel()) {
           result.aborted = true;
           commands.requestRunIds.forEach(recordRun);
         }
@@ -438,7 +443,12 @@ export function prepareChatSessionAbort(
     const stopRequest = {
       capture: stopCapture,
       assertCurrent: params.assertCurrent,
-      reason: createChatAbortSignalReason(params.stopReason, params.diagnosticReason),
+      reason: createChatAbortSignalReason(
+        params.stopReason,
+        params.diagnosticReason,
+        matchesVerifiedRunStopActor(params.stopActor, params) ? params.stopActor : undefined,
+      ),
+      preservePendingInputs: params.preservePendingInputs,
       hookContext: params.hookContext,
       onCancelled,
       onEffectCancelled: (effect) => {

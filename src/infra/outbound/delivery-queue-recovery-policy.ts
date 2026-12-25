@@ -79,7 +79,7 @@ export function resolveUnknownSendRecovery(
     default:
       reconciliation satisfies never;
   }
-  return isAmbiguousFinalTextCandidate(entry)
+  return isAmbiguousFinalTextCandidate(entry) && entry.requireUnknownSendReconciliation !== true
     ? { status: "replay", mode: "blind" }
     : { status: "terminal", error };
 }

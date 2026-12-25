@@ -13,6 +13,7 @@ import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-trans
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import { executePreparedReplyAgentRun } from "./agent-runner-execute.js";
 import {
+  GENERIC_RUN_FAILURE_TEXT,
   createFollowupRun,
   createMinimalRunAgentTurnParams,
   setupAgentRunnerExecutionTestState,
@@ -139,7 +140,7 @@ it("settles a reply visibly when the reactivation cohort changes before replacem
   });
 
   expect(changedCohort).toBe(true);
-  expect(result).toMatchObject({ text: "OpenClaw couldn’t finish this reply." });
+  expect(result).toMatchObject({ text: GENERIC_RUN_FAILURE_TEXT });
   if (!result || Array.isArray(result)) {
     throw new Error("Expected one visible continuation failure");
   }

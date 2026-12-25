@@ -7,6 +7,7 @@ import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js"
 import { captureMcpAuthProfileAuthorization } from "../mcp-auth-profile-authorization.js";
 import { enrollAuthProfileAuthorizationInDatabase as enroll } from "./authorization-enrollment.js";
 import { readAuthProfileAuthorizationLifetimes as lifetimes } from "./authorization-lifetime.js";
+import { refreshRetainedAuthProfileAuthorizationObservations } from "./authorization.js";
 import { setAuthProfileDisplayName } from "./display-name.js";
 import {
   removeAuthProfilesAcrossOwnerStores,
@@ -19,6 +20,7 @@ import {
   writePersistedAuthProfileStoreRaw as writeStore,
 } from "./sqlite.js";
 import { createAuthOwnerTestFixtures } from "./store-state-owner.test-support.js";
+import type { AuthProfileCredential, OAuthCredential } from "./types.js";
 
 const { seedRoot, apiKey } = createAuthOwnerTestFixtures();
 let root: Awaited<ReturnType<typeof seedRoot>>;
@@ -155,4 +157,126 @@ it("retains enrollment tombstones through canonical removal and ignores replayed
   expect([before, removed]).not.toContain(restored);
   writeStore(raw, root.agentDir);
   expect(lifetime()).toBe(restored);
+});
+
+it("preserves authorization lifetime across same-account access-only OAuth broker renewals", async () => {
+  const profileId = "google:google-ai-ultra";
+  const ownerLease = acquireGatewayStateOwner({
+    databasePath: root.sharedPath,
+    payload: { ...defaultPayload(root.sharedPath), role: "gateway" },
+  });
+  let disposeAuthority: (() => void) | undefined;
+  try {
+    const initial = {
+      type: "oauth" as const,
+      provider: "google",
+      access: "access-token-hour-1",
+      expires: Date.now() + 60_000,
+      accountId: "115664308146771261787",
+      email: "lyashok@gmail.com",
+    } as unknown as OAuthCredential;
+    await upsert({ agentDir: root.agentDir, profileId, credential: initial });
+    const authority = await captureMcpAuthProfileAuthorization({
+      profileId,
+      agentDir: root.agentDir,
+      assertCurrent() {},
+    });
+    disposeAuthority = authority.dispose;
+    const before = lifetimes(readStore(root.agentDir))[profileId];
+    expect(before).toEqual(expect.any(String));
+
+    // Same-account access-only token refresh preserves authorization lifetime.
+    const renewed = {
+      ...initial,
+      access: "access-token-hour-2",
+      expires: Date.now() + 3_600_000,
+    };
+    await upsert({ agentDir: root.agentDir, profileId, credential: renewed });
+    expect(lifetimes(readStore(root.agentDir))[profileId]).toBe(before);
+    expect(authority.assertCurrent).not.toThrow();
+    await authority.revalidate();
+
+    // Refreshing retained observations syncs canonical expiry/incarnation facts for active handles.
+    await refreshRetainedAuthProfileAuthorizationObservations({ agentDir: root.agentDir });
+    expect(authority.assertCurrent).not.toThrow();
+
+    // Identical-byte explicit re-upsert still retires authorization.
+    await upsert({ agentDir: root.agentDir, profileId, credential: renewed });
+    expect(lifetimes(readStore(root.agentDir))[profileId]).not.toBe(before);
+    expect(authority.assertCurrent).toThrow(
+      expect.objectContaining({ code: "MCP_AUTHORIZATION_RETIRED" }),
+    );
+  } finally {
+    disposeAuthority?.();
+    closeOpenClawAgentDatabasesForTest();
+    await closeStateDatabaseForTest();
+    ownerLease.release();
+  }
+});
+
+it("retires authorization when access-only OAuth changes account or when a refreshable OAuth grant is re-upserted", async () => {
+  const profileId = "google:google-ai-ultra";
+  const initial = {
+    type: "oauth" as const,
+    provider: "google",
+    access: "access-token-1",
+    expires: Date.now() + 60_000,
+    accountId: "acct-a",
+    email: "a@example.com",
+  } as unknown as OAuthCredential;
+  await upsert({ agentDir: root.agentDir, profileId, credential: initial });
+  withTransaction(root.agentDir, (database) =>
+    enroll(database.db, "agent", {
+      profileId,
+      expected: inspectStore(root.agentDir, database),
+    }),
+  );
+  const first = lifetimes(readStore(root.agentDir))[profileId];
+  expect(first).toEqual(expect.any(String));
+
+  // Switching to a different account rotates lifetime.
+  await upsert({
+    agentDir: root.agentDir,
+    profileId,
+    credential: {
+      ...initial,
+      access: "access-token-2",
+      expires: Date.now() + 120_000,
+      accountId: "acct-b",
+      email: "b@example.com",
+    },
+  });
+  const second = lifetimes(readStore(root.agentDir))[profileId];
+  expect(second).not.toBe(first);
+
+  // Refresh-bearing OAuth upserts still rotate authorization lifetime even for the same account.
+  const refreshableId = "google:interactive";
+  const refreshable = {
+    type: "oauth" as const,
+    provider: "google",
+    access: "refreshable-access-1",
+    refresh: "refresh-token-1",
+    expires: Date.now() + 60_000,
+    accountId: "acct-b",
+    email: "b@example.com",
+  };
+  await upsert({ agentDir: root.agentDir, profileId: refreshableId, credential: refreshable });
+  withTransaction(root.agentDir, (database) =>
+    enroll(database.db, "agent", {
+      profileId: refreshableId,
+      expected: inspectStore(root.agentDir, database),
+    }),
+  );
+  const refreshBefore = lifetimes(readStore(root.agentDir))[refreshableId];
+  expect(refreshBefore).toEqual(expect.any(String));
+  await upsert({
+    agentDir: root.agentDir,
+    profileId: refreshableId,
+    credential: {
+      ...refreshable,
+      access: "refreshable-access-2",
+      expires: Date.now() + 180_000,
+    },
+  });
+  expect(lifetimes(readStore(root.agentDir))[refreshableId]).not.toBe(refreshBefore);
 });

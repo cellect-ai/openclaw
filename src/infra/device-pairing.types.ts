@@ -33,6 +33,8 @@ export type DeviceAuthToken = {
   approval?: OpenClawIdNodePairingProvenance;
   role: string;
   scopes: string[];
+  /** Server-attested ceiling for webchat devices; absent for unrestricted legacy devices. */
+  allowedAgentIds?: string[];
   person?: {
     profileId: string;
     authPolicy: import("../gateway/auth-policy.types.js").GatewayCredentialAuthPolicy;

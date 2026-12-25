@@ -14,6 +14,7 @@ import { resolveSlackMonitorEventScope, type SlackEventScope } from "../event-sc
 import { slackInboundLog } from "../inbound-log.js";
 import { resolveSlackIngressTurnLifecycle, resolveSlackSenderAuthentication } from "../ingress.js";
 import type { SlackMessageHandler } from "../message-handler.js";
+import { maybeWarnSlackPaymentDetails } from "../payment-detail-warning.js";
 import { invalidateSlackThreadStarter } from "../thread.js";
 import type { SlackMessageChangedEvent } from "../types.js";
 import { resolveSlackMessageSubtypeHandler } from "./message-subtype-handlers.js";
@@ -210,6 +211,15 @@ export function registerSlackMessageEvents(params: {
               if (!ingressContext) {
                 return;
               }
+              const messageTs = subtypeHandler.messageTs;
+              const teamId = eventScope?.teamId ?? ctx.teamId;
+              if (messageTs && teamId && message.channel) {
+                invalidateSlackThreadStarter({
+                  channelId: message.channel,
+                  messageTs,
+                  workspaceScope: { accountId: ctx.accountId, teamId },
+                });
+              }
               enqueueRoutedSystemEvent(
                 subtypeHandler.describe(ingressContext.channelLabel),
                 ingressContext.route,
@@ -265,6 +275,9 @@ export function registerSlackMessageEvents(params: {
           }
           const inbound = assistantChangedInbound ?? message;
           noteConversationMessage(inbound, eventScope);
+          if (source === "message") {
+            void maybeWarnSlackPaymentDetails({ ctx, message: inbound, eventScope });
+          }
           await handleSlackMessage(inbound, {
             source,
             senderAuthentication: assistantChangedInbound

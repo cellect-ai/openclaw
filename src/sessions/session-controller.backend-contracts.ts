@@ -21,6 +21,7 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GroupToolPolicyConfig } from "../config/types.tools.js";
 import type { GatewayUiCommandTarget } from "../gateway/ui-command-target.types.js";
+import type { VerifiedRunStopActor } from "../infra/run-stop-actor.js";
 import type { ImageContent } from "../llm/types.js";
 import type { MediaFact } from "../media/media-facts.js";
 import type { PromptImageOrderEntry } from "../media/prompt-image-order.js";
@@ -41,6 +42,8 @@ export type {
 } from "../auto-reply/reply/message-injection-authority.js";
 
 export type ReplyBackendQueueMessageOptions = {
+  /** Exact pending question selected by the authenticated answer admission. */
+  expectedQuestionId?: string;
   currentInboundContext?: CurrentInboundPromptContext;
   steeringMode?: "all";
   steeringTiming?: "after-tool";
@@ -280,7 +283,7 @@ export type ReplyBackendHandle = {
     options?: ReplyBackendQueueMessageOptions,
   ) => Promise<boolean>;
   cancelPendingUserInput?: (resolvedBy: string) => Promise<boolean>;
-  cancel(reason?: ReplyBackendCancelReason): void;
+  cancel(reason?: ReplyBackendCancelReason, stopActor?: VerifiedRunStopActor): void;
   readonly messageInjection?: ReplyBackendMessageInjection;
   readonly messageInjectionV2?: ReplyBackendMessageInjectionV2;
   /** @deprecated Compatibility for shipped embedded handles. Use messageInjection. */

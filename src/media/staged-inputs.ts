@@ -6,7 +6,7 @@ import { root as fsRoot, sanitizeUntrustedFileName, type Root } from "../infra/f
 import type { MediaFact } from "./media-facts.js";
 import { formatExactMediaSize, formatMediaSize } from "./store.shared.js";
 
-export const STAGED_INPUT_MAX_BYTES = 50 * 1024 * 1024;
+export const STAGED_INPUT_MAX_BYTES = 200 * 1024 * 1024;
 
 export function formatRemoteStagingUnavailable(
   fileName: string,

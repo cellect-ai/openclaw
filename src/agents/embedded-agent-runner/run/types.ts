@@ -7,6 +7,7 @@ import type {
 } from "../../../config/sessions/types.js";
 import type { ContextEngine, ContextEnginePromptCacheInfo } from "../../../context-engine/types.js";
 import type { DiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
+import type { VerifiedRunStopActor } from "../../../infra/run-stop-actor.js";
 import type { MessagePresentation } from "../../../interactive/payload.js";
 import type { AssistantHistoryMessage, Model } from "../../../llm/types.js";
 import type { CommandQueueTaskDeadline } from "../../../process/command-queue.types.js";
@@ -207,7 +208,10 @@ export type EmbeddedRunAttemptParams = HarnessAttemptBase & {
     captureContext: () => Promise<EmbeddedRunAttemptResult["settledTurnFinalizationContext"]>,
   ) => Promise<void>;
   onDeferredLifecycleOwner?: (owner: DeferredEmbeddedRunLifecycleOwner) => void;
-  onDeferredLifecycleAbort?: (reason?: "user_abort" | "restart" | "superseded") => void;
+  onDeferredLifecycleAbort?: (
+    reason?: "user_abort" | "restart" | "superseded",
+    stopActor?: VerifiedRunStopActor,
+  ) => void;
   pluginRuntimeRefreshPending?: () => boolean;
   registerPluginRuntimeRefreshConsumer?: (isCurrent: () => boolean) => void;
   pluginRuntimeRefreshMessages?: AgentMessage[];

@@ -23,6 +23,7 @@ import { copyBeforeToolCallWrapperMetadata } from "./agent-tool-metadata.js";
 import {
   captureAgentToolExecutionBudget,
   copyAgentToolSourceExecutionGuard,
+  runAgentToolSourceExecutionGuard,
   runWithBoundAgentToolSourceExecutionScope,
 } from "./agent-tool-source-execution-guard.js";
 import {
@@ -45,7 +46,14 @@ import {
   summarizeToolParams,
   startToolExecutionLiveness,
 } from "./agent-tools.before-tool-call.diagnostics.js";
-import { runBeforeToolCallHook } from "./agent-tools.before-tool-call.policy.js";
+import {
+  prepareBeforeToolCallExecutionParams,
+  finalizeBeforeToolCallExecutionParams,
+} from "./agent-tools.before-tool-call.params.js";
+import {
+  runBeforeToolCallHook,
+  consumeFinalClientVoiceToolConfirmation,
+} from "./agent-tools.before-tool-call.policy.js";
 import {
   buildAdjustedParamsKey,
   clearTrackedToolExecution,
@@ -84,7 +92,6 @@ import {
   isCodeModeControlTool,
   getCodeModeExecBeforeHookMetadata,
   normalizeCodeModeExecBeforeHookParams,
-  reconcileCodeModeExecBeforeHookParams,
 } from "./code-mode-control-tools.js";
 import { createGatewayToolPolicyAssertion } from "./gateway-tool-policy.js";
 import { rebindHeldParticipationTool } from "./participation-access-hold.js";
@@ -113,50 +120,6 @@ const INTERNAL_DISPOSED_RESULT = {
   content: [],
   details: { status: "skipped", deniedReason: "internal-dispose" },
 };
-
-export async function prepareBeforeToolCallExecutionParams(params: {
-  tool: AnyAgentTool;
-  params: unknown;
-  toolCallId?: string;
-  ctx?: HookContext;
-  signal?: AbortSignal;
-}): Promise<unknown> {
-  const prepare = params.tool.prepareBeforeToolCallParams;
-  if (prepare && params.ctx?.awaitSessionDiffBaseline) {
-    await params.ctx.awaitSessionDiffBaseline();
-    params.signal?.throwIfAborted();
-  }
-  return prepare
-    ? await prepare(params.params, {
-        ...(params.toolCallId ? { toolCallId: params.toolCallId } : {}),
-        ...(params.ctx ? { hookContext: params.ctx } : {}),
-        ...(params.signal ? { signal: params.signal } : {}),
-      })
-    : params.params;
-}
-
-export function finalizeBeforeToolCallExecutionParams(params: {
-  tool: AnyAgentTool;
-  preparedParams: unknown;
-  hookParams: unknown;
-  adjustedParams: unknown;
-  finalizerMode: "adapter" | "wrapped";
-}): unknown {
-  const reconciledParams = reconcileCodeModeExecBeforeHookParams({
-    owner: { tool: params.tool },
-    originalParams: params.preparedParams,
-    hookParams: params.hookParams,
-    adjustedParams: params.adjustedParams,
-  });
-  const finalize = params.tool.finalizeBeforeToolCallParams;
-  if (!finalize) {
-    return reconciledParams;
-  }
-  if (params.finalizerMode === "adapter") {
-    return finalize(reconciledParams, params.preparedParams);
-  }
-  return finalize.call(params.tool, reconciledParams, params.preparedParams) ?? reconciledParams;
-}
 
 class BeforeToolCallFailureError extends Error {
   constructor(
@@ -290,7 +253,9 @@ export function wrapToolWithBeforeToolCallHook(
         ...diagnosticIdentity,
         ...(toolCallId && { toolCallId }),
         paramsSummary: summarizeToolParams(toolParams),
-        mutatingAction: buildToolMutationState(normalizedToolName, toolParams).mutatingAction,
+        mutatingAction: isCodeModeControlTool(tool)
+          ? false
+          : buildToolMutationState(normalizedToolName, toolParams).mutatingAction,
       });
       const recordPreExecutionError = (
         error: unknown,
@@ -481,7 +446,7 @@ export function wrapToolWithBeforeToolCallHook(
               : onUpdate;
           const args = [toolCallId, executeParams, signal, reportUpdate, ...executionArgs];
           const invoke = () =>
-            runWithBoundAgentToolSourceExecutionScope(tool, () => {
+            runWithBoundAgentToolSourceExecutionScope(tool, async () => {
               signal?.throwIfAborted();
               assertAgentPluginRuntimeCurrent();
               try {
@@ -495,6 +460,30 @@ export function wrapToolWithBeforeToolCallHook(
                 throw failure;
               }
               assertGatewayToolPolicy(executeParams);
+              // Spoken intent never replaces the current native authority above.
+              // Consume only the exact final arguments after suppressed calls settle.
+              const assertFinalCurrent = () => {
+                signal?.throwIfAborted();
+                runAgentToolSourceExecutionGuard(tool);
+                assertAgentPluginRuntimeCurrent();
+                assertGatewayToolPolicy(executeParams);
+              };
+              const confirmation = await consumeFinalClientVoiceToolConfirmation({
+                toolCallId,
+                toolName,
+                toolKind: hookMetadata?.toolKind,
+                params: executeParams,
+                ctx,
+                assertCurrent: assertFinalCurrent,
+              });
+              if (!confirmation.allowed) {
+                return blockToolCall({
+                  reason: confirmation.reason,
+                  deniedReason: "client-voice-confirmation",
+                  toolParams: executeParams,
+                });
+              }
+              assertFinalCurrent();
               admitExecution?.();
               onImplementationStart?.();
               recordToolExecutionStarted(toolCallId, ctx?.runId);
@@ -750,3 +739,8 @@ function pruneTrackedToolCallIds(ids: Set<string>): void {
     ids.delete(oldest);
   }
 }
+
+export {
+  prepareBeforeToolCallExecutionParams,
+  finalizeBeforeToolCallExecutionParams,
+} from "./agent-tools.before-tool-call.params.js";

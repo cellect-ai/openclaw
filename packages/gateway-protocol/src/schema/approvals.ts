@@ -147,6 +147,7 @@ export const ExecApprovalPresentationSchema = Type.Object(
 
 export const PluginApprovalPresentationSchema = closedObject({
   kind: Type.Literal("plugin"),
+  origin: Type.Optional(Type.Literal("plugin")),
   title: Type.String({ minLength: 1, maxLength: 80 }),
   description: Type.String({ minLength: 1, maxLength: 512 }),
   detail: Type.Optional(Type.String({ minLength: 1, maxLength: 16_384 })),

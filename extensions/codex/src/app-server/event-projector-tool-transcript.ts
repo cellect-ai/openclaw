@@ -27,6 +27,7 @@ import {
   itemName,
   itemStatus,
 } from "./event-projector-items.js";
+import { questionToolTexts, unresolvedQuestionText } from "./event-projector-question.js";
 import {
   isNativePostToolUseRelayItem,
   itemMeta,
@@ -68,7 +69,6 @@ const CODE_MODE_RESULT_RE =
   /^\s*Script (completed|failed)\s*\r?\nWall time\s+\d+(?:\.\d+)?\s+seconds\s*\r?\nOutput:\s*([\s\S]*?)\s*$/iu;
 const CODE_MODE_YIELD_RE = /^\s*Script running with cell ID (\S+)/u;
 const MAX_TOOL_APPROVAL_REVIEWS = 16;
-
 type ToolApprovalReviewOutcome = "approved" | "denied" | "reviewing";
 
 type ToolApprovalReviewState = {
@@ -107,6 +107,8 @@ export class CodexToolTranscriptProjection {
   private readonly rawNativeToolOutputByCallId = new Map<string, string>();
   private readonly pendingRawOutputIds = new Set<string>();
   private readonly rawCallsById = new Map<string, ToolTranscriptCallInput>();
+  /** Question texts of question-tool calls, by call id, until their result arrives. */
+  private readonly questionTextsById = new Map<string, string[]>();
   private readonly runningCodeModeCellIds = new Set<string>();
   // A yielded script keeps running until a `wait` on its Codex cell ID settles it.
   private readonly yieldedCodeModeCallIdsByCell = new Map<string, string>();
@@ -576,6 +578,11 @@ export class CodexToolTranscriptProjection {
     });
   }
 
+  /** The unanswered ask_user question of this turn, which then is its reply (D2). */
+  unresolvedQuestionText(): string | undefined {
+    return unresolvedQuestionText(this.questionTextsById, this.resultIds);
+  }
+
   private recordNativeSkillReads(item: CodexThreadItem): void {
     const record = this.params.hostCapabilities?.recordNativeSkillUse;
     const toolName = itemName(item);
@@ -726,6 +733,11 @@ export class CodexToolTranscriptProjection {
   recordToolCall(params: ToolTranscriptCallInput): void {
     if (!params.id || !params.name || this.callsById.has(params.id)) {
       return;
+    }
+    this.namesById.set(params.id, params.name);
+    const texts = questionToolTexts(params.name, params.arguments);
+    if (texts.length > 0) {
+      this.questionTextsById.set(params.id, texts);
     }
     // Codex names nested Code Mode calls exec-<uuid> without saying which script ran them.
     // With overlapping scripts the owner is ambiguous, so the call stays unlinked.

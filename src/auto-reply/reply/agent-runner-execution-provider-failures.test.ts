@@ -13,8 +13,10 @@ import { MODEL_FALLBACK_SKIPPED_CODE } from "../../agents/model-fallback.types.j
 import * as profileSelection from "../../agents/model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "../../agents/model-profile-thinking.test-support.js";
 import { resolveThinkingDefault } from "../../agents/model-thinking-default.js";
+import { toSandboxProvisioningError } from "../../agents/sandbox/provisioning-error.js";
 import { makeEmbeddedRunnerAttempt } from "../../agents/test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
 import { projectChatDisplayMessages } from "../../gateway/chat-display-projection.core.js";
 import { createAgentEventTestHarness } from "../../gateway/server-chat.agent-events.test-harness.js";
 import { seed, runId, target } from "../../gateway/session-lifecycle-run-failure.test-support.js";
@@ -143,6 +145,66 @@ function createOpenAiServiceUnavailableError() {
 }
 
 describe("executeAgentTurn: provider failures", () => {
+  it.each([false, true])(
+    "reports sandbox preparation separately from inference (control UI=%s)",
+    async (controlUi) => {
+      const error = toSandboxProvisioningError(
+        new Error("Docker sandbox exec timed out; private-container-canary"),
+        "docker",
+      );
+      state.isInternalMessageChannelMock.mockReturnValue(controlUi);
+      state.runEmbeddedAgentMock.mockRejectedValueOnce(error);
+      const result = await executeTestTurn({ sessionCtx: createDirectFailureSessionCtx() });
+      expect(result.kind).toBe("final");
+      if (result.kind === "final") {
+        expect(result.payload.isError).toBe(true);
+        expect(result.payload.text).toContain("a problem on our side");
+        expect(result.payload.text).not.toMatch(/workspace|runtime|administrator/u);
+        expect(result.payload.text).not.toContain("LLM request failed");
+        expect(result.payload.text).not.toContain("private-container-canary");
+      }
+    },
+  );
+
+  it("attributes a sandbox failure to the background follow-up", async () => {
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(
+      toSandboxProvisioningError(
+        new Error("Sandbox mounts changed; private-container-canary"),
+        "docker",
+      ),
+    );
+    const result = await executeTestTurn({
+      sessionCtx: createDirectFailureSessionCtx(),
+      followupRun: createFollowupRun({
+        scheduledAutomation: {
+          occurrence: TEST_SCHEDULED_OCCURRENCE,
+          admissionSource: "operator-schedule",
+          assertCurrent: vi.fn(),
+          job: {
+            id: "legacy-heartbeat",
+            name: "Legacy heartbeat",
+            enabled: true,
+            createdAtMs: 1,
+            updatedAtMs: 1,
+            schedule: { kind: "every", everyMs: 60_000 },
+            sessionTarget: "session:main",
+            wakeMode: "now",
+            state: {},
+            payload: { kind: "agentTurn", message: "Check pending work" },
+            legacyHeartbeatReplyPolicy: true,
+          },
+        },
+      }),
+    });
+    expect(result.kind).toBe("final");
+    if (result.kind === "final") {
+      expect(result.payload.isError).toBe(true);
+      expect(result.payload.text).toContain("background follow-up");
+      expect(result.payload.text).not.toContain("Please try again");
+      expect(result.payload.text).not.toContain("private-container-canary");
+    }
+  });
+
   it.each([false, true])(
     "retains missing usage from a discarded returned failure: %s",
     async (started) => {
@@ -412,7 +474,6 @@ describe("executeAgentTurn: provider failures", () => {
       expect(original.modelProfile.resolved.profileId).toBe("openclaw/gpt-5");
     },
   );
-
   it.each([
     { source: "admission", explicit: undefined, expected: ["medium", "medium"] },
     { source: "admission", explicit: "high", expected: ["medium", "high"] },
@@ -577,7 +638,6 @@ describe("executeAgentTurn: provider failures", () => {
       ).toEqual([undefined, undefined]);
     },
   );
-
   it("preserves item-conflict recovery in the Control UI reply and saved notice", async () => {
     const expected =
       "⚠️ The AI service could not recover saved conversation state (item_conflict). Retry this turn. If it still fails, run /compact or choose another model, and share the Gateway logs with the operator.";

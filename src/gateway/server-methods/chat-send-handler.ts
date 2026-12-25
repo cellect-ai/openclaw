@@ -86,6 +86,9 @@ export async function handleTrustedInternalChatSend(
     | "prepareAssistantTranscriptMessage"
     | "beforeDispatch"
     | "stageCreatedInput"
+    | "talkRelayAdmission"
+    | "inboundEventKind"
+    | "sourceReplyDeliveryMode"
   >,
 ): Promise<void> {
   const setupAuthority: ChatSendExternalAuthorityAdmission | undefined = inputOptions?.templateSetup

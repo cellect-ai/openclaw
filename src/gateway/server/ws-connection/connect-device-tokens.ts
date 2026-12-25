@@ -97,6 +97,9 @@ async function issueGatewayConnectDeviceTokens(params: {
           deviceId: device.id,
           role,
           scopes,
+          ...(role === "operator" && handoffBootstrapProfile?.allowedAgentIds
+            ? { allowedAgentIds: handoffBootstrapProfile.allowedAgentIds }
+            : {}),
           authenticatedToken: state.authResult.deviceTokenPerson
             ? (state.authenticatedDeviceToken ?? "")
             : undefined,
@@ -140,6 +143,9 @@ async function issueGatewayConnectDeviceTokens(params: {
         deviceId: device.id,
         role: bootstrapRole,
         scopes: bootstrapRoleScopes,
+        ...(bootstrapRole === "operator" && handoffBootstrapProfile.allowedAgentIds
+          ? { allowedAgentIds: handoffBootstrapProfile.allowedAgentIds }
+          : {}),
         isIssuanceCurrent: params.isIssuanceCurrent,
       });
       if (!extraToken) {

@@ -7,7 +7,10 @@ import type { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/r
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { FailoverError, type FallbackAttemptRecord } from "../../agents/failover-error.js";
-import { AUTH_INVALID_TOKEN_USER_TEXT } from "../../agents/failover/user-copy.js";
+import {
+  AUTH_INVALID_TOKEN_USER_TEXT,
+  GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+} from "../../agents/failover/user-copy.js";
 import { model as createModelFixture } from "../../agents/model-catalog-fixtures.test-support.js";
 import {
   initialModelFallbackAttemptOptions,
@@ -81,7 +84,7 @@ const productionBuilder = vi.hoisted(() => ({
   current: undefined as typeof buildEmbeddedRunExecutionParams | undefined,
 }));
 
-export const GENERIC_RUN_FAILURE_TEXT = "OpenClaw couldn’t finish this reply.";
+export const GENERIC_RUN_FAILURE_TEXT = GENERIC_EXTERNAL_RUN_FAILURE_TEXT;
 export function makeTestModel(id: string, contextTokens: number) {
   return createModelFixture(id, id, {
     contextWindow: contextTokens,

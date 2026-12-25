@@ -63,6 +63,11 @@ export async function prepareChatSendAttachments(params: {
   let recordingRevision: string | undefined;
   let explicitOriginTargetsPlugin = false;
   let prepareAttachmentsMs: number | undefined;
+  let parserFailureAborted: boolean | undefined;
+  const failureWasAborted = (error: unknown) =>
+    activeRunAbort.controller.signal.aborted &&
+    (context.chatRunState.hasAbortMarker(clientRunId) ||
+      Object.is(error, activeRunAbort.controller.signal.reason));
 
   try {
     const explicitOriginTargets = await resolveExplicitOriginBindingTargets(explicitOrigin);
@@ -201,6 +206,10 @@ export async function prepareChatSendAttachments(params: {
               : {}),
             signal: activeRunAbort.controller.signal,
             assertCurrent: assertInputCurrent,
+            onFailure: (error) => {
+              parserFailureAborted = failureWasAborted(error);
+              if (!parserFailureAborted) activeRunAbort.cleanup();
+            },
           });
           const parsedSupportsImages = imageSupport.value !== false;
           offloadedRefs = parsed.offloadedRefs;
@@ -249,10 +258,7 @@ export async function prepareChatSendAttachments(params: {
       );
     }
   } catch (err) {
-    const aborted =
-      activeRunAbort.controller.signal.aborted &&
-      (context.chatRunState.hasAbortMarker(clientRunId) ||
-        Object.is(err, activeRunAbort.controller.signal.reason));
+    const aborted = parserFailureAborted ?? failureWasAborted(err);
     if (!aborted) {
       activeRunAbort.cleanup();
     }

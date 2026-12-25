@@ -412,6 +412,7 @@ export async function runActiveReplySteer(
         : context;
     const injectionAttempt = await beginReplyMessageInjectionTarget(injectionTarget, text, {
       currentInboundContext: steeringContext,
+      expectedQuestionId: followupRun.expectedQuestionId,
       inboundAudio: followupRun.currentInboundAudio === true,
       assertCurrent: assertReadCurrent,
       toolAuthorityPreparation: bindPreparedToolAuthority(

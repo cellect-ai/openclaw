@@ -15,6 +15,13 @@ export type SlackMessageSourceOptions = {
   wasMentioned?: boolean;
   relayIdentity?: SlackSendIdentity;
   senderAuthentication?: "verified" | "asserted";
+  /** An admitted Fi operator intent owns an internal dispatch ID and a verified agent route. */
+  operatorTurn?: {
+    agentId: string;
+    sourceTs: string;
+    threadTs: string;
+    authorize: (sessionKey: string) => Promise<void>;
+  };
   eventScope?: SlackEventScope;
 };
 
@@ -33,6 +40,7 @@ export type PreparedSlackMessage = {
     signal: AbortSignal,
   ) => Promise<{ body: string | null; label: string } | undefined>;
   turn: {
+    storePath?: string;
     record: InboundReplyRecordOptions;
   };
   replyToMode: ReplyToMode;
@@ -41,6 +49,7 @@ export type PreparedSlackMessage = {
   slackMessageMetadata?: MessageMetadata;
   isDirectMessage: boolean;
   isRoomish: boolean;
+  suppressTypingReaction?: boolean;
   ackReactionMessageTs?: string;
   ackReactionValue: string;
   ackReactionPromise: Promise<boolean> | null;

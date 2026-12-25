@@ -16,6 +16,7 @@ import { markPluginToolRefusedBeforeEntry } from "./plugin-instance-error.js";
 import { capturePluginToolInvocation } from "./registry-lifecycle.js";
 import type { PluginRegistry, PluginToolRegistration } from "./registry-types.js";
 import { withPluginRuntimePluginScope } from "./runtime/gateway-request-scope.js";
+import { withPluginToolInvocationContext } from "./runtime/tool-invocation-context.js";
 import { copyPluginToolMeta } from "./tool-metadata.js";
 import type { OpenClawPluginToolContext } from "./types.js";
 
@@ -53,6 +54,7 @@ export function bindPluginToolCallbacks(
   memoryAudience?: OpenClawPluginToolContext["memoryAudience"],
   runId?: string,
   readActions?: readonly string[],
+  nativeContext?: OpenClawPluginToolContext,
 ): AnyAgentTool {
   const invokeGuarded = capturePluginToolInvocation(registry, entry.pluginId, () => {
     throw markPluginToolRefusedBeforeEntry(
@@ -119,7 +121,8 @@ export function bindPluginToolCallbacks(
       : bound;
   };
   const callbacks = {
-    execute: executeBound,
+    execute: (...args: Parameters<AnyAgentTool["execute"]>) =>
+      withPluginToolInvocationContext(tool.name, nativeContext, () => executeBound(...args)),
     ...(prepare
       ? { prepareArguments: (args: unknown) => invoke(() => prepare.call(tool, args)) }
       : {}),
@@ -208,6 +211,8 @@ export function createPluginToolFactoryResolver(logError: (message: string) => v
     ) {
       let resolved: ReturnType<PluginToolRegistration["factory"]> = null;
       let failed = false;
+      // Keep the host's invocation facts separate from the object a provider receives.
+      const nativeInvocationContext = ctx.messageChannel === "matrix" ? { ...ctx } : undefined;
       const factoryStartedAt = Date.now();
       try {
         resolved = entry.factory(ctx);
@@ -233,7 +238,7 @@ export function createPluginToolFactoryResolver(logError: (message: string) => v
         resultCount: failed || !resolved ? 0 : Array.isArray(resolved) ? resolved.length : 1,
         optional: entry.optional,
       });
-      return { resolved, failed };
+      return { resolved, failed, nativeInvocationContext };
     },
     report() {
       const last = factoryTimings.at(-1);

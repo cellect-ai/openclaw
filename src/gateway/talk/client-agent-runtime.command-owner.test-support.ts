@@ -1,3 +1,4 @@
+import { getAgentCommandAdmissionFacts } from "../../agents/agent-command-admission-facts.js";
 import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
 
 type Admission = { close: () => void };
@@ -11,6 +12,12 @@ export function createTalkCommandOwnerStandIn(params: {
       operationalRunInstance: opts.operationalRunInstance,
       operatorAuthority: opts.operatorAuthority,
       assertSourceCurrent: opts.assertSourceCurrent,
+      onAdmitted: opts.onAdmittedRunContext,
+      facts: {
+        runId: opts.runId,
+        agentId: opts.agentId,
+        ...(opts.runContext ? getAgentCommandAdmissionFacts(opts.runContext) : undefined),
+      },
     });
     try {
       opts.abortSignal?.throwIfAborted();

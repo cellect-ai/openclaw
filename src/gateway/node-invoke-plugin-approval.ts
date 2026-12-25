@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { getApprovalReviewerId } from "../infra/approval-decision-events.js";
 import { sanitizeApprovalScope } from "../infra/approval-scope.js";
+import { resolveBusinessApprovalConversation } from "../infra/business-approval-conversation.js";
 import {
   sanitizeExecApprovalDisplayText,
   sanitizeExecApprovalWarningText,
@@ -121,7 +123,23 @@ export function createPluginNodeInvokeApprovalRuntime(params: {
         return { id: placementGrantResolution.approvalId, decision: "allow-always" };
       }
       const { allowedDecisions, binding: placementGrant } = placementGrantResolution;
+      // Registered host policy supplies structured business intent. Worker payloads and
+      // technical node prompts cannot mint conversation approval provenance.
+      const conversation = resolveBusinessApprovalConversation({ scope: input.scope });
+      const localRunContext =
+        callerIdentity?.delegatedAuthority.kind === "local"
+          ? getAgentRunContext(callerIdentity.operationalRunInstance.runId)
+          : undefined;
+      const sessionId =
+        callerIdentity?.delegatedAuthority.kind === "worker"
+          ? callerIdentity.delegatedAuthority.turnClaim.sessionId
+          : localRunContext?.agentId === callerIdentity?.agentId &&
+              localRunContext?.sessionKey === callerIdentity?.sessionKey
+            ? localRunContext?.sessionId
+            : undefined;
       const request: PluginApprovalRequestPayload = {
+        ...(conversation ? { approvalOrigin: "plugin", conversation } : {}),
+        sessionId: sessionId ?? null,
         pluginId: params.pluginId,
         // Cut long text in the middle so the end of a path or command stays visible.
         title: truncateExecApprovalCommand(

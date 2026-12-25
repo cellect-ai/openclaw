@@ -4,15 +4,21 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { mimeTypeFromFilePath } from "openclaw/plugin-sdk/media-mime";
 import { formatAudioTranscriptForAgent } from "openclaw/plugin-sdk/media-understanding-runtime";
 import { buildInboundHistoryFromEntries } from "openclaw/plugin-sdk/reply-history";
+import { resolveMatrixInboundMediaContent } from "../media-content.js";
 import { isMatrixMediaSizeLimitError } from "../media-errors.js";
 import { formatMatrixMessageText, resolveMatrixMessageAttachment } from "../media-text.js";
 import { fetchMatrixPollSnapshot, type MatrixPollSnapshot } from "../poll-summary.js";
+import {
+  authorizeProjectionReply,
+  getSourceAuthorizedProjection,
+  sendProjectionReplyRejection,
+} from "../projection-reply-authorization.js";
 import { resolveMatrixThreadRootId } from "../relations.js";
+import { isMatrixReadOnlyProjectionRoom } from "../thread-bindings-shared.js";
 import { resolveMatrixMonitorCommandAccess } from "./access-state.js";
 import type { createMatrixEventContextResolver } from "./event-context.js";
 import {
   isMatrixAudioMediaEnabled,
-  resolveMatrixInboundMediaContent,
   resolveMatrixMentionPrecheckText,
   resolveMatrixPendingHistoryText,
 } from "./handler-helpers.js";
@@ -27,7 +33,7 @@ import { resolveMentions, stripMatrixMentionPrefix } from "./mentions.js";
 import { isMatrixAudioContent, matrixPreflightAudio } from "./preflight-audio.js";
 import { createRoomHistoryTracker, type HistoryEntry } from "./room-history.js";
 import { resolveMatrixInboundRouteAsync } from "./route.js";
-import { resolveMatrixThreadRouting } from "./threads.js";
+import { logMatrixInboundRoute, resolveMatrixThreadRouting } from "./threads.js";
 import type { MatrixRawEvent } from "./types.js";
 
 export async function resolveMatrixIngressContent(config: {
@@ -67,6 +73,8 @@ export async function resolveMatrixIngressContent(config: {
     mediaMaxBytes,
     dmSessionScope,
     getMemberDisplayName,
+    threadReplies,
+    dmThreadReplies,
   } = handler;
 
   const {
@@ -89,6 +97,22 @@ export async function resolveMatrixIngressContent(config: {
     accessState,
   } = access;
   const { resolveMessageIngress } = accessState;
+  if (isMatrixReadOnlyProjectionRoom(accountId, roomId)) {
+    discardReservedHistorySlot();
+    return undefined;
+  }
+  const sourceAuthorization = await authorizeProjectionReply({ core, accountId, roomId, senderId });
+  if (sourceAuthorization.outcome !== "allowed") {
+    await sendProjectionReplyRejection({
+      client,
+      roomId,
+      messageId,
+      threadRootId: getSourceAuthorizedProjection(accountId, roomId)?.conversationId,
+      reason: sourceAuthorization.outcome,
+    });
+    discardReservedHistorySlot();
+    return undefined;
+  }
   let content = accessContent;
   let pollSnapshot: MatrixPollSnapshot | null = null;
   if (isPollEvent) {
@@ -324,7 +348,14 @@ export async function resolveMatrixIngressContent(config: {
   });
   const { effectiveWasMentioned, shouldBypassMention } = mentionDecision;
   const canDetectMention = agentMentionRegexes.length > 0 || hasExplicitMention;
-  if (mentionDecision.shouldSkip) {
+  const cellectOrigin = (content as Record<string, unknown>)["com.cellect.origin"];
+  const isSilentContextNote =
+    Boolean(cellectOrigin) &&
+    typeof cellectOrigin === "object" &&
+    !Array.isArray(cellectOrigin) &&
+    (cellectOrigin as { silent?: unknown }).silent === true;
+  if (isSilentContextNote || mentionDecision.shouldSkip) {
+    const skipReason = isSilentContextNote ? "silent-context-note" : "no-mention";
     const pendingHistoryBody = preflightAudioTranscript
       ? formatAudioTranscriptForAgent(preflightAudioTranscript)
       : pendingHistoryText || pollSnapshot?.text;
@@ -347,7 +378,20 @@ export async function resolveMatrixIngressContent(config: {
         roomHistoryTracker.recordPending(roomId, pendingEntry, historyThreadId);
       }
     }
-    logger.info("skipping room message", { roomId, eventId: messageId, reason: "no-mention" });
+    logMatrixInboundRoute({
+      outcome: "skip",
+      reason: skipReason,
+      roomId,
+      eventId: messageId,
+      accountId,
+      isDirectMessage,
+      threadReplies,
+      dmThreadReplies,
+      threadRootId,
+      sessionThreadId: thread.threadId,
+      mentioned: wasMentioned,
+    });
+    logger.info("skipping room message", { roomId, eventId: messageId, reason: skipReason });
     return undefined;
   }
   if (preflightAudioTranscript) {
@@ -440,7 +484,7 @@ export async function resolveMatrixIngressContent(config: {
           roomId,
           historyLimit,
           {
-            sender: senderName,
+            sender: senderId,
             body: bodyText,
             timestamp: eventTs ?? undefined,
             messageId,
@@ -459,6 +503,18 @@ export async function resolveMatrixIngressContent(config: {
       })
     : undefined;
 
+  logMatrixInboundRoute({
+    outcome: "dispatch",
+    roomId,
+    eventId: messageId,
+    accountId,
+    isDirectMessage,
+    threadReplies,
+    dmThreadReplies,
+    threadRootId,
+    sessionThreadId: thread.threadId,
+    mentioned: wasMentioned,
+  });
   return {
     ...access,
     threadRootId,
@@ -466,6 +522,11 @@ export async function resolveMatrixIngressContent(config: {
     resolveMessageIngress,
     route: _route,
     hasExplicitSessionBinding,
+    sourceReplyAdmission:
+      sourceAuthorization.sourceReplyAdmission?.sessionKey.toLowerCase() ===
+      _route.sessionKey.toLowerCase()
+        ? { ...sourceAuthorization.sourceReplyAdmission, eventId: messageId }
+        : undefined,
     shouldRequireMention,
     wasMentioned,
     effectiveWasMentioned,

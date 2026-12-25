@@ -9,6 +9,11 @@ export type RealtimeVoiceProviderId = string;
 
 export type RealtimeVoiceRole = "user" | "assistant";
 
+export type RealtimeVoiceTranscriptUpdate = {
+  itemId?: string;
+  textMode: "delta" | "snapshot";
+};
+
 export type RealtimeVoiceCloseReason = "completed" | "error";
 
 export type RealtimeVoiceAudioFormat =
@@ -184,7 +189,7 @@ export type RealtimeVoiceBridgeCallbacks = {
     role: RealtimeVoiceRole,
     text: string,
     isFinal: boolean,
-    metadata?: { textMode: "snapshot" },
+    update?: RealtimeVoiceTranscriptUpdate,
   ) => void;
   handleDelegationInput?: (
     text: string,
@@ -259,7 +264,8 @@ export type RealtimeVoiceBridge = {
   setMediaTimestamp(ts: number): void;
   sendUserMessage?(
     text: string,
-    options?: { toolChoice?: { type: "function"; name: string } },
+    /** `"none"` keeps the response from calling tools where the provider supports it. */
+    options?: { toolChoice?: "none" | { type: "function"; name: string } },
   ): void;
   triggerGreeting?(instructions?: string): void;
   handleBargeIn?(options?: RealtimeVoiceBargeInOptions): void;
@@ -277,3 +283,5 @@ export type RealtimeVoiceBargeInOptions = {
   audioPlaybackActive?: boolean;
   force?: boolean;
 };
+
+export type { RealtimeVoiceBridgeCreateRequest } from "./provider-contexts.js";

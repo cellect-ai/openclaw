@@ -33,6 +33,7 @@ export async function abortControlledSubagents(params: {
   stopParentAfterCapture?: boolean;
   parentStopAccepted?: () => boolean;
   stopSource?: ExplicitRunStopSource | "talk";
+  preservePendingInputs?: true;
   prepareSelection?: {
     acceptsRequest: SubagentRequestSessionOrigin["acceptsRequest"];
     prepare: () => Promise<{
@@ -247,6 +248,7 @@ export async function abortControlledSubagents(params: {
         },
         assertCurrent,
         beforeKill,
+        ...(params.preservePendingInputs ? { preservePendingInputs: true } : {}),
       });
     }
   } catch (error) {

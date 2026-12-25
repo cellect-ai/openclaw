@@ -8,6 +8,7 @@ import { runWithLocalStateOwner } from "../../cli/local-state-owner.js";
 import { captureMemoryExactSessionReader } from "../../config/sessions/session-accessor.memory-exact-read.js";
 import { onAgentEvent } from "../../infra/agent-events.js";
 import { onApprovalDecision } from "../../infra/approval-decision-events.js";
+import { registerConversationLifecycleTransport } from "../../infra/conversation-lifecycle.js";
 import {
   listImageGenerationProviders,
   listMusicGenerationProviders,
@@ -357,11 +358,28 @@ export const createPluginRuntime: PluginRuntimeFactory = (
       search: runWebSearch,
     },
     channel: createRuntimeChannel(
-      _options.dispatchReplyFromConfig
-        ? { dispatchReplyFromConfig: _options.dispatchReplyFromConfig }
+      _options.dispatchReplyFromConfig ||
+        _options.channelRuntimeContextsOverlay ||
+        _options.channelRuntimeContextsDonor
+        ? {
+            ...(_options.dispatchReplyFromConfig
+              ? { dispatchReplyFromConfig: _options.dispatchReplyFromConfig }
+              : {}),
+            ...(_options.channelRuntimeContextsOverlay
+              ? { runtimeContextsOverlay: _options.channelRuntimeContextsOverlay }
+              : {}),
+            ...(_options.channelRuntimeContextsDonor
+              ? { runtimeContextsDonor: _options.channelRuntimeContextsDonor }
+              : {}),
+          }
         : undefined,
     ),
-    events: { onAgentEvent, onApprovalDecision, onSessionTranscriptUpdate },
+    events: {
+      onAgentEvent,
+      onApprovalDecision,
+      registerConversationLifecycleTransport,
+      onSessionTranscriptUpdate,
+    },
     logging: createRuntimeLogging(),
     state: base.state,
 

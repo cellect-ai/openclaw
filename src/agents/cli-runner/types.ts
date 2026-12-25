@@ -14,6 +14,7 @@ import type {
   CliBackendExecuteV2,
   CliBackendExecutionMode,
   CliBackendPromptContext,
+  CliBackendTurnInterrupt,
 } from "../../plugins/cli-backend.types.js";
 import type { MemoryAudience } from "../../plugins/memory-provider-types.js";
 import type { PluginInstanceConsumer } from "../../plugins/plugin-instance.types.js";
@@ -269,4 +270,12 @@ export type PreparedCliRunContext = {
   trajectoryRecorder?: {
     recordEvent: (type: string, data?: Record<string, unknown>) => void;
   } | null;
+};
+
+export type CliMcpCapture = {
+  captureKey?: string;
+  beginCapture: (captureKey: string | undefined, assertCurrent: () => void) => void;
+  registerTurnInterrupt?: (interrupt: CliBackendTurnInterrupt | undefined) => void;
+  waitForTurnInterrupt?: () => Promise<void>;
+  onInputSubmitted?: () => void;
 };

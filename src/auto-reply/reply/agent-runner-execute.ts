@@ -16,6 +16,7 @@ import type { ReplyPayload } from "../types.js";
 import { withAgentTurnCompletion } from "./agent-runner-completion.js";
 import {
   resolveReplyRunDeliveryContext,
+  resolveReplyDeliverySourceMessageId,
   resolveSourceReplyPolicy,
   scheduleFollowupDrainAfterReplyOperationClear,
   type RunReplyAgentParams,
@@ -28,6 +29,7 @@ import {
 } from "./agent-runner-result-accounting.js";
 import { finalizeReplyAgentRun } from "./agent-runner-result.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
+import { promoteSettledClosedPendingFinalDelivery } from "./dispatch-from-config.pending-final.js";
 import { createFollowupRunner } from "./followup-runner.js";
 import {
   buildRecoverablePendingFinalDeliveryText,
@@ -251,25 +253,38 @@ async function executePreparedReplyAgentRunWithCompletion(
           if (!sourceReplyPolicy.suppressDelivery) {
             const pendingFinalDeliveryIntentId = crypto.randomUUID();
             const pendingFinalDeliveryDeliveryId = crypto.randomUUID();
+            const deliveryContext = resolveReplyRunDeliveryContext({
+              ...context,
+              sessionKey,
+              sessionEntry: activeSessionEntry,
+            });
+            const sourceMessageId = resolveReplyDeliverySourceMessageId(
+              context.sessionCtx,
+              deliveryContext,
+            );
             setReplyPayloadMetadata(hookReply, {
               pendingFinalDeliveryCompletion: {
                 agentId: followupRun.run.agentId,
                 deliveryId: pendingFinalDeliveryDeliveryId,
                 intentId: pendingFinalDeliveryIntentId,
+                sourceMessageId,
                 sessionId: replyOperation.sessionId,
                 sessionKey,
                 storePath,
               },
             });
+            await promoteSettledClosedPendingFinalDelivery({
+              agentId: followupRun.run.agentId,
+              storePath,
+              sessionKey,
+              sessionEntry: activeSessionEntry,
+            });
             await recordPendingDelivery({
               text: hookFinalDeliveryText ?? "",
               intentId: pendingFinalDeliveryIntentId,
               deliveries: [{ id: pendingFinalDeliveryDeliveryId, state: "prepared" }],
-              context: resolveReplyRunDeliveryContext({
-                ...context,
-                sessionKey,
-                sessionEntry: activeSessionEntry,
-              }),
+              context: deliveryContext,
+              sourceMessageId,
             });
           }
         }

@@ -49,7 +49,6 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-internal.js";
 import { updateChatRunProvider } from "../chat-abort.js";
-import { discardPreparedInboundMedia } from "../chat-attachments.js";
 import { recordSessionOperatorSource } from "../session-operator-sources.js";
 import { prepareGatewaySkillLibraryTurn } from "../skill-library-authoring.js";
 import { formatForLog } from "../ws-log.js";
@@ -60,11 +59,13 @@ import { projectChatCommandDisplay } from "./chat-command-display.js";
 import type { StartChatDispatchParams } from "./chat-send-agent-dispatch.types.js";
 import { scheduleChatDashboardSessionTitle } from "./chat-send-background.js";
 import { readChatSendReplyPayload } from "./chat-send-command-replies.js";
+import { createChatCompletionFallback } from "./chat-send-completion-fallback.js";
 import { createChatSendDashboardReadAdmission } from "./chat-send-dashboard-authority.js";
 import {
   createChatSendDispatchErrorLifecycle,
   resolveChatSendReturnedOutcome,
 } from "./chat-send-dispatch-errors.js";
+import { settleChatDispatch } from "./chat-send-dispatch-settlement.js";
 import { runChatSendExternalDispatch } from "./chat-send-external-dispatch.js";
 import {
   createChatSendInjectionDisposition,
@@ -95,6 +96,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     client,
     context,
     toolsAllow,
+    sourceReplyDeliveryMode,
     deferWorkspaceBootstrap,
     skillLibrary,
     cronCreatorAuthority,
@@ -115,8 +117,16 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     messageInjectionTarget,
     retainGatewayWorkAdmission,
   } = admission;
-  const { agentId, cfg, clientRunId, expectedLeafEntryId, storePath, selectedAgent, sessionKey } =
-    session;
+  const {
+    agentId,
+    cfg,
+    clientRunId,
+    expectedLeafEntryId,
+    storePath,
+    selectedAgent,
+    sessionKey,
+    timeoutMs,
+  } = session;
   let { entry } = session;
   const { p, supportsTaskSuggestions } = request;
   const {
@@ -179,6 +189,11 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     session,
     userTurnRecorder,
   });
+  const scheduleCompletionFallback = createChatCompletionFallback(
+    params,
+    replyDispatch,
+    () => replyDispatchRun,
+  );
   const queuedFollowup = createChatSendTurnAdoptionLifecycle({
     requesterContext: mediaRequester,
     accountId,
@@ -519,6 +534,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                   providerReviewAcknowledgment: request.providerReviewAcknowledgment,
                   dashboardReadAdmission,
                   skillLibraryAuthoring,
+                  ...(sourceReplyDeliveryMode ? { sourceReplyDeliveryMode } : {}),
                   ...(cronCreatorAuthority
                     ? { cronCreatorAuthorityCapability: cronCreatorAuthority }
                     : {}),
@@ -548,7 +564,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                   images: replyOptionImages,
                   imageOrder: imageOrder.length > 0 ? imageOrder : undefined,
                   media: replyOptionMedia?.filter((fact) => !fact.nativeAudio),
-                  ...(p.timeoutMs !== undefined ? { timeoutOverrideMs: p.timeoutMs } : {}),
+                  timeoutOverrideMs: timeoutMs,
                   thinkingLevelOverride: p.thinking,
                   normalizeThinkingLevelOverride: request.normalizeThinkingLevelOverride,
                   fastModeOverride: p.fastMode,
@@ -783,6 +799,9 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
               : undefined;
           const hasTerminalAgentError = agentFailed || completionError !== undefined;
           const terminalErrorMessage = returnedAgentErrorMessage ?? completionError;
+          await scheduleCompletionFallback(
+            hasTerminalAgentError ? terminalErrorMessage : undefined,
+          );
           if (!context.chatRunState.hasAbortMarker(clientRunId)) {
             if (
               hasTerminalAgentError &&
@@ -869,29 +888,11 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
         dispatchStartedAtMs,
       );
     })
-    .catch((error: unknown) => {
+    .catch(async (error: unknown) => {
       diagnostics.finish(dispatchDisposition);
-      return dispatchErrorLifecycle.handleError(error);
+      await dispatchErrorLifecycle.handleError(error);
+      await scheduleCompletionFallback(String(error));
     });
   trackSessionControllerSourceWork(admission.sourceRef.input, dispatch);
-  const completion = (async () => {
-    try {
-      await dispatch;
-    } finally {
-      titleTurn.resolve();
-      await dispatchErrorLifecycle.finalize();
-      emitSessionsChanged(
-        context,
-        { sessionKey, agentId, reason: "agent.input.settled" },
-        { accessChanged: false, rowScope: "runtime" },
-      );
-      if (userTurnRecorder.isBlocked() && attachments.offloadedRefs.length > 0) {
-        void discardPreparedInboundMedia(attachments.offloadedRefs);
-      }
-    }
-  })();
-  void completion.catch((error: unknown) => {
-    context.logGateway.warn(`webchat dispatch settlement failed: ${formatForLog(error)}`);
-  });
-  return completion;
+  return settleChatDispatch(params, dispatch, titleTurn, dispatchErrorLifecycle);
 }

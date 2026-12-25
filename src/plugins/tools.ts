@@ -586,7 +586,7 @@ function* resolvePluginToolsFromRegistry(
       if (factoryResult.failed) {
         continue;
       }
-      const { resolved } = factoryResult;
+      const { resolved, nativeInvocationContext } = factoryResult;
       if (!resolved) {
         if (declaredNames.length > 0) {
           context.logger.debug?.(
@@ -678,6 +678,7 @@ function* resolvePluginToolsFromRegistry(
                     factoryContext.memoryAudience,
                     factoryContext.runId,
                     manifestPlugin?.toolMetadata?.[name]?.readOnlyActions,
+                    nativeInvocationContext,
                   ),
                 };
           }

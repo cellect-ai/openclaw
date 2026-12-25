@@ -56,6 +56,7 @@ describe("sendCronAnnouncePayloadStrict", () => {
     );
     vi.spyOn(deliveryQueue, "inspectDeliveryQueueReceipt").mockResolvedValue({
       status: undefined,
+      completionReceipt: null,
       pendingEntry: null,
     });
     mocks.deliverOutboundPayloads

@@ -182,7 +182,9 @@ export function resolvePluginLoadContext(options: PluginLoadOptions) {
   const activeRegistry =
     runtimeSubagentMode === "gateway-bindable" &&
     options.mode !== "cli-metadata" &&
-    (!options.runtimeOptions?.nodes || !options.runtimeOptions?.subagent)
+    (!options.runtimeOptions?.nodes ||
+      !options.runtimeOptions?.subagent ||
+      !options.runtimeOptions?.channelRuntimeContextsDonor)
       ? getActivePluginRegistry()
       : undefined;
   const borrowedGatewayRuntime = activeRegistry
@@ -300,6 +302,12 @@ export function resolvePluginLoadContext(options: PluginLoadOptions) {
       modelConfig: resolveRuntimeBindingCacheId(options.runtimeOptions?.modelConfig),
       nodes: resolveRuntimeBindingCacheId(options.runtimeOptions?.nodes),
       subagent: resolveRuntimeBindingCacheId(options.runtimeOptions?.subagent),
+      channelRuntimeContextsOverlay: resolveRuntimeBindingCacheId(
+        options.runtimeOptions?.channelRuntimeContextsOverlay,
+      ),
+      channelRuntimeContextsDonor: resolveRuntimeBindingCacheId(
+        options.runtimeOptions?.channelRuntimeContextsDonor,
+      ),
       borrowRegistry: resolveRuntimeBindingCacheId(options.borrowRegistry),
       borrowLendingConfig:
         options.borrowRegistry &&

@@ -135,6 +135,7 @@ type SpawnAcpContext = SpawnRequesterConversationSource & {
   gitContributorProfileId?: string;
   expectedParentSessionId?: string;
   requesterTurnRunId?: string;
+  withRequesterAuthority?: <T>(run: () => T) => T;
   completionOwnerKey?: string;
   requesterAgentIdOverride?: string;
   agentChannel?: string;
@@ -663,6 +664,7 @@ export async function spawnAcpDirect(
   const pipelineResult = await runSpawnPipeline({
     adapter,
     assertActive: ctx.assertActive,
+    withRequesterAuthority: ctx.withRequesterAuthority,
     admissionReservation,
     hookRunner: getGlobalHookRunner(),
     progressOrigin,

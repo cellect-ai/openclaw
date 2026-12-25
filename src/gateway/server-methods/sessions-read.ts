@@ -31,6 +31,10 @@ import {
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
 import { errorShapeFromError } from "../error-shape.js";
+import {
+  isBrowserSessionReadAllowed,
+  requiresBrowserSessionReadBoundary,
+} from "../matrix-browser-session-authorization.js";
 import { hasOperatorBoundary, operatorSessionCap } from "../operator-role-policy.js";
 import { readSessionMemberProfile } from "../session-member-profile.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
@@ -186,7 +190,9 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
         await membershipProjection.prepareSelection();
         await membershipProjection.prepareMembership();
       }
-      const restrictVisibility = restrictIncognito || restrictRoleVisibility;
+      const restrictBrowserBoundary = requiresBrowserSessionReadBoundary(client);
+      const restrictVisibility =
+        restrictBrowserBoundary || restrictIncognito || restrictRoleVisibility;
       if (requestedAgentId && !params.sessionKeys && configured) {
         respond(
           false,
@@ -242,7 +248,7 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
           ? createSessionListEntryFilter({ client, cfg: currentPolicyConfig })
           : undefined;
         const entries = new Map<string, SessionEntry>();
-        if (roleVisibilityFilter) {
+        if (roleVisibilityFilter || restrictBrowserBoundary) {
           for (const rows of entriesByTarget ?? []) {
             for (const { sessionKey, entry } of rows) {
               const parsed = parseAgentSessionKey(sessionKey);
@@ -274,6 +280,16 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
               sessionKey,
               target: null,
             }) !== null
+          ) {
+            return false;
+          }
+          if (
+            !isBrowserSessionReadAllowed({
+              cfg: currentPolicyConfig,
+              client,
+              sessionKey,
+              sessionEntry: entry,
+            })
           ) {
             return false;
           }
@@ -517,6 +533,12 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
                 })
               : undefined;
             return current?.entry.sessionId &&
+              isBrowserSessionReadAllowed({
+                cfg: policyConfig,
+                client,
+                sessionKey: current.key,
+                sessionEntry: current.entry,
+              }) &&
               visibilityFilter?.(current.key, current.entry) !== false
               ? current
               : undefined;
@@ -578,6 +600,12 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
               : undefined;
             if (
               !current ||
+              !isBrowserSessionReadAllowed({
+                cfg: policyConfig,
+                client,
+                sessionKey: current.key,
+                sessionEntry: current.entry,
+              }) ||
               current.agentId !== previous.record.agentId ||
               current.key !== previous.record.key ||
               current.storeTarget.storePath !== previous.record.storeTarget.storePath ||

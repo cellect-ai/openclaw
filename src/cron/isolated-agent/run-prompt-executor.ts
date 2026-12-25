@@ -1,4 +1,3 @@
-import { resolveGroupToolPolicy } from "../../agents/agent-tools.policy.js";
 import {
   cliBackendAcceptsAuthProfileForwarding,
   resolveCliExecutionAuthProfileId,
@@ -22,12 +21,15 @@ import {
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../../agents/prepared-model-runtime-generation-scope.js";
 import { isPreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
-import { resolveScheduledToolCallerContext } from "../../agents/scheduled-tool-policy.js";
+import { isCliProvider } from "../../agents/model-selection-cli.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
+import {
+  isRestrictedBackgroundHookRun,
+  SHADOW_CLI_REFUSAL,
+} from "../../agents/shadow-hook-tool-policy.js";
 import { resolveDeferredLifecycleTerminal } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
 import type { VerboseLevel } from "../../auto-reply/thinking.js";
 import { hasCliSessionReuseMetadata } from "../../config/sessions/cli-session-binding.js";
-import { registerCronRunExecSource } from "../../infra/cron-run-exec-source.js";
 import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import {
@@ -36,12 +38,10 @@ import {
 } from "../../sessions/user-turn-transcript.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
-import { resolveCronJobConfigRevision } from "../config-revision.js";
-import { resolveCronJobToolPolicyContext } from "../execution-context-admission.js";
 import { resolveScheduledRunMemoryReceipt } from "../execution-context-registry.js";
+import { requiresLegacyHeartbeatExplicitReply } from "../legacy-heartbeat-reply-policy.js";
 import { prepareCronRunAdmission } from "../run-admission.js";
 import { resolveCronAuthenticatedChannelRequester } from "../tools-allow-provenance.js";
-import { isCommandStyleCronMessage } from "./command-style-prompt.js";
 import { pickLastCronTextErrorPayload } from "./helpers.js";
 import {
   assertCronCandidateSandboxPlacement,
@@ -50,7 +50,6 @@ import {
   resolveCronSandboxPlacement,
   type CronSandboxPlacement,
 } from "./run-admission.js";
-import { finalizeCronPromptForResolvedTools } from "./run-delivery-trace.js";
 import {
   resolveBootstrapWarningSignaturesSeen,
   resolveCronAgentLane,
@@ -62,6 +61,8 @@ import {
   prepareCronModelResolveInput,
   resolveCronFallbacksOverride,
 } from "./run-fallback-policy.js";
+import { prepareCronPromptPolicy } from "./run-prompt-policy.js";
+import { registerCronPromptSources } from "./run-prompt-sources.js";
 import { setCronSessionAgentHarnessId, setCronSessionRuntimeModel } from "./run-session-state.js";
 import { resolveSessionRuntimeOverrideForProvider } from "./run.runtime.js";
 import type { CronCompletedPromptRun } from "./run.types.js";
@@ -71,6 +72,15 @@ type CronEmbeddedRuntime = typeof import("./run-embedded.runtime.js");
 const cronEmbeddedRuntimeLoader = createLazyImportLoader<CronEmbeddedRuntime>(
   () => import("./run-embedded.runtime.js"),
 );
+
+export function assertShadowRunNotCli(
+  sessionKeys: Array<string | undefined | null>,
+  cliExecution: boolean,
+): void {
+  if (cliExecution && isRestrictedBackgroundHookRun(...sessionKeys)) {
+    throw new Error(SHADOW_CLI_REFUSAL);
+  }
+}
 
 export function createCronPromptExecutor(
   params: Omit<
@@ -93,41 +103,13 @@ export function createCronPromptExecutor(
   let bootstrapPromptWarningSignaturesSeen = resolveBootstrapWarningSignaturesSeen(
     params.cronSession.sessionEntry.systemPromptReport,
   );
-  const bootstrapContextMode =
-    (params.agentPayload?.lightContext ??
-    isCommandStyleCronMessage(params.agentPayload?.message ?? ""))
-      ? "lightweight"
-      : undefined;
-  const { sourceDelivery, runId, job, agentPayload } = params;
-  const scheduledToolPolicy = resolveCronJobToolPolicyContext(job, agentPayload?.toolsAllow);
-  const messageChannel = sourceDelivery.target.channel ?? params.resolvedDelivery.channel;
-  if (scheduledToolPolicy?.mode === "account") {
-    const callerContext = resolveScheduledToolCallerContext({ scheduledToolPolicy });
-    resolveGroupToolPolicy({
-      config: params.cfgWithAgentDefaults,
-      sessionKey: scheduledToolPolicy.ownerSessionKey,
-      messageProvider: callerContext.local ? messageChannel : (callerContext.channel ?? undefined),
-      accountId: scheduledToolPolicy.ownerAccountId,
-      requireConfiguredAccount: true,
-      senderPolicyMode: "never",
-    });
-  }
-  const finalizePromptForResolvedTools = ({
-    prompt,
-    messageToolAvailable,
-  }: {
-    prompt: string;
-    messageToolAvailable: boolean;
-  }) =>
-    finalizeCronPromptForResolvedTools({
-      prompt,
-      execution: params.usesDetachedRunSession ? "detached" : "conversation",
-      messageToolAvailable,
-      deliveryRequested: params.deliveryRequested,
-      resolvedDelivery: params.resolvedDelivery,
-      sourceDelivery,
-      messageToolFormatPrompt: params.messageToolFormatPrompt,
-    });
+  const { sourceDelivery, runId, job } = params;
+  const {
+    bootstrapContextMode,
+    scheduledToolPolicy,
+    messageChannel,
+    finalizePromptForResolvedTools,
+  } = prepareCronPromptPolicy(params);
   let pendingUserTurn:
     | {
         promptText: string;
@@ -218,18 +200,7 @@ export function createCronPromptExecutor(
     await params.recordScheduledMemoryParent?.(
       resolveScheduledRunMemoryReceipt(scheduledExecution.result),
     );
-    using cronRunExecSource = new DisposableStack();
-    try {
-      cronRunExecSource.defer(
-        registerCronRunExecSource(runId, {
-          agentId: params.agentId,
-          jobId: params.job.id,
-          jobConfigRevision: resolveCronJobConfigRevision(params.job),
-          jobName: params.job.name,
-          standingGrantAuthority: cronAdmission.standingGrantAuthority,
-        }),
-      );
-    } catch {}
+    using cronRunExecSource = registerCronPromptSources(params, runId, cronAdmission);
     const { modelResolve, currentChannelId } = await prepareCronModelResolveInput({
       ...params,
       trigger,
@@ -300,6 +271,18 @@ export function createCronPromptExecutor(
           runOptions.route.kind === "cli" ? runOptions.route.backend : providerOverride;
         const { plan } = runOptions;
         const candidateRuntime = plan.runtime;
+        assertShadowRunNotCli(
+          [params.runSessionKey, params.agentSessionKey],
+          cliExecution || isCliProvider(candidateRuntime, params.cfgWithAgentDefaults),
+        );
+        const legacyHeartbeatExplicitOnly = requiresLegacyHeartbeatExplicitReply({
+          job: params.job,
+          config: params.cfgWithAgentDefaults,
+          chatType: params.resolvedDelivery.ok
+            ? params.resolvedDelivery.sessionRoute?.chatType
+            : undefined,
+          runtime: candidateRuntime,
+        });
         assertCronRuntimeAuthorityCandidate({
           authority: params.job.runtimeAuthority,
           candidateRuntime,
@@ -359,6 +342,11 @@ export function createCronPromptExecutor(
             jobId: params.job.id,
             toolBindings: scheduledKnowledgeScribeBindings(job),
             ...cronAdmission.scheduledSender,
+            ...((params.mailWakeSessionKey ||
+              params.agentSessionKey.toLowerCase().includes(":hook:fi-mail:")) &&
+            params.mailRequesterSenderId
+              ? { senderId: params.mailRequesterSenderId }
+              : {}),
             messageActionTurnCapability: cronAdmission.messageActionTurnCapability,
             config: params.cfgWithAgentDefaults,
             prompt: promptText,
@@ -379,7 +367,9 @@ export function createCronPromptExecutor(
             extraSystemPromptTurnContext: params.deliverySystemPrompt
               ? { start: 0, text: params.deliverySystemPrompt }
               : undefined,
-            sourceReplyDeliveryMode: sourceDelivery.sourceReplyDeliveryMode,
+            sourceReplyDeliveryMode: legacyHeartbeatExplicitOnly
+              ? "message_tool_only"
+              : sourceDelivery.sourceReplyDeliveryMode,
             requireExplicitMessageTarget: sourceDelivery.messageTool.requireExplicitTarget,
             messageToolFinalByDefault: sourceDelivery.messageTool.finalByDefault,
             scheduledToolPolicy,
@@ -483,6 +473,7 @@ export function createCronPromptExecutor(
                   cliSessionBinding && hasCliSessionReuseMetadata(cliSessionBinding)
                     ? cliSessionBinding
                     : undefined;
+                assertShadowRunNotCli([params.runSessionKey, params.agentSessionKey], true);
                 const candidateResult = await runCliAgent({
                   ...buildCommonRunParams(),
                   diagnosticOwner,
@@ -500,7 +491,12 @@ export function createCronPromptExecutor(
                   authProfileId,
                   cliSessionId: cliSessionBinding?.sessionId,
                   cliSessionBinding: guardedCliSessionBinding,
-                  cliSessionBindingFacts: params.cliSessionBindingFacts,
+                  cliSessionBindingFacts: legacyHeartbeatExplicitOnly
+                    ? {
+                        ...params.cliSessionBindingFacts,
+                        sourceReplyDeliveryMode: "message_tool_only",
+                      }
+                    : params.cliSessionBindingFacts,
                   toolsAllow: resolveCliRuntimeToolsAllow(params.agentPayload?.toolsAllow),
                   abortSignal: cliAbortSignal,
                 });
@@ -579,6 +575,9 @@ export function createCronPromptExecutor(
           deferTerminalLifecycle: true,
           onAgentEvent: params.lifecycle.note,
           disableMessageTool: !sourceDelivery.messageTool.enabled,
+          sourceReplyDeliveryMode: legacyHeartbeatExplicitOnly
+            ? "message_tool_only"
+            : sourceDelivery.sourceReplyDeliveryMode,
           forceMessageTool: sourceDelivery.messageTool.force,
           allowTransientCooldownProbe: runOptions.allowTransientCooldownProbe,
           releaseUnstartedProbe: runOptions.releaseUnstartedProbe,

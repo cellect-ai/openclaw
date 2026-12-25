@@ -24,6 +24,7 @@ import {
   resolveSessionToolsVisibility,
 } from "../../plugin-sdk/session-visibility.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
+import { isBrowserSessionReadAllowed } from "../matrix-browser-session-authorization.js";
 import {
   toProjectedSessionSharingTarget,
   withReadySessionRows,
@@ -157,7 +158,18 @@ export async function searchRecallSessionTranscripts(params: {
       } else {
         row = select(key, true);
       }
-      if (!row || row.entry.incognito || row.selection.isPhantom || row.selection.isCronRun) {
+      if (
+        !row ||
+        !isBrowserSessionReadAllowed({
+          cfg: policyConfig,
+          client: params.client,
+          sessionKey: row.key,
+          sessionEntry: row.entry,
+        }) ||
+        row.entry.incognito ||
+        row.selection.isPhantom ||
+        row.selection.isCronRun
+      ) {
         return false;
       }
       let requesterCreated = false;

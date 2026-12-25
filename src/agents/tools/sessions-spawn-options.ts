@@ -2,6 +2,7 @@ import type { CyberAccessProgram } from "../../../packages/gateway-protocol/src/
 import type { TelegramPostingRestriction } from "../../channels/telegram-posting-restrictions.types.js";
 import type { ReplyToMode } from "../../config/types.base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { MediaFact } from "../../media/media-facts.js";
 import type { SpawnedToolContext } from "../spawned-context.js";
 import type {
   countActiveRunsForSession,
@@ -35,7 +36,12 @@ export type SessionsSpawnToolOptions = {
   swarmCollector?: boolean;
   oneShotCliRun?: boolean;
   expectedParentSessionId?: string;
+  parentTurnMedia?: readonly MediaFact[];
   independent?: boolean;
+  /** What started the parent run; with `inputProvenance`, identifies a wake turn. */
+  trigger?: string;
+  /** Host-recorded provenance of the parent turn's input, never model input. */
+  inputProvenance?: { kind?: string; sourceTool?: string };
   signal?: AbortSignal;
   assertActive?: () => void;
 } & SpawnedToolContext;

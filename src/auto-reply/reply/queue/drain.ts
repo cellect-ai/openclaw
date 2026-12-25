@@ -1,7 +1,12 @@
 import { appendCurrentInboundContext } from "../../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { NO_REQUESTER_SENDER } from "../../../agents/requester-origin.js";
 import { compareChannelAdmissionParticipants } from "../../../channels/message-access/admission-evidence.js";
-import { runWithoutSessionActorStorage } from "../../../config/sessions/session-actor-storage-binding.js";
+import { isChatSessionStorageAdmissionEnded } from "../../../config/sessions/session-actor-storage-admission.js";
+import {
+  getSessionActorStorageBinding,
+  runWithoutSessionActorStorage,
+} from "../../../config/sessions/session-actor-storage-binding.js";
+import { runWithCurrentOrFreshSessionActorStorage } from "../../../config/sessions/session-actor-storage-readmission.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { isOperatorAuthorityUnavailable } from "../../../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../../../infra/restart-recovery-errors.js";
@@ -327,15 +332,28 @@ export function rememberFollowupDrainCallback(
     try {
       await runWithGatewayDetachedWorkContinuation(
         () =>
-          runOutsideAdmittedTurnScopes(() => {
-            entered = true;
-            mailbox.dispatchEnabled = false;
-            return runWithSessionControllerCleanup(() =>
-              runWithoutSessionActorStorage(() =>
-                executeClaim(claim, runFollowup, admissionSessionRebind),
-              ),
-            );
-          }),
+          (() => {
+            const runClaim = () =>
+              runOutsideAdmittedTurnScopes(() => {
+                entered = true;
+                mailbox.dispatchEnabled = false;
+                return runWithSessionControllerCleanup(() =>
+                  executeClaim(claim, runFollowup, admissionSessionRebind),
+                );
+              });
+            const inheritedStorage = getSessionActorStorageBinding({ sessionKey: mailbox.key });
+            if (inheritedStorage) {
+              try {
+                inheritedStorage.authority.assertCurrent();
+              } catch (error) {
+                if (isChatSessionStorageAdmissionEnded(error)) {
+                  return runWithCurrentOrFreshSessionActorStorage(mailbox.key, runClaim);
+                }
+                throw error;
+              }
+            }
+            return runWithoutSessionActorStorage(runClaim);
+          })(),
         "session:mailbox-turn",
       );
     } catch (error) {

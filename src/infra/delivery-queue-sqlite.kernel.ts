@@ -101,6 +101,11 @@ export function inspectDeliveryQueueReceiptInDatabase(
           : undefined;
       return {
         status,
+        completionReceipt:
+          status === "completed"
+            ? (loadDeliveryQueueEntryInDatabase(database, input.queueName, input.id, "all")
+                ?.completionReceipt ?? null)
+            : null,
         ...(cronRunReceipt !== undefined ? { cronRunReceipt } : {}),
         pendingEntry:
           input.includePending && status === "pending"
@@ -249,10 +254,19 @@ export function completeDeliveryQueueEntryInDatabase(
   database: OpenClawStateDatabase,
   queueName: string,
   id: string,
+  completionReceipt?: Readonly<{ platformMessageId: string }>,
 ): void {
   const now = Date.now();
   const current = loadDeliveryQueueEntryInDatabase(database, queueName, id, "pending");
-  completeLoadedDeliveryQueueEntryInDatabase(database, queueName, id, current, now);
+  completeLoadedDeliveryQueueEntryInDatabase(
+    database,
+    queueName,
+    id,
+    current,
+    now,
+    undefined,
+    completionReceipt,
+  );
 }
 
 function pruneBoundedDeliveryQueueTombstones(
@@ -280,6 +294,7 @@ export function completeLoadedDeliveryQueueEntryInDatabase(
   current: DeliveryQueueEntryState | null,
   now = Date.now(),
   cronRunReceipt?: CronRunDeliveryReceipt,
+  completionReceipt?: Readonly<{ platformMessageId: string }>,
 ): void {
   const requestedRetention = current?.completionRetention;
   const retention = parseDeliveryQueueCompletionRetention(requestedRetention, id);
@@ -287,7 +302,12 @@ export function completeLoadedDeliveryQueueEntryInDatabase(
     throw new Error(`Invalid bounded delivery completion retention: ${queueName}/${id}`);
   }
   const tombstone = {
-    ...projectDeliveryQueueTerminalEntry({ id, retryCount: 0 }, now, "completed", retention),
+    ...projectDeliveryQueueTerminalEntry(
+      { id, retryCount: 0, completionReceipt },
+      now,
+      "completed",
+      retention,
+    ),
     ...(cronRunReceipt ? { cronRunReceipt } : {}),
   };
   const completed = upsertDeliveryQueueEntryInDatabase(

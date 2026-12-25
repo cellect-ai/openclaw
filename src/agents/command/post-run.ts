@@ -2,9 +2,11 @@ import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion"
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { recordGoalCommandSettlement } from "../../auto-reply/reply/goal-continuation.js";
+import { notifyNativeFinalDeliveryChanged } from "../../auto-reply/reply/native-final-delivery.js";
 import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
 import type { CliDeps } from "../../cli/deps.types.js";
 import type { SessionGoalBudgetAdmission } from "../../config/sessions/goals-transitions.js";
+import { applySessionEntryOperation } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import {
   captureSessionActorStorageOwner,
   readCapturedSessionActorEntry,
@@ -298,6 +300,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
       payloads: selectSourceDeliverablePayloads(payloads, params.opts),
       deliveryContext: params.currentRunDeliveryContext,
       runOwnedSessionId,
+      sourceGeneration: lifecycleGeneration,
     });
     sessionEntry = pendingFinalDeliveryMarker.sessionEntry;
     let deliveryLifecycleRevision = sessionEntry?.lifecycleRevision;
@@ -564,7 +567,39 @@ export async function finalizeEmbeddedAgentCommand(params: {
       const clearOwnedPendingFinal =
         deliveryResult?.deliverySucceeded === true &&
         pendingFinalDeliveryMarker.pendingFinalDeliveryIntentId !== undefined;
-      if (clearOwnedPendingFinal || clearStaleTransportOnly) {
+      if (clearOwnedPendingFinal && entry.pendingFinalDelivery?.dispatchState === "closed") {
+        const native = entry.pendingFinalDelivery;
+        const assertCurrent = () => {
+          assertSourceCurrent?.();
+          operatorAuthority?.signal?.throwIfAborted();
+          assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
+          deferredLifecycle.signal.throwIfAborted();
+        };
+        const updated = await applySessionEntryOperation(
+          { agentId: sessionAgentId, sessionKey, storePath },
+          {
+            kind: "pending-final-clear",
+            sessionId: runOwnedSessionId,
+            intentId: pendingFinalDeliveryMarker.pendingFinalDeliveryIntentId!,
+            now: Date.now(),
+          },
+          { skipMaintenance: true, preserveActivity: true, workerGuard: { assertCurrent } },
+        );
+        if (updated) {
+          sessionEntry = updated;
+          sessionStore[sessionKey] = updated;
+        }
+        if (native.sourceRunId && native.sourceGeneration)
+          await notifyNativeFinalDeliveryChanged({
+            agentId: sessionAgentId,
+            sessionKey,
+            storePath,
+            sessionId: runOwnedSessionId,
+            intentId: native.intentId!,
+            sourceRunId: native.sourceRunId,
+            sourceGeneration: native.sourceGeneration,
+          });
+      } else if (clearOwnedPendingFinal || clearStaleTransportOnly) {
         const now = Date.now();
         sessionEntry = await persistAgentSession({
           agentId: sessionAgentId,

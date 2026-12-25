@@ -17,6 +17,7 @@ import type {
   DeliveryQueueEntryState,
 } from "../delivery-queue-sqlite.types.js";
 import type { IndexedOutboundAuditTerminal } from "./deliver-types.js";
+import type { DeliveryPublicationOwner } from "./delivery-queue-publication-owner.js";
 import type { OutboundDeliveryFormattingOptions } from "./formatting.js";
 import type { OutboundIdentity } from "./identity.js";
 import type { PreparedOutboundBatch } from "./prepared-batch.js";
@@ -34,6 +35,10 @@ export type DurableDeliveryCompletion =
     }
   | {
       kind: "pending-final";
+      /** Exact ordered source payload membership for an admitted native final plan. */
+      memberDeliveryIds?: string[];
+      sourceRunId?: string;
+      sourceGeneration?: string;
       commandOwnerReference?: CommandOwnerAssertion["recoveryReference"];
       agentId?: string;
       deliveryId: string;
@@ -79,6 +84,8 @@ export type QueuedDeliveryPayload = Pick<DeliveryQueueEntryState, "cronRunReceip
   requireUnknownSendReconciliation?: boolean;
   retryAmbiguousFinalText?: true;
   ambiguousTransportError?: true;
+  /** Persist custody for reconciliation only; a fresh live owner must authorize every new send. */
+  recoveryPolicy?: "reconcile_only";
   requiresProducerClaim?: boolean;
   preparedBatch?: PreparedOutboundBatch;
   payloads?: ReplyPayload[];
@@ -142,6 +149,8 @@ export type DeliveryFailureSettlement = {
 export type QueuedDelivery = Omit<QueuedDeliveryPayload, "preparedBatch" | "payloads"> &
   Omit<DeliveryQueueEntryState, "attemptCount" | "recoveryState" | "acknowledgedAt"> & {
     preparedBatch: PreparedOutboundBatch;
+    /** Captured once by admission; absent legacy owners require reconciliation. */
+    publicationOwner?: DeliveryPublicationOwner;
     attemptCount: number;
     connectionRetryAt?: number;
     effectiveReplyToId?: string | null;

@@ -73,6 +73,7 @@ export function createReplyTurnLedger(
   let pendingDelivery = false;
   let observedPartial = false;
   let terminalDelivery: ReplyDeliveryState = "missing";
+  const terminalDeliveryObservers = new Set<() => void>();
   let queuedTerminalDeliveries = 0;
   const mayHaveDelivered = () => outcomes.has("delivered") || outcomes.has("failed-deliver");
   const recordDelivery = (
@@ -103,15 +104,21 @@ export function createReplyTurnLedger(
       if (terminalDelivery !== "delivered") {
         terminalDelivery = delivery;
       }
-      const metadata = getReplyPayloadMetadata(payload);
-      if (
-        payload.isError !== true &&
-        (!isHostNoticePayload(payload) || metadata?.commandReply === true) &&
-        !metadata?.runFailureReply &&
-        !metadata?.terminalProviderError &&
-        delivery === "delivered"
-      ) {
-        options?.onTerminalDelivered?.();
+      if (delivery === "delivered") {
+        const observers = [...terminalDeliveryObservers];
+        terminalDeliveryObservers.clear();
+        for (const observer of observers) {
+          observer();
+        }
+        const metadata = getReplyPayloadMetadata(payload);
+        if (
+          payload.isError !== true &&
+          (!isHostNoticePayload(payload) || metadata?.commandReply === true) &&
+          !metadata?.runFailureReply &&
+          !metadata?.terminalProviderError
+        ) {
+          options?.onTerminalDelivered?.();
+        }
       }
     }
   };
@@ -208,5 +215,13 @@ export function createReplyTurnLedger(
       !mayHaveDelivered() && !pendingDelivery && !outcomes.has("recovery-owned"),
     resolveTerminalDelivery: (): ReplyDeliveryState =>
       terminalDelivery === "missing" && queuedTerminalDeliveries > 0 ? "pending" : terminalDelivery,
+    // Queue admission and uncertain custody never publish this settled fact.
+    onTerminalDelivered(observer: () => void) {
+      if (terminalDelivery === "delivered") {
+        observer();
+      } else {
+        terminalDeliveryObservers.add(observer);
+      }
+    },
   };
 }

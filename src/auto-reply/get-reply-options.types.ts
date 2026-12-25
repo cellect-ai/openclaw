@@ -232,6 +232,8 @@ export type GetReplyOptions = {
   onQueuedFollowupReplyBatch?: QueuedFollowupReplyDelivery;
   queuedOriginReply?: Extract<OutboundReplyFacts, { source: "implicit" }>;
   prepareQueuedOriginReply?: (payload: ReplyPayload) => ReplyPayload;
+  /** Queue this input as its own turn when the conversation is busy. */
+  separateTurn?: true;
   onFollowupQueueDisposition?: (disposition: FollowupQueueDisposition) => void;
   onVisibleWorkSessions?: (
     sessions: readonly VisibleWorkSession[],

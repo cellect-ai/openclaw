@@ -598,7 +598,7 @@ export function enqueueSessionEventForHost(
     await readAgentDeletionJournalStatusInWorker(agentId, { env }, signal);
     isDeletionBlocked = prepareAgentDeletionBlocked(agentId, { env });
     assertOwnerCurrent();
-    const { dispatchInboundMessageWithRoutedChannelDispatcher } = await import("../dispatch.js");
+    const { createSessionEventDispatcher } = await import("./session-event-exec-continuation.js");
     const { prepareChatLease } =
       await import("../../config/sessions/session-delivery-generation.js");
     target ??= await captureSessionEventTargetForHost(agentId, sessionKey, {
@@ -746,13 +746,19 @@ export function enqueueSessionEventForHost(
       wakeRouteMatchesOrigin(delivery.channelRoute, wakeOrigin)
         ? wakeOrigin
         : undefined;
+    const dispatchSessionEvent = createSessionEventDispatcher({
+      source: options.source,
+      target,
+      assertCurrent: assertEffectCurrent,
+      signal,
+    });
     const requesterGateway = operatorAuthority && getGatewayContextResolver(target);
-    const dispatchTurn: typeof dispatchInboundMessageWithRoutedChannelDispatcher = (params) =>
+    const dispatchTurn: typeof dispatchSessionEvent = (params) =>
       requesterGateway
         ? withPluginRuntimeGatewayContextResolver(requesterGateway, () =>
-            dispatchInboundMessageWithRoutedChannelDispatcher(params),
+            dispatchSessionEvent(params),
           )
-        : dispatchInboundMessageWithRoutedChannelDispatcher(params);
+        : dispatchSessionEvent(params);
     const result = await dispatchTurn({
       cfg: { ...cfg, session: { ...cfg.session, store: storePath } },
       ctx,

@@ -56,6 +56,7 @@ import {
   appendUpdateRunFinishedNotice,
   createUpdateRunNotifier,
 } from "./update-run-notice.runtime.js";
+import { deliverQueuedWebchatCompletionFallback } from "./webchat-completion-delivery-send.js";
 
 const log = createSubsystemLogger("gateway/restart-sentinel");
 const CONTROL_PLANE_UPDATE_PENDING_RETRY_DELAY_MS = 2_000;
@@ -77,6 +78,16 @@ export async function deliverQueuedSessionDelivery(params: {
   resolveGatewayContext?: import("./server-methods/types.js").GatewayContextResolver;
 }) {
   params.queueContext.admission.assertCurrent();
+  if (params.entry.kind === "completionFallback") {
+    await deliverQueuedWebchatCompletionFallback({
+      cfg: getRuntimeConfig(),
+      entry: params.entry,
+      log,
+      queueContext: params.queueContext,
+    });
+    params.queueContext.admission.assertCurrent();
+    return;
+  }
   if (params.entry.kind !== "agentTurn" || !params.entry.expectedMediaUrls?.length) {
     return;
   }

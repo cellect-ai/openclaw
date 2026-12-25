@@ -482,7 +482,7 @@ export async function executeFollowupTurn(params: {
       turn.operation.abortSignal.throwIfAborted();
       const run = turn.queued.run;
       const channelOwner =
-        run.senderIsOwner &&
+        (run.senderIsOwner || run.messageProvider === "matrix") &&
         isFreshChannelCronAuthorityTurn({
           messageProvider: run.messageProvider,
           senderId: run.senderId,

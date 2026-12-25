@@ -13,7 +13,11 @@ import {
 } from "./authorization-contract.js";
 import { enrollOwnedAuthProfileAuthorization } from "./authorization-enrollment-runtime.js";
 import { readAuthProfileAuthorizationLifetime } from "./authorization-lifetime.js";
-import { retainAuthProfileAuthorizationObservation } from "./authorization-observation.js";
+import {
+  hasRetainedAuthProfileAuthorizationObservations,
+  publishAuthProfileAuthorization,
+  retainAuthProfileAuthorizationObservation,
+} from "./authorization-observation.js";
 import { AUTH_STORE_VERSION, authProfilesLog } from "./constants.js";
 import {
   assertAuthProfileMigrationStateAtDatabasePath,
@@ -334,4 +338,58 @@ export async function captureAuthProfileAuthorization(params: {
     }
     throw sanitize(error);
   }
+}
+
+/**
+ * Sync in-memory authorization observations after an explicit gateway auth-status refresh.
+ * External access-only OAuth brokers write from a separate process and call `models.authStatus`
+ * with `refresh: true`; publishing the canonical store updates observed expiry/incarnation facts
+ * for any active turns without touching databases that have no retained observations.
+ */
+export async function refreshRetainedAuthProfileAuthorizationObservations(params: {
+  agentDir?: string;
+  agentId?: string;
+}): Promise<void> {
+  if (isEnvOnlyAuthProfileRuntime() || getScopedSharedAuthStore()) {
+    return;
+  }
+  const env = { ...(getScopedAuthProfileEnv() ?? process.env) };
+  const agentDir = resolveRuntimeAuthProfileAgentDir(params.agentDir);
+  const sharedPath = resolvePathViaExistingAncestorSync(resolveSharedAuthStorePath(env));
+  const requestedPath = agentDir
+    ? resolvePathViaExistingAncestorSync(resolveAuthProfileDatabasePath(agentDir))
+    : sharedPath;
+  const observedPaths = [...new Set([requestedPath, sharedPath])].filter((databasePath) =>
+    hasRetainedAuthProfileAuthorizationObservations(databasePath),
+  );
+  if (observedPaths.length === 0) {
+    return;
+  }
+  const context = captureOpenClawStateWorkerContext({ env });
+  const ownership = await resolveSharedAuthStoreOwnershipAsync(context);
+  await Promise.all(
+    observedPaths.map(async (databasePath) => {
+      if (databasePath === sharedPath && ownership.location === "state-db") {
+        const row = await readSharedAuthProfileRows(context, undefined, "canonical");
+        if (row.store.status === "readable") {
+          publishAuthProfileAuthorization(databasePath, row.store.raw);
+        }
+        return;
+      }
+      const reader = await prepareAgentAuthProfileRowsRead({
+        databasePath,
+        agentId: databasePath === requestedPath ? params.agentId : undefined,
+        env,
+        source: "canonical",
+      });
+      try {
+        const row = await reader.read();
+        if (row.store.status === "readable") {
+          publishAuthProfileAuthorization(databasePath, row.store.raw);
+        }
+      } finally {
+        await reader.dispose();
+      }
+    }),
+  );
 }

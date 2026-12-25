@@ -47,7 +47,13 @@ function normalizeForHash(value: unknown): unknown {
 }
 
 export function computeSandboxConfigHash(input: SandboxHashInput): string {
-  const { agentBindSource: _agentBindSource, ...docker } = input.docker;
+  // Publication permission does not change provider configuration. Keeping it
+  // outside the hash also permits verified adoption of pre-contract containers.
+  const {
+    readOnlyBindRollovers: _rollovers,
+    agentBindSource: _agentBindSource,
+    ...docker
+  } = input.docker;
   return hashTextSha256(JSON.stringify(normalizeForHash({ ...input, docker })));
 }
 

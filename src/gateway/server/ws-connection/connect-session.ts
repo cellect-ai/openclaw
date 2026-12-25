@@ -21,10 +21,7 @@ import {
 } from "../../../shared/operator-scope-compat.js";
 import { recordRemoteNodeInfo, refreshRemoteNodeBins } from "../../../skills/runtime/remote.js";
 import { classifyTailscaleLogin } from "../../../state/user-profiles-tailscale-login.js";
-import {
-  isBrowserCopilotClient,
-  isEphemeralGatewayClient,
-} from "../../../utils/message-channel.js";
+import { isEphemeralGatewayClient } from "../../../utils/message-channel.js";
 import { resolveRuntimeServiceVersion } from "../../../version.js";
 import { verifyAgentRuntimeIdentityToken } from "../../agent-runtime-identity-token.js";
 import { CONTROL_UI_ROLE_REFRESH_CAP } from "../../control-ui-bootstrap-contract.js";
@@ -147,6 +144,7 @@ export async function attachAuthenticatedGatewayConnect(
     sessionUsesSharedGatewayAuth,
     sessionSharedGatewaySessionGeneration,
     remoteIngressPrincipal,
+    pairedClientId,
   } = state;
   const nodeStartedAt = performance.now();
   if (!(await prepareGatewayNodeConnect(context, state))) {
@@ -512,9 +510,8 @@ export async function attachAuthenticatedGatewayConnect(
     connectionKind: "gateway",
     ...(!usesLegacyNodeProtocol && pluginSurfaceBaseUrl ? { pluginSurfaceBaseUrl } : {}),
     isDeviceTokenAuth: authMethod === "device-token",
-    pairedClientId: isBrowserCopilotClient(connectParams.client)
-      ? connectParams.client.id
-      : undefined,
+    pairedClientId,
+    ...(deviceToken?.allowedAgentIds ? { allowedAgentIds: deviceToken.allowedAgentIds } : {}),
     usesSharedGatewayAuth: sessionUsesSharedGatewayAuth,
     sharedGatewaySessionGeneration: sessionSharedGatewaySessionGeneration,
     authPolicy: state.authPolicy,

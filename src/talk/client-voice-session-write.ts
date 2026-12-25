@@ -55,6 +55,8 @@ import {
 import type { ClientVoiceSessionRecord } from "./client-voice-session-store.js";
 import type { VoiceSessionMutation } from "./client-voice-session-write.kernel.js";
 
+export { captureClientVoiceSessionWriter, type ClientVoiceSessionWriter };
+
 export async function ensureClientVoiceAgentSessionEntry(params: {
   agentId: string;
   sessionKey: string;

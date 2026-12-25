@@ -16,6 +16,7 @@ import type {
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PersistedUserTurnMessage, UserTurnInput } from "./user-turn-input.types.js";
+export type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
 
 export type NativeSteerInputIdentity = Readonly<{
   importedFrom: string;
@@ -107,6 +108,10 @@ export type PersistUserTurnTranscriptParams = UserTurnTranscriptTarget & {
 type UserTurnInputResolver = () => UserTurnInput | undefined | Promise<UserTurnInput | undefined>;
 
 export type CreateUserTurnTranscriptRecorderParams = {
+  /** Native COMMIT accepted pending custody; execution still uses the pending owner. */
+  onPendingInputCommitted?: (
+    receipt: import("../config/sessions/session-pending-input-receipt.types.js").SessionPendingInputReceipt,
+  ) => void;
   inputAlreadyAccepted?: boolean;
   prepareMentionInvitation?: (
     message: PersistedUserTurnMessage,

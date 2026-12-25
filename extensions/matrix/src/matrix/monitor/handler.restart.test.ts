@@ -24,11 +24,11 @@ describe("Matrix inbound restart recovery", () => {
   };
   const response = matrixSyncResponse("cursor-after-message", roomId, event, "previous");
   const createQueue = () =>
-    createChannelIngressQueueForTests<{
-      version: 1;
-      roomId: string;
-      event: MatrixRawEvent;
-    }>({ channelId: "matrix", accountId: "default", stateDir: storage.root });
+    createChannelIngressQueueForTests<{ version: 1; rawEvent: string }>({
+      channelId: "matrix",
+      accountId: "default",
+      stateDir: storage.root,
+    });
   async function openMonitor(startupMs: number, dispatch: Dispatch) {
     const store = await SqliteBackedMatrixSyncStore.create(storage.root);
     const client = new MatrixClient("https://example.org", "synthetic-token", {

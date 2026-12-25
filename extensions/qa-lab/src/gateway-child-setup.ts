@@ -100,6 +100,8 @@ export type QaGatewayChildParams = {
   fixtureAuthProfiles?: Parameters<typeof writeQaAuthProfiles>[0]["profiles"];
   onListening?: (context: QaGatewayChildListeningContext) => Promise<void> | void;
   mutateConfig?: (cfg: OpenClawConfig) => OpenClawConfig;
+  /** Explicit child environment; omission retains the caller environment. */
+  baseEnv?: NodeJS.ProcessEnv;
   runtimeEnvPatch?: NodeJS.ProcessEnv;
   rpcPassword?: string;
   onProcessSpawn?: (process: { kind: "gateway" | "cli"; pid: number }) => void;
@@ -427,7 +429,7 @@ export async function prepareQaGatewayChild(
             forcedRuntimeEnvPatch.OPENCLAW_CODEX_APP_SERVER_ARGS = buildQaCodexAppServerArgs({
               existingArgs:
                 params.runtimeEnvPatch?.OPENCLAW_CODEX_APP_SERVER_ARGS ??
-                process.env.OPENCLAW_CODEX_APP_SERVER_ARGS,
+                (params.baseEnv ?? process.env).OPENCLAW_CODEX_APP_SERVER_ARGS,
             });
           } else {
             const providerBaseUrl = params.providerBaseUrl?.trim().replace(/\/+$/u, "");
@@ -441,7 +443,7 @@ export async function prepareQaGatewayChild(
           }
         }
       }
-      const baseEnv = process.env;
+      const baseEnv = params.baseEnv ?? process.env;
       const forwardedHostHome = params.forwardHostHome
         ? baseEnv.HOME?.trim() || os.homedir()
         : undefined;
