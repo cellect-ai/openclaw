@@ -375,7 +375,7 @@ export async function writeMatrixSyncCacheStateToStore(params: {
       const existingChunks = await readMatrixStateChunks(store, existingKeys, "sync-chunk");
       if (existingChunks?.join("") === syncJson) {
         reused = true;
-        const reusedMeta: MatrixSyncCacheMetaRecord = {
+        const reusedMeta: MatrixSyncCacheMeta = {
           ...rows.meta.value,
           generation: existing.generation,
           chunkCount: existing.chunkCount,

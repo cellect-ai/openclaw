@@ -73,8 +73,6 @@ beforeEach(() => {
           })),
         },
         params.deliveryQueueStateDir,
-        params.deliveryQueueStateContext,
-        params.conversationDeliveryTarget,
       );
     }
     return results;
