@@ -9,7 +9,10 @@ import type {
 } from "openclaw/plugin-sdk/core";
 import { extractPdfContent } from "openclaw/plugin-sdk/document-extractor";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
-import { isGuestHookSessionKey, isShadowHookSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
+import {
+  isGuestHookSessionKey,
+  isShadowHookSessionKey,
+} from "openclaw/plugin-sdk/session-key-runtime";
 import { jsonResult, type AgentToolResult } from "openclaw/plugin-sdk/tool-results";
 import { Type } from "typebox";
 import { registerAdminActionRpc } from "./admin-action-rpc.js";

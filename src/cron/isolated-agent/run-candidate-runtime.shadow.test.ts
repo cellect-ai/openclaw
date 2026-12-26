@@ -18,9 +18,7 @@ describe("Fi shadow runs never select a CLI backend", () => {
   });
 
   it("leaves non-shadow runs alone", () => {
-    expect(() =>
-      assertShadowRunNotCli(["agent:main:hook:fi-mail:abc"], true),
-    ).not.toThrow();
+    expect(() => assertShadowRunNotCli(["agent:main:hook:fi-mail:abc"], true)).not.toThrow();
     expect(() => assertShadowRunNotCli(["cron:x", undefined], true)).not.toThrow();
   });
 });

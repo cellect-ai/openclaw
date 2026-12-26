@@ -127,7 +127,10 @@ export function shadowHookRunParams(
   if (!isRestrictedBackgroundHookRun(sessionKey)) {
     return {};
   }
-  const toolsAllow = capBackgroundHookToolsAllow([sessionKey], toolGrantNames(requested.toolsAllow));
+  const toolsAllow = capBackgroundHookToolsAllow(
+    [sessionKey],
+    toolGrantNames(requested.toolsAllow),
+  );
   return {
     toolsAllow,
     toolExecutionAllow: capBackgroundHookToolsAllow(

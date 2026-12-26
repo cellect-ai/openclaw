@@ -328,9 +328,7 @@ function briefOperationAllowed(params: Record<string, unknown>): boolean {
   if (BRIEF_OPERATION_READ_VERBS.has(verb)) {
     return true;
   }
-  return (
-    BRIEF_OPERATION_INTERNAL_WRITE_VERBS.has(verb) && !BRIEF_OPERATION_BLOCKED_AREAS.test(op)
-  );
+  return BRIEF_OPERATION_INTERNAL_WRITE_VERBS.has(verb) && !BRIEF_OPERATION_BLOCKED_AREAS.test(op);
 }
 
 /**

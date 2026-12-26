@@ -1105,10 +1105,7 @@ export async function prepareSlackMessage(params: {
     ackReactionMessageTs &&
     ackReactionValue &&
     (isAmbientContextOnlyUser ||
-      ((!sourceRepliesAreToolOnly ||
-        effectiveWasMentioned ||
-        shouldBypassMention ||
-        isRoomEvent) &&
+      ((!sourceRepliesAreToolOnly || effectiveWasMentioned || shouldBypassMention || isRoomEvent) &&
         shouldAckReactionGate({
           scope: cfg.messages?.ackReactionScope,
           inboundEventKind,

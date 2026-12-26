@@ -18,10 +18,10 @@ import {
   getGeneratedMediaTaskIdsForSessionKey,
   hasNewGeneratedMediaTaskForSessionKey,
 } from "../../agents/media-generation-activity.js";
+import { isCliProvider } from "../../agents/model-selection-cli.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../../agents/prepared-model-runtime-generation-scope.js";
 import { isPreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
-import { isCliProvider } from "../../agents/model-selection-cli.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import {
   isRestrictedBackgroundHookRun,

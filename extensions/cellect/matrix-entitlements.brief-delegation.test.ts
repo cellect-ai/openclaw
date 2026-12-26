@@ -164,7 +164,12 @@ describe("a Desk brief and the admin agent's delegated token", () => {
       ],
       [
         "cellect_operation",
-        { action: "execute", operation: "build.change-order.attach", variant: "default", input: {} },
+        {
+          action: "execute",
+          operation: "build.change-order.attach",
+          variant: "default",
+          input: {},
+        },
       ],
     ];
     for (const [toolName, params] of allowed) {

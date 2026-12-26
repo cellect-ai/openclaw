@@ -399,7 +399,13 @@ async function resolveCompletedOwnerBeforeRecovery(
   opts: EntryRecoveryOptions & { owner: QueuedDeliveryOwner },
   stateContext: DeliveryQueueStateContext,
 ): Promise<
-  "continue" | "publication-reconciliation" | "recovered" | "failed" | "moved-to-failed" | "retry" | "already-gone"
+  | "continue"
+  | "publication-reconciliation"
+  | "recovered"
+  | "failed"
+  | "moved-to-failed"
+  | "retry"
+  | "already-gone"
 > {
   const completion = opts.entry.deliveryCompletion;
   if (!completion) {
