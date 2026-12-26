@@ -203,12 +203,13 @@ describe("cellect_operation for the member agent", () => {
       () => undefined as ProvenRequester | undefined,
       async () => ({ delegation, config }),
     );
-    const executeBranch = (admin.parameters as { anyOf: { properties: Record<string, unknown> }[] })
-      .anyOf[1]!;
-    expect(Object.keys(executeBranch.properties).sort()).toEqual([
+    const properties = (admin.parameters as { properties: Record<string, unknown> }).properties;
+    expect(Object.keys(properties).sort()).toEqual([
       "action",
       "dryRun",
       "input",
+      "limit",
+      "offset",
       "operation",
       "variant",
     ]);

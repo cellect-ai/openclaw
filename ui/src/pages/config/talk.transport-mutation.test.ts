@@ -182,6 +182,18 @@ function createTalkMutationHarness(options: TalkMutationHarnessOptions = {}) {
     nativeDeviceSettings: options.nativeDeviceSettings ?? null,
     gateway,
     runtimeConfig,
+    agents: {
+      subscribe: () => () => {},
+      state: {
+        agentsList: {
+          defaultId: "main",
+          agents: [
+            { id: "main", name: "Main" },
+            { id: "helper", name: "Helper" },
+          ],
+        },
+      },
+    },
   } as unknown as ApplicationContext;
   const page = mountTalkPage(context, configForm);
   return {

@@ -213,7 +213,13 @@ export function registerSlackMessageEvents(params: {
               }
               const messageTs = subtypeHandler.messageTs;
               const teamId = eventScope?.teamId ?? ctx.teamId;
-              if (messageTs && teamId && message.channel) {
+              if (
+                messageTs &&
+                teamId &&
+                message.channel &&
+                event.subtype !== "message_changed" &&
+                event.subtype !== "message_deleted"
+              ) {
                 invalidateSlackThreadStarter({
                   channelId: message.channel,
                   messageTs,

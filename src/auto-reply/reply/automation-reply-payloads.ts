@@ -49,6 +49,11 @@ export function resolveAutomationReplyState(
     successfulTerminal &&
     !pendingContinuation &&
     execution.automation?.result?.outcome === "no_change";
+  const legacyHeartbeatSilent =
+    params.legacyHeartbeatExplicitOnly === true &&
+    successfulTerminal &&
+    !pendingContinuation &&
+    execution.automation?.result === undefined;
   const reasoningPayloadsEnabled = execution.automation
     ? params.legacyHeartbeatExplicitOnly !== true &&
       execution.automation.includeReasoning &&
@@ -68,7 +73,7 @@ export function resolveAutomationReplyState(
       }
       return resolveReplyCompletion(
         claimed,
-        authoredSilence || automationNoChange
+        authoredSilence || automationNoChange || legacyHeartbeatSilent
           ? "silent"
           : pendingContinuation
             ? "pending"

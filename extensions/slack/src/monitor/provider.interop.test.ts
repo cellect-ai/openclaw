@@ -309,7 +309,7 @@ describe("createSlackBoltApp", () => {
       expect(connectionSizes).toEqual([1]);
       expect(appStart).toHaveBeenCalledOnce();
       expect(Reflect.get(client, "reconnectionTimer")).toBeUndefined();
-      await gracefulStopSlackApp(app, client);
+      await gracefulStopSlackApp(app);
       successor = startSlackSocketAndWaitForDisconnect({
         app,
         socketClient: client,
@@ -491,7 +491,7 @@ describe("createSlackBoltApp", () => {
             receiver.client.off("connected", onNativeReconnect);
           }
           expect(onDisconnected).toHaveBeenCalledTimes(1);
-          await gracefulStopSlackApp(app, receiver.client);
+          await gracefulStopSlackApp(app);
         }
       }
       expect(peakActiveConnections).toBe(1);

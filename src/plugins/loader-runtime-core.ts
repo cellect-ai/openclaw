@@ -499,7 +499,7 @@ export function* loadOpenClawPluginsSteps(
           options.mode,
         ]);
         borrowSignature = runtimeRegistration
-          ? JSON.stringify([identityInputs, options.workspaceDir, borrowEnvironment])
+          ? JSON.stringify([identityInputs, borrowEnvironment])
           : undefined;
       } catch (error) {
         if (

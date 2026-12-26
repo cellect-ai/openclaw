@@ -14,7 +14,6 @@ export function resolveTalkClientLaunch(
     mode,
     brain,
     transport,
-    wantsGatewayControl,
     wantsCameraFrames,
   });
 

@@ -1683,7 +1683,7 @@ describe("executeAgentTurn: provider failures", () => {
       }
       expect(result.runResult.payloads?.map(({ text }) => text)).toEqual([
         `⚠️ OpenClaw couldn’t finish this reply.${showDetail ? `\n\nError details: ${rawError}` : ""}`,
-        "⚠️ Remote Exec failed",
+        "⚠️ Remote Exec failed. I stopped there. Check any partial results before asking me to try again, or tell me to take a different route.",
       ]);
     },
   );

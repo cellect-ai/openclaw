@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { ISyncData, IRooms, IStoredClientOpts } from "matrix-js-sdk/lib/matrix.js";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { sha256Hex as digestText } from "openclaw/plugin-sdk/node-crypto-runtime";
@@ -353,34 +354,81 @@ export async function writeMatrixSyncCacheStateToStore(params: {
 }): Promise<void> {
   const { storageRootDir, store, payload } = params;
   const resolvedRoot = path.resolve(storageRootDir);
+  const syncJson = payload.savedSync ? JSON.stringify(payload.savedSync) : "";
   const rows = buildSyncCacheRows(payload);
   return syncCacheOperations.enqueue(resolvedRoot, async () => {
     // A failed write forgets the previous generation, so only a sweep or the row
     // cap removes it.
     const previous = syncCacheChunks.get(resolvedRoot);
     syncCacheChunks.delete(resolvedRoot);
-    // Publish the snapshot unclean first. Its chunks and token-storage ownership
-    // must both settle before this same generation can become shutdown evidence.
-    await publishMatrixStateChunks(store, {
-      ...rows,
-      meta: { ...rows.meta, value: uncleanSyncCacheMeta(rows.meta.value) },
-    });
-    const current = { keys: rows.chunks.map((row) => row.key), swept: false };
-    syncCacheChunks.set(resolvedRoot, current);
-    if (payload.cleanShutdown) {
-      await params.beforeCleanPublish?.();
-      const published = await store.lookup(rows.meta.key);
-      if (!isSyncCacheMeta(published) || published.generation !== rows.meta.value.generation) {
-        throw new Error("Matrix checkpoint generation changed before clean publication");
+    let current: { keys: string[]; swept: boolean };
+    let reused = false;
+    const existing = await store.lookup(SYNC_CACHE_META_KEY);
+    if (
+      isSyncCacheMeta(existing) &&
+      existing.syncDigest === rows.meta.value.syncDigest &&
+      (!payload.checkpoint || existing.generation === payload.checkpoint.generation)
+    ) {
+      const existingKeys = Array.from({ length: existing.chunkCount }, (_, index) =>
+        chunkKey(existing.generation, index),
+      );
+      const existingChunks = await readMatrixStateChunks(store, existingKeys, "sync-chunk");
+      if (existingChunks?.join("") === syncJson) {
+        reused = true;
+        const reusedMeta: MatrixSyncCacheMetaRecord = {
+          ...rows.meta.value,
+          generation: existing.generation,
+          chunkCount: existing.chunkCount,
+        };
+        current = { keys: existingKeys, swept: previous?.swept === true };
+        syncCacheChunks.set(resolvedRoot, current);
+        const metaChanged =
+          (existing.cleanShutdown === true) !== (reusedMeta.cleanShutdown === true) ||
+          !isDeepStrictEqual(existing.clientOptions, reusedMeta.clientOptions) ||
+          existing.storeId !== reusedMeta.storeId ||
+          !isDeepStrictEqual(existing.identity, reusedMeta.identity) ||
+          !isDeepStrictEqual(existing.checkpoint, reusedMeta.checkpoint);
+        if (payload.cleanShutdown) {
+          if (metaChanged) {
+            await params.beforeCleanPublish?.();
+            const published = await store.lookup(SYNC_CACHE_META_KEY);
+            if (!isSyncCacheMeta(published) || published.generation !== existing.generation) {
+              throw new Error("Matrix checkpoint generation changed before clean publication");
+            }
+            await store.register(SYNC_CACHE_META_KEY, reusedMeta);
+          }
+          // Shutdown is time-limited, so cleanup never runs here.
+          return;
+        }
+        if (metaChanged) {
+          await store.register(SYNC_CACHE_META_KEY, uncleanSyncCacheMeta(reusedMeta));
+        }
       }
-      await store.register(rows.meta.key, rows.meta.value);
-      // Shutdown is time-limited, so cleanup never runs here.
-      return;
+    }
+    if (!reused) {
+      // Publish the snapshot unclean first. Its chunks and token-storage ownership
+      // must both settle before this same generation can become shutdown evidence.
+      await publishMatrixStateChunks(store, {
+        ...rows,
+        meta: { ...rows.meta, value: uncleanSyncCacheMeta(rows.meta.value) },
+      });
+      current = { keys: rows.chunks.map((row) => row.key), swept: false };
+      syncCacheChunks.set(resolvedRoot, current);
+      if (payload.cleanShutdown) {
+        await params.beforeCleanPublish?.();
+        const published = await store.lookup(rows.meta.key);
+        if (!isSyncCacheMeta(published) || published.generation !== rows.meta.value.generation) {
+          throw new Error("Matrix checkpoint generation changed before clean publication");
+        }
+        await store.register(rows.meta.key, rows.meta.value);
+        // Shutdown is time-limited, so cleanup never runs here.
+        return;
+      }
     }
     // The snapshot is durable. Cleanup is retried by later persists and must
     // neither fail this one nor hold up a shutdown that starts meanwhile.
     try {
-      const currentKeys = new Set(current.keys);
+      const currentKeys = new Set(current!.keys);
       for (const key of previous?.keys ?? []) {
         if (params.shouldStopCleanup?.()) {
           return;
@@ -393,9 +441,9 @@ export async function writeMatrixSyncCacheStateToStore(params: {
       if (!isTruthyEnvValue(process.env[SYNC_CACHE_SWEEP_ENV])) {
         return;
       }
-      current.swept =
+      current!.swept =
         previous?.swept === true ||
-        (await pruneMatrixStateChunks(store, current.keys, SYNC_CACHE_CHUNK_PREFIX, {
+        (await pruneMatrixStateChunks(store, current!.keys, SYNC_CACHE_CHUNK_PREFIX, {
           maxBatches: SYNC_CACHE_SWEEP_BATCHES,
           createdBefore: Date.now() - SYNC_CACHE_SWEEP_MIN_AGE_MS,
           shouldStop: params.shouldStopCleanup,

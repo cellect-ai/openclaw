@@ -454,8 +454,8 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
               // The exact host owner accepted this person's Stop before a
               // transport shutdown could replace its cause with a generic error.
               const error =
-                activeWorkerTurn?.signal.reason instanceof ConversationRunStopReason
-                  ? activeWorkerTurn.signal.reason
+                turn.abortSignal.reason instanceof ConversationRunStopReason
+                  ? turn.abortSignal.reason
                   : caughtError;
               if (!handedOff && error instanceof WorkerRunnerUnavailableError) {
                 error.providerDispatchStarted = false;

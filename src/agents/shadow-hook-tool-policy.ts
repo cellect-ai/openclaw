@@ -13,6 +13,7 @@ import {
   isGuestHookSessionKey,
   isPersonalReviewHookSessionKey,
 } from "../infra/hook-requester-attestation.js";
+import { toolGrantNames, type ToolGrant } from "../shared/tool-grant.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
 
 // Each renamed fi-user tool keeps its old name as an alias for one release (A2);
@@ -108,7 +109,10 @@ export function capShadowHookToolsAllow(
 /** Run-parameter overrides for a shadow run; empty for every other run. */
 export function shadowHookRunParams(
   sessionKey: string | undefined | null,
-  requested: { toolsAllow?: readonly string[]; toolExecutionAllow?: readonly string[] },
+  requested: {
+    toolsAllow?: ToolGrant<readonly string[]>;
+    toolExecutionAllow?: readonly string[];
+  },
 ):
   | {
       toolsAllow: string[];
@@ -123,7 +127,7 @@ export function shadowHookRunParams(
   if (!isRestrictedBackgroundHookRun(sessionKey)) {
     return {};
   }
-  const toolsAllow = capBackgroundHookToolsAllow([sessionKey], requested.toolsAllow);
+  const toolsAllow = capBackgroundHookToolsAllow([sessionKey], toolGrantNames(requested.toolsAllow));
   return {
     toolsAllow,
     toolExecutionAllow: capBackgroundHookToolsAllow(

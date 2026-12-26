@@ -734,7 +734,6 @@ export class CodexToolTranscriptProjection {
     if (!params.id || !params.name || this.callsById.has(params.id)) {
       return;
     }
-    this.namesById.set(params.id, params.name);
     const texts = questionToolTexts(params.name, params.arguments);
     if (texts.length > 0) {
       this.questionTextsById.set(params.id, texts);

@@ -719,15 +719,12 @@ describe("device pairing tokens", () => {
       purpose: "control-ui" as const,
       allowedAgentIds: ["fi-user"],
     };
-    const pending = await requestPairing(
-      {
-        deviceId: "webchat-ceiling-device",
-        publicKey: "webchat-ceiling-public-key",
-        role: "operator",
-        scopes: profile.scopes,
-      },
-      baseDir,
-    );
+    const pending = await requestPairing({
+      deviceId: "webchat-ceiling-device",
+      publicKey: "webchat-ceiling-public-key",
+      role: "operator",
+      scopes: profile.scopes,
+    });
     await expect(approveBootstrap(pending.request, profile)).resolves.toMatchObject({
       status: "approved",
     });

@@ -5,6 +5,7 @@ import {
   readAgentRunTerminalOutcome,
 } from "../channels/turn/agent-run-terminal-outcome.js";
 import type { deliverOutboundPayloads } from "../infra/outbound/deliver.js";
+import { settleDurableDelivery } from "../infra/outbound/delivery-completion.js";
 import { clearActivePluginRegistry, setActivePluginRegistry } from "../plugins/runtime.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
 import {
@@ -41,7 +42,42 @@ beforeEach(() => {
   sendMock.mockReset().mockImplementation(async (params) => {
     await params.onPlatformSendDispatch?.();
     params.assertDirectAdapterHandoff?.();
-    return await platformSend();
+    const results = await platformSend();
+    if (params.deliveryCompletion?.kind === "pending-final" && results[0]) {
+      await settleDurableDelivery(
+        params.deliveryCompletion,
+        {
+          result: results[0],
+          batch: { results, payloadCount: params.payloads.length, payloadOutcomes: [] },
+          memberEvidence: results.map((entry, index) => ({
+            sourceIndex: index,
+            state: "delivered" as const,
+            receipt: {
+              destination: {
+                channel: params.channel,
+                to: params.to,
+                ...(params.accountId ? { accountId: params.accountId } : {}),
+                threadId: params.threadId == null ? null : String(params.threadId),
+              },
+              normalizedTarget: params.to,
+              platformMessageId: entry.messageId,
+              primaryPlatformMessageId: entry.messageId,
+              platformMessageIds: [entry.messageId],
+              placement: {
+                channels: [params.channel],
+                targets: [params.to],
+                threads: params.threadId == null ? [] : [String(params.threadId)],
+                invalid: false,
+              },
+            },
+          })),
+        },
+        params.deliveryQueueStateDir,
+        params.deliveryQueueStateContext,
+        params.conversationDeliveryTarget,
+      );
+    }
+    return results;
   });
   setActivePluginRegistry(
     createTestRegistry([{ pluginId: "discord", source: "test", plugin: channelPlugin }]),

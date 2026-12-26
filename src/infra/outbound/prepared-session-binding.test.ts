@@ -147,7 +147,7 @@ it.each(["v2-only", "mixed-native"] as const)(
       {
         resolveAdapterForChannelAccount: (scope) =>
           scope.channel === "native" ? nativeAdapter : current,
-        assertAdapterSelectionCurrent: (scope, selected) => {
+        assertAdapterRegistrationCurrent: (scope, selected) => {
           if (scope.channel === "matrix" && selected !== current)
             throw new Error("adapter replaced");
         },
@@ -201,7 +201,7 @@ it("keeps unavailable adapter selection currentness after unrelated generic publ
   const conversation = { channel: "matrix", accountId: "default", conversationId: "unavailable" };
   const prepared = await prepareSessionBindingSelection([conversation], {
     resolveAdapterForChannelAccount: () => null,
-    assertAdapterSelectionCurrent: () => {
+    assertAdapterRegistrationCurrent: () => {
       if (!current) throw new Error("adapter selection replaced");
     },
     isAsyncAdapter: (_value): _value is SessionBindingAdapterV2 => false,
