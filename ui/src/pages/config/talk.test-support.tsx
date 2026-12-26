@@ -60,9 +60,9 @@ export function nativeVoice(snapshot: NonNullable<NativeDeviceSettingsCapability
 /** An issued RPC is not an accepted, rendered catalog. */
 export function waitForTalkCatalog(page: TalkPageElement, request: unknown) {
   return waitForSolid(() => {
-    expect(request).toHaveBeenCalledExactlyOnceWith("talk.catalog", {}, undefined);
-    expect(page.querySelector('input[type="radio"]')).not.toBeNull();
-    expect(page.querySelector("openclaw-select-picker")).not.toBeNull();
+    expect(request).toHaveBeenCalledExactlyOnceWith("talk.catalog", {});
+    expect(realtimeProviderPicker(page)).not.toBeNull();
+    expect(realtimeModelPicker(page)).not.toBeNull();
   });
 }
 
@@ -266,10 +266,12 @@ export function createTalkMutationHarness(options: TalkMutationHarnessOptions = 
     },
   } satisfies TalkCatalogResult;
   let catalogRequestIndex = 0;
-  const request = vi.fn(async (_method: string, _params: Record<string, unknown>) => {
-    catalogRequestIndex += 1;
-    return await (options.catalogRequest?.(catalogRequestIndex, catalog) ?? catalog);
-  });
+  const request = vi.fn(
+    async (_method: string, _params: Record<string, unknown>, _requestOptions?: unknown) => {
+      catalogRequestIndex += 1;
+      return await (options.catalogRequest?.(catalogRequestIndex, catalog) ?? catalog);
+    },
+  );
   const { gateway, publish } = createApplicationGateway();
   gateway.connection.gatewayUrl = "wss://gateway.example.test";
   const hello: ApplicationContext["gateway"]["snapshot"]["hello"] = options.voiceWakeRequest
@@ -285,12 +287,14 @@ export function createTalkMutationHarness(options: TalkMutationHarnessOptions = 
   publish({
     ...gateway.snapshot,
     client: {
-      request: (method: string, params: Record<string, unknown>) =>
+      request: (method: string, params: Record<string, unknown>, requestOptions?: unknown) =>
         method.startsWith("voicewake.")
           ? (options.voiceWakeRequest?.(method, params) ?? Promise.resolve({ triggers: [] }))
           : method === "models.authStatus"
             ? Promise.resolve(options.modelAuthStatus ?? { ts: 0, providers: [] })
-            : request(method, params),
+            : requestOptions === undefined
+              ? request(method, params)
+              : request(method, params, requestOptions),
     } as unknown as GatewayBrowserClient,
     phase: "connected",
     hello,

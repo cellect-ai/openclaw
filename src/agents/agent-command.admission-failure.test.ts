@@ -48,7 +48,6 @@ beforeEach(() => {
         params.deliveryCompletion,
         {
           result: results[0],
-          batch: { results, payloadCount: params.payloads.length, payloadOutcomes: [] },
           memberEvidence: results.map((entry, index) => ({
             sourceIndex: index,
             state: "delivered" as const,
@@ -62,6 +61,7 @@ beforeEach(() => {
               normalizedTarget: params.to,
               platformMessageId: entry.messageId,
               primaryPlatformMessageId: entry.messageId,
+              resultCount: 1,
               platformMessageIds: [entry.messageId],
               placement: {
                 channels: [params.channel],

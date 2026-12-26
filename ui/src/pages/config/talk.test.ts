@@ -161,7 +161,13 @@ describe("Talk provider autosave", () => {
           runtimeConfig.state.configForm ?? {},
         );
         flush();
-        await vi.waitFor(() => expect(harness.page.querySelector('[value="xai"]')).not.toBeNull());
+        await vi.waitFor(() =>
+          expect(
+            realtimeProviderPicker(harness.page)?.params.options.some(
+              (option) => option.value === "xai",
+            ),
+          ).toBe(true),
+        );
         vi.useFakeTimers();
         harness.page.changeProvider("xai");
         await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS);
@@ -177,10 +183,14 @@ describe("Talk provider autosave", () => {
         });
         harness.page.configObject = runtimeConfig.state.configForm ?? {};
         flush();
-        const auto = harness.page.querySelector<HTMLElement>('[value=""]');
-        expect(auto?.hasAttribute("disabled")).toBe(true);
-        auto?.click();
-        harness.page.changeProvider(null);
+        expect(
+          realtimeProviderPicker(harness.page)?.params.options.some(
+            (option) => option.value === "",
+          ),
+        ).toBe(false);
+        expect(() => harness.page.changeProvider(null)).toThrow(
+          "Talk provider choice is unavailable",
+        );
         await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS);
         expect(submissions).toHaveLength(1);
         expect(runtimeConfig.state.configForm).toEqual(stored);

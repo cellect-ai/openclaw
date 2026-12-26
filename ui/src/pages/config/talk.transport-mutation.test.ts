@@ -6,7 +6,6 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { NativeDeviceSettingsCapability } from "../../app/native-device-settings.ts";
-import type { SelectPicker } from "../../components/select-picker.ts";
 import { t } from "../../i18n/index.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { createApplicationGateway } from "../../test-helpers/solid-application-context.tsx";
@@ -14,6 +13,8 @@ import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   expectVoiceState,
   mountTalkPage,
+  realtimeModelPicker,
+  realtimeProviderPicker,
   waitForTalkCatalog,
   readVoiceOptions,
   setTalkRealtimeConfig,
@@ -22,8 +23,7 @@ import {
 const ACTIVE_VOICES = ["", "cove", "spruce", "custom-voice"];
 const DEFAULT_VOICES = ["", "marin", "custom-voice"];
 
-const modelPicker = (page: HTMLElement) =>
-  page.querySelector<SelectPicker>("openclaw-select-picker");
+const modelPicker = realtimeModelPicker;
 const waitCatalogCalls = (request: unknown, count: number) =>
   waitForSolid(() => expect(request).toHaveBeenCalledTimes(count));
 const realtimePath = (field: string) => ["talk", "realtime", field];
@@ -141,7 +141,9 @@ function createTalkMutationHarness(options: TalkMutationHarnessOptions = {}) {
           ? (options.voiceWakeRequest?.(method, params) ?? Promise.resolve({ triggers: [] }))
           : method === "models.authStatus"
             ? Promise.resolve({ ts: 0, providers: [] })
-            : request(method, params, requestOptions),
+            : requestOptions === undefined
+              ? request(method, params)
+              : request(method, params, requestOptions),
     } as unknown as GatewayBrowserClient,
     phase: "connected",
     hello,
@@ -231,7 +233,9 @@ async function selectMutation(
     expect(
       field === "model"
         ? modelPicker(harness.page)
-        : harness.page.querySelector('input[type="radio"]'),
+        : (realtimeProviderPicker(harness.page)?.params.options.find(
+            (option) => option.value === value,
+          ) ?? null),
     ).not.toBeNull(),
   );
   if (field === "model") {
@@ -281,7 +285,7 @@ describe("TalkSettingsPage realtime transport mutation", () => {
     page.configObject = litellmForm;
     flush();
 
-    expect(page.querySelector('input[type="radio"]')).not.toBeNull();
+    expect(realtimeProviderPicker(page)).not.toBeNull();
     expect(
       [...page.querySelectorAll<HTMLOptionElement>("select option")].map((option) => option.value),
     ).toEqual(["", "eve", "ara", "rex", "sal", "leo"]);
@@ -290,7 +294,7 @@ describe("TalkSettingsPage realtime transport mutation", () => {
     flush();
     // The catalog view is an async memo; the stale snapshot renders once it settles.
     await waitForSolid(() => expect(page.textContent).toContain(t("talkPage.status.staleHint")));
-    expect(page.querySelector<HTMLInputElement>('input[type="radio"]')?.disabled).toBe(true);
+    expect(realtimeProviderPicker(page)?.params.disabled).toBe(true);
     expect(page.querySelector("select")?.disabled).toBe(true);
 
     request.mockRejectedValueOnce(new Error("temporary gateway refresh failure"));
@@ -298,7 +302,7 @@ describe("TalkSettingsPage realtime transport mutation", () => {
     updateGateway({ phase: "connected" });
     await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
     flush();
-    await waitForSolid(() => expect(page.querySelector('input[type="radio"]')).not.toBeNull());
+    await waitForSolid(() => expect(realtimeProviderPicker(page)).not.toBeNull());
     expect(page.querySelector("select")?.disabled).toBe(true);
 
     window.dispatchEvent(new Event("focus"));
