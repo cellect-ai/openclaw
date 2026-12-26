@@ -285,17 +285,17 @@ describe("TalkSettingsPage realtime transport mutation", () => {
     page.configObject = litellmForm;
     flush();
 
+    const voiceSelect = () =>
+      page.querySelector<HTMLSelectElement>(`select[aria-label="${t("talkPage.voice.title")}"]`);
     expect(realtimeProviderPicker(page)).not.toBeNull();
-    expect(
-      [...page.querySelectorAll<HTMLOptionElement>("select option")].map((option) => option.value),
-    ).toEqual(["", "eve", "ara", "rex", "sal", "leo"]);
+    expect(readVoiceOptions(page)).toEqual(["", "eve", "ara", "rex", "sal", "leo"]);
 
     updateGateway({ phase: "reconnecting" });
     flush();
     // The catalog view is an async memo; the stale snapshot renders once it settles.
     await waitForSolid(() => expect(page.textContent).toContain(t("talkPage.status.staleHint")));
     expect(realtimeProviderPicker(page)?.params.disabled).toBe(true);
-    expect(page.querySelector("select")?.disabled).toBe(true);
+    expect(voiceSelect()?.disabled).toBe(true);
 
     request.mockRejectedValueOnce(new Error("temporary gateway refresh failure"));
     (page.context.gateway as { connectionRevision: number }).connectionRevision += 1;
@@ -303,12 +303,12 @@ describe("TalkSettingsPage realtime transport mutation", () => {
     await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
     flush();
     await waitForSolid(() => expect(realtimeProviderPicker(page)).not.toBeNull());
-    expect(page.querySelector("select")?.disabled).toBe(true);
+    expect(voiceSelect()?.disabled).toBe(true);
 
     window.dispatchEvent(new Event("focus"));
     await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(3));
     await vi.waitFor(() => expect(page.textContent).not.toContain(t("talkPage.status.staleHint")));
-    expect(page.querySelector("select")?.disabled).toBe(false);
+    expect(voiceSelect()?.disabled).toBe(false);
   });
 
   it.each([

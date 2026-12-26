@@ -475,13 +475,13 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
         catalogSource.publish();
         acknowledgeModelDefaultReset(connection);
       },
-      () => {
+      (error) => {
         if (catalogState.connection !== connection || requestId !== generation) {
           return;
         }
         catalogState.value = cachedCatalog(connection) ?? {
-          kind: "unavailable",
-          reason: "request-failed",
+          kind: "failed",
+          error,
         };
         catalogState.read = catalogState.value;
         catalogSource.publish();
@@ -568,7 +568,10 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
   }
 
   function changeModel(model: string | null) {
-    if (props.mutationDisabled || catalogState.value.kind !== "ready" || catalogState.value.stale) {
+    if (
+      props.mutationDisabled ||
+      (catalogState.value.kind === "ready" && catalogState.value.stale)
+    ) {
       return;
     }
     preview.stop();
@@ -606,7 +609,10 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
   }
 
   function changeVoice(voice: string | null) {
-    if (props.mutationDisabled || catalogState.value.kind !== "ready" || catalogState.value.stale) {
+    if (
+      props.mutationDisabled ||
+      (catalogState.value.kind === "ready" && catalogState.value.stale)
+    ) {
       return;
     }
     const runtimeConfig = context.runtimeConfig;
@@ -656,7 +662,10 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
   }
 
   function changeProvider(providerId: string | null) {
-    if (props.mutationDisabled || catalogState.value.kind !== "ready" || catalogState.value.stale) {
+    if (
+      props.mutationDisabled ||
+      (catalogState.value.kind === "ready" && catalogState.value.stale)
+    ) {
       return;
     }
     const selection = liveSelection();
