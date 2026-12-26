@@ -139,7 +139,9 @@ function createTalkMutationHarness(options: TalkMutationHarnessOptions = {}) {
       request: (method: string, params: Record<string, unknown>, requestOptions?: unknown) =>
         method.startsWith("voicewake.")
           ? (options.voiceWakeRequest?.(method, params) ?? Promise.resolve({ triggers: [] }))
-          : request(method, params, requestOptions),
+          : method === "models.authStatus"
+            ? Promise.resolve({ ts: 0, providers: [] })
+            : request(method, params, requestOptions),
     } as unknown as GatewayBrowserClient,
     phase: "connected",
     hello,

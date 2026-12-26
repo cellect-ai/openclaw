@@ -5,7 +5,6 @@ import {
   readAgentRunTerminalOutcome,
 } from "../channels/turn/agent-run-terminal-outcome.js";
 import type { deliverOutboundPayloads } from "../infra/outbound/deliver.js";
-import { settleDurableDelivery } from "../infra/outbound/delivery-completion.js";
 import { clearActivePluginRegistry, setActivePluginRegistry } from "../plugins/runtime.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
 import {
@@ -44,6 +43,7 @@ beforeEach(() => {
     params.assertDirectAdapterHandoff?.();
     const results = await platformSend();
     if (params.deliveryCompletion?.kind === "pending-final" && results[0]) {
+      const { settleDurableDelivery } = await import("../infra/outbound/delivery-completion.js");
       await settleDurableDelivery(
         params.deliveryCompletion,
         {
