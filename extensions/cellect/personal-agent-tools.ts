@@ -173,7 +173,7 @@ export function createPersonalAgentTools(
       "Wakes the conversation's agent; the same task key always reaches the same conversation (if archived, use a fresh task key). It posted only when the result has an eventId.\n" +
       "note input: {task? (stable key), conversationId? (UUID), message (max 8000)}; appends a silent Desk context update to an existing sole-owner private non-Main conversation (canArchiveFromDesk: true) so its transcript and board summary stay current without waking its agent.\n" +
       "list input: {}; returns tasks (handed-off conversations) and conversations (other open private non-Main conversations), each with title, lastActivityAt, running (true only when a run is actually active), lane, laneReason, disposition, pendingResponse, waitingOn, openItems, archived, canArchiveFromDesk, and url.\n" +
-      "archive input: {task? (stable key), conversationId? (UUID)}; supply task or conversationId to archive any sole-owner private non-Main conversation (canArchiveFromDesk: true).\n" +
+      "archive input: {task? (stable key), conversationId? (UUID), housekeepingWorkItemId? (required during scheduled reviews for due archiveGroup=finished defaults)}; supply task or conversationId to archive any sole-owner private non-Main conversation (canArchiveFromDesk: true).\n" +
       'Example: {"action":"start","input":{"task":"wilson-secondary-booking","title":"Wilson secondary booking","message":"Book the secondary ..."}}',
     parameters: Type.Object(
       {
@@ -192,11 +192,21 @@ export function createPersonalAgentTools(
       if (value.action === "list") {
         return send("desk/tasks", {});
       }
-      // A scheduled review reports handed-off work; only the person's own instruction starts, notes, or archives one.
-      if (
-        (value.action !== "start" && value.action !== "note" && value.action !== "archive") ||
-        reviewToolAttestation(context)
-      ) {
+      // A scheduled review may only execute a server-verified due housekeeping archive default (with housekeepingWorkItemId);
+      // starting, noting, or ordinary archiving requires the person's own instruction in their Desk.
+      if (reviewToolAttestation(context)) {
+        if (
+          value.action === "archive" &&
+          typeof value.input?.housekeepingWorkItemId === "string" &&
+          value.input.housekeepingWorkItemId.trim().length > 0
+        ) {
+          return send("desk/archive", { ...value.input });
+        }
+        throw new Error(
+          "Starting, updating, or archiving a conversation requires the person's instruction in their own Desk",
+        );
+      }
+      if (value.action !== "start" && value.action !== "note" && value.action !== "archive") {
         throw new Error(
           "Starting, updating, or archiving a conversation requires the person's instruction in their own Desk",
         );

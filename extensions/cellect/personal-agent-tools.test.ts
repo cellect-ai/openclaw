@@ -247,4 +247,35 @@ describe("personal review tools", () => {
     });
     expect(delegatedFetch.mock.calls[0]![3].body).toBe(delegatedFetch.mock.calls[1]![3].body);
   });
+  it("forwards scheduled housekeeping default archive only with housekeepingWorkItemId and still blocks start/note", async () => {
+    const handoff = tool("desk_handoff");
+    await expect(
+      handoff.execute("call-1", { action: "archive", input: { conversationId: "00000000-0000-4000-8000-000000000055" } }),
+    ).rejects.toThrow("requires the person's instruction");
+    await expect(
+      handoff.execute("call-2", { action: "start", input: { task: "t-1", title: "T", message: "M" } }),
+    ).rejects.toThrow("requires the person's instruction");
+    await handoff.execute("call-3", {
+      action: "archive",
+      input: {
+        conversationId: "00000000-0000-4000-8000-000000000055",
+        housekeepingWorkItemId: "hk-item-1",
+      },
+    });
+    expect(delegatedFetch).toHaveBeenCalledWith(
+      {},
+      expect.anything(),
+      "/api/shape/desk/archive",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          input: {
+            conversationId: "00000000-0000-4000-8000-000000000055",
+            housekeepingWorkItemId: "hk-item-1",
+            actor: "owner@example.test",
+          },
+        }),
+      }),
+    );
+  });
 });
