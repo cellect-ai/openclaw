@@ -284,3 +284,7 @@ export const validateTalkSessionAnnounceParams = createProtocolValidator(
   S.TalkSessionAnnounceParamsSchema,
   Checks.isTalkSessionAnnounceParams,
 );
+export const validateTalkSessionUpdateContextParams = createProtocolValidator(
+  S.TalkSessionUpdateContextParamsSchema,
+  Checks.isTalkSessionUpdateContextParams,
+);

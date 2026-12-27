@@ -35,6 +35,7 @@ export type RealtimeVoiceBridgeSession = Pick<
     text: string,
     options?: Parameters<NonNullable<RealtimeVoiceBridge["sendUserMessage"]>>[1],
   ): void;
+  updateContext(text: string): void;
   handleBargeIn(options?: RealtimeVoiceBargeInOptions): void;
   triggerGreeting(instructions?: string): void;
 };
@@ -145,6 +146,11 @@ export function createRealtimeVoiceBridgeSession(
             ? bridge.sendUserMessage?.bind(bridge, text, options)
             : bridge.sendUserMessage?.bind(bridge, text),
         );
+      }
+    },
+    updateContext: (text) => {
+      if (isAdmitting() && text.trim()) {
+        requireBridge().updateContext?.(text);
       }
     },
     handleBargeIn: (options) => {

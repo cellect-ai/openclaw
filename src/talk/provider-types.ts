@@ -267,6 +267,8 @@ export type RealtimeVoiceBridge = {
     /** `"none"` keeps the response from calling tools where the provider supports it. */
     options?: { toolChoice?: "none" | { type: "function"; name: string } },
   ): void;
+  /** Inject silent mid-session context without triggering an immediate model response. */
+  updateContext?(text: string): void;
   triggerGreeting?(instructions?: string): void;
   handleBargeIn?(options?: RealtimeVoiceBargeInOptions): void;
   submitToolResult(

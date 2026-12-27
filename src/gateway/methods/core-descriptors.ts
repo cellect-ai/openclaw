@@ -695,6 +695,7 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["conversation.continue", "chat", "operator.admin", "<=2026.9", { compatibilityRestored: true }],
   ["talk.voice.preview", "talk", "operator.write", "<=2026.9", { compatibilityRestored: true }],
   ["talk.session.announce", "talk", "operator.talk", "<=2026.10", { compatibilityRestored: true }],
+  ["talk.session.updateContext", "talk", "operator.talk", "2026.12"],
   // Fi shadow reports deliver into an existing cellect-fi-user Matrix session.
   ["fi.shadow.announce", "fi-shadow", "operator.admin", "2026.11"],
   ["fi.review.announce", "fi-review", "operator.admin", "2026.11"],

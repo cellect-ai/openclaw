@@ -68,6 +68,7 @@ export function runGatewayPendingWorkContinuation<T>(params: {
       "talk.session.submitToolResult",
       "talk.session.steer",
       "talk.session.announce",
+      "talk.session.updateContext",
       "talk.session.close",
       "talk.client.toolCall",
       "talk.client.transcript",

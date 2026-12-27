@@ -161,6 +161,7 @@ describe("method scope resolution", () => {
     ["talk.session.submitToolResult", ["operator.talk"]],
     ["talk.session.steer", ["operator.talk"]],
     ["talk.session.announce", ["operator.talk"]],
+    ["talk.session.updateContext", ["operator.talk"]],
     ["talk.session.close", ["operator.talk"]],
     ["update.status", ["operator.admin"]],
     ["update.report", ["operator.admin"]],
@@ -855,6 +856,7 @@ describe("operator scope authorization", () => {
       "talk.session.submitToolResult",
       "talk.session.steer",
       "talk.session.announce",
+      "talk.session.updateContext",
       "talk.session.close",
     ]) {
       expect(authorizeOperatorScopesForMethod(method, ["operator.talk"])).toEqual({

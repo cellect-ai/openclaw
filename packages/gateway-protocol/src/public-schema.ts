@@ -257,6 +257,7 @@ export {
   TalkSessionSteerParamsSchema,
   TalkSessionSubmitToolResultParamsSchema,
   TalkSessionAnnounceParamsSchema,
+  TalkSessionUpdateContextParamsSchema,
   TalkSessionCloseParamsSchema,
   TalkSessionOkResultSchema,
   TalkSpeakParamsSchema,

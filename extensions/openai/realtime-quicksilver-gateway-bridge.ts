@@ -167,6 +167,14 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
     this.delegations?.sendSessionContext(text, "speakable");
   }
 
+  updateContext(text: string): void {
+    const normalized = text.trim();
+    if (!normalized) {
+      return;
+    }
+    this.delegations?.sendSessionContext(normalized, "commentary");
+  }
+
   triggerGreeting(instructions?: string): void {
     this.sendUserMessage(instructions?.trim() || "Greet the user briefly.");
   }

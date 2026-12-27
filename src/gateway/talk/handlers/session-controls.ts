@@ -9,13 +9,18 @@ import {
   validateTalkSessionCloseParams,
   validateTalkSessionSteerParams,
   validateTalkSessionSubmitToolResultParams,
+  validateTalkSessionUpdateContextParams,
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { prepareGatewayOperatorRunAuthority } from "../../operator-run-authority.js";
 import type { GatewayRequestHandlers } from "../../server-methods/types.js";
 import { defineValidatedGatewayHandler } from "../../server-methods/validation.js";
 import { resolveTalkAgentConsultAuthority } from "../client-tool-authority.js";
 import { getTalkHandoff, revokeTalkHandoff } from "../handoff.js";
-import { announceTalkRealtimeRelayAnswer, normalizeTalkAnswerText } from "../relay/announce.js";
+import {
+  announceTalkRealtimeRelayAnswer,
+  normalizeTalkAnswerText,
+  updateTalkRealtimeRelayContext,
+} from "../relay/announce.js";
 import {
   acknowledgeTalkRealtimeRelayMark,
   cancelTalkRealtimeRelayTurn,
@@ -247,6 +252,53 @@ export const talkSessionControlHandlers: GatewayRequestHandlers = {
           errorShape(ErrorCodes.UNAVAILABLE, "Realtime voice is not accepting input; retry", {
             retryable: true,
             details: { code: "announce_unavailable" },
+          }),
+        );
+        return;
+      }
+      respondOk(respond);
+    },
+    talkSessionError,
+  ),
+  "talk.session.updateContext": defineValidatedGatewayHandler(
+    "talk.session.updateContext",
+    validateTalkSessionUpdateContextParams,
+    async ({ params, respond, client }) => {
+      const session = getUnifiedTalkSession(params.sessionId);
+      if (session.kind !== "realtime-relay") {
+        respondInvalidRequest(respond, "talk.session.updateContext requires realtime relay");
+        return;
+      }
+      const connId = requireUnifiedTalkSessionConn(session, client?.connId);
+      const text = params.text.trim();
+      if (!text) {
+        respondInvalidRequest(respond, "talk.session.updateContext requires non-empty text");
+        return;
+      }
+      const outcome = updateTalkRealtimeRelayContext({
+        relaySessionId: session.relaySessionId,
+        connId,
+        text,
+      });
+      if (outcome === "unsupported") {
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.INVALID_REQUEST,
+            "talk.session.updateContext is not supported by this realtime voice provider",
+            { details: { code: "update_context_unsupported" } },
+          ),
+        );
+        return;
+      }
+      if (outcome === "unavailable") {
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.UNAVAILABLE, "Realtime voice is not accepting input; retry", {
+            retryable: true,
+            details: { code: "update_context_unavailable" },
           }),
         );
         return;

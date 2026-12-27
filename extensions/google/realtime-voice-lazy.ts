@@ -135,6 +135,17 @@ function createLazyGoogleRealtimeVoiceBridge(
           pendingUserMessages.push(text);
           pendingUserMessageBytes += messageBytes;
         },
+    updateContext: duplex
+      ? undefined
+      : (text) => {
+          if (!lifecycle.isActive()) {
+            return;
+          }
+          const bridge = lifecycle.bridge;
+          if (bridgeReady && bridge) {
+            bridge.updateContext?.(text);
+          }
+        },
     triggerGreeting: duplex
       ? undefined
       : (instructions) => {

@@ -4,9 +4,9 @@ import {
   createLazyRealtimeVoiceBridgeLifecycle,
   type RealtimeVoiceBridge,
   type RealtimeVoiceBridgeCreateRequest,
+  type RealtimeVoiceProviderPlugin,
   type RealtimeVoiceToolResultOptions,
 } from "openclaw/plugin-sdk/realtime-voice-provider";
-import type { RealtimeVoiceProviderPlugin } from "openclaw/plugin-sdk/realtime-voice-provider";
 import {
   assertLiteLlmRealtimeVoiceRequestSupported,
   assertXaiRealtimeVoiceRequestSupported,
@@ -238,6 +238,9 @@ function createLazyRealtimeVoiceBridge(
       });
       pendingUserMessageCount += 1;
       pendingUserMessageBytes += messageBytes;
+    },
+    updateContext: (text) => {
+      dispatchOrIgnoreInput((bridge) => bridge.updateContext?.(text));
     },
     triggerGreeting: (instructions) => {
       if (dispatchOrIgnoreInput((bridge) => bridge.triggerGreeting?.(instructions))) {

@@ -1,6 +1,10 @@
 // Gateway Talk realtime relay.
 // Bridges browser Talk audio sessions with realtime voice provider plugins.
-export { announceTalkRealtimeRelayAnswer, normalizeTalkAnswerText } from "./announce.js";
+export {
+  announceTalkRealtimeRelayAnswer,
+  normalizeTalkAnswerText,
+  updateTalkRealtimeRelayContext,
+} from "./announce.js";
 export { createTalkRealtimeRelaySession } from "./session-create.js";
 export {
   acknowledgeTalkRealtimeRelayMark,

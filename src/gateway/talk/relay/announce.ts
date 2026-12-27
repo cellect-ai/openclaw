@@ -51,3 +51,24 @@ export function announceTalkRealtimeRelayAnswer(params: {
   session.bridge.sendUserMessage(buildTalkAnswerAnnouncement(params.text), { toolChoice: "none" });
   return "accepted";
 }
+
+/**
+ * Injects silent mid-session context into the owner's live realtime voice provider
+ * without requesting a response (e.g., local speaker-switch updates).
+ */
+export function updateTalkRealtimeRelayContext(params: {
+  relaySessionId: string;
+  connId: string;
+  text: string;
+}): TalkRealtimeRelayAnnouncement {
+  const session = getRelaySession(params.relaySessionId, params.connId);
+  const provider = session.bridge.bridge;
+  if (!provider.updateContext) {
+    return "unsupported";
+  }
+  if (!provider.isConnected()) {
+    return "unavailable";
+  }
+  session.bridge.updateContext(params.text.trim());
+  return "accepted";
+}

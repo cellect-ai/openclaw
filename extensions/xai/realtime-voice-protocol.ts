@@ -71,6 +71,17 @@ export abstract class XaiRealtimeVoiceProtocol {
     this.requestResponseCreate(options?.toolChoice);
   }
 
+  protected sendContextNow(text: string): void {
+    this.sendEvent({
+      type: "conversation.item.create",
+      item: {
+        type: "message",
+        role: "system",
+        content: [{ type: "input_text", text }],
+      },
+    });
+  }
+
   protected submitToolResultNow(
     callId: string,
     output: string,

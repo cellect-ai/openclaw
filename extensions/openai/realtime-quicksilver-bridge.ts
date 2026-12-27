@@ -323,6 +323,14 @@ export class OpenAIQuicksilverVoiceBridge implements RealtimeVoiceBridge {
     this.sendContext(text, channel);
   }
 
+  updateContext(text: string): void {
+    const normalized = text.trim();
+    if (!normalized) {
+      return;
+    }
+    this.sendContext(normalized, "commentary");
+  }
+
   triggerGreeting(instructions?: string): void {
     this.sendContext(instructions ?? "Greet the user briefly.", "speakable");
   }

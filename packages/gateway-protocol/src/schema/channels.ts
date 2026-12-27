@@ -294,6 +294,15 @@ export const TalkSessionAnnounceParamsSchema = closedObject({
   text: Type.String({ minLength: 1, maxLength: 16000 }),
 });
 
+/**
+ * Injects silent mid-session context (e.g., speaker switch detected by local
+ * voice fingerprinting) without triggering an immediate spoken response.
+ */
+export const TalkSessionUpdateContextParamsSchema = closedObject({
+  sessionId: NonEmptyString,
+  text: Type.String({ minLength: 1, maxLength: 4000 }),
+});
+
 export const TalkSessionCloseParamsSchema = closedObject({
   sessionId: NonEmptyString,
   disposition: Type.Optional(stringLiteralUnion(["abort", "detach"])),
@@ -719,6 +728,7 @@ export type TalkSessionSubmitToolResultParams = Static<
   typeof TalkSessionSubmitToolResultParamsSchema
 >;
 export type TalkSessionAnnounceParams = Static<typeof TalkSessionAnnounceParamsSchema>;
+export type TalkSessionUpdateContextParams = Static<typeof TalkSessionUpdateContextParamsSchema>;
 export type TalkSessionCloseParams = Static<typeof TalkSessionCloseParamsSchema>;
 export type TalkSessionOkResult = Static<typeof TalkSessionOkResultSchema>;
 export type TalkSpeakParams = Static<typeof TalkSpeakParamsSchema>;

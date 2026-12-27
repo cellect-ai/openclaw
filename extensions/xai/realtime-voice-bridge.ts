@@ -151,6 +151,14 @@ export class XaiRealtimeVoiceBridge
     this.sendUserMessageNow(text, options);
   }
 
+  updateContext(text: string): void {
+    const normalized = text.trim();
+    if (!normalized || this.transport.lifecycle.phase() === "terminal" || !this.isConnected()) {
+      return;
+    }
+    this.sendContextNow(normalized);
+  }
+
   triggerGreeting(instructions?: string): void {
     if (this.isConnected() && this.transport.socket) {
       this.sendUserMessage(instructions ?? this.config.instructions ?? "Greet the user.");

@@ -688,6 +688,20 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     });
   }
 
+  updateContext(text: string): void {
+    if (isGoogleLiveTranslateModel(this.model)) {
+      return;
+    }
+    const normalized = text.trim();
+    if (!normalized || !this.session || !this.connected || !this.sessionConfigured) {
+      return;
+    }
+    this.session.sendClientContent({
+      turns: [{ role: "user", parts: [{ text: normalized }] }],
+      turnComplete: false,
+    });
+  }
+
   triggerGreeting(instructions?: string): void {
     const greetingPrompt =
       instructions?.trim() || "Start the call now. Greet the caller naturally and keep it brief.";
