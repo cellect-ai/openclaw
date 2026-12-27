@@ -15,6 +15,7 @@ export const pluginArrays = [
   "speechProviders",
   "realtimeTranscriptionProviders",
   "realtimeVoiceProviders",
+  "talkDirectTools",
   "mediaUnderstandingProviders",
   "transcriptSourceProviders",
   "imageGenerationProviders",

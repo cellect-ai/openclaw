@@ -285,6 +285,7 @@ export type PluginRegistry = {
   realtimeVoiceProviders: PluginOwnedProviderRegistration<
     import("./types.js").RealtimeVoiceProviderPlugin
   >[];
+  talkDirectTools: import("../talk/direct-tools.js").PluginTalkDirectToolRegistration[];
   mediaUnderstandingProviders: PluginOwnedProviderRegistration<
     import("./types.js").MediaUnderstandingProviderPlugin
   >[];

@@ -4,6 +4,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
+import { normalizeAgentId } from "../../routing/session-key.js";
 import { resolveRealtimeVoiceAgentContextInstructions } from "../../agents/realtime-bootstrap-context.js";
 import type { TalkRealtimeConfig } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.js";
@@ -37,7 +38,13 @@ export async function resolveTalkRealtimeProviderInstructions(params: {
   sessionKey: string;
   warn: (message: string) => void;
 }): Promise<string> {
-  return [params.configuredInstructions, await resolveRealtimeVoiceAgentContextInstructions(params)]
+  const configuredTalkAgent = normalizeOptionalString(params.config.talk?.agentId);
+  const configuredInstructions =
+    configuredTalkAgent &&
+    normalizeAgentId(configuredTalkAgent) !== normalizeAgentId(params.agentId)
+      ? undefined
+      : params.configuredInstructions;
+  return [configuredInstructions, await resolveRealtimeVoiceAgentContextInstructions(params)]
     .filter((entry): entry is string => Boolean(entry?.trim()))
     .join("\n\n");
 }

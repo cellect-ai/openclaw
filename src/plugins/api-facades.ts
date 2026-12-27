@@ -29,6 +29,7 @@ const identitySensitiveRegistrations = new Set([
   "registerMusicGenerationProvider",
   "registerRealtimeTranscriptionProvider",
   "registerRealtimeVoiceProvider",
+  "registerTalkDirectTool",
   "registerSpeechProvider",
   "registerTranscriptSourceProvider",
   "registerVideoGenerationProvider",

@@ -13,6 +13,7 @@ import type {
   ClientVoiceSessionWriter,
 } from "../../../talk/client-voice-session-source.js";
 import type { createClientVoiceTranscriptReadiness } from "../../../talk/client-voice-transcript-readiness.js";
+import type { PluginTalkDirectToolRegistration } from "../../../talk/direct-tools.js";
 import type { InternalRealtimeVoiceProviderCapabilities } from "../../../talk/provider-internal.js";
 import type {
   RealtimeVoiceAudioClearReason,
@@ -203,6 +204,7 @@ export type CreateTalkRealtimeRelaySessionParams = {
   initialItems?: Array<{ role: "user" | "assistant"; text: string }>;
   instructions: string;
   tools: RealtimeVoiceTool[];
+  directTools?: ReadonlyMap<string, PluginTalkDirectToolRegistration>;
   model?: string;
   sessionTarget: PreparedTalkSessionTarget;
   voice?: string;

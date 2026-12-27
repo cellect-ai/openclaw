@@ -10,6 +10,7 @@ import { DecisionProviderHost } from "../decisions/provider-host.js";
 import type { InternalHookHandler } from "../hooks/internal-hook-types.js";
 import type { HookEntry } from "../hooks/types.js";
 import { withTimeout } from "../infra/fs-safe.js";
+import { RESERVED_TALK_DIRECT_TOOL_NAMES } from "../talk/direct-tools.js";
 import type { AgentToolResultMiddleware } from "./agent-tool-result-middleware-types.js";
 import {
   agentToolResultMiddlewareRegistrationCoversTool,
@@ -603,8 +604,37 @@ export function createPluginRegistrars(state: PluginRegistryState) {
     });
   };
 
+  const registerTalkDirectTool = (
+    record: PluginRecord,
+    registration: Parameters<OpenClawPluginApi["registerTalkDirectTool"]>[0],
+  ) => {
+    const name = normalizeOptionalString(registration?.tool?.name);
+    if (
+      !name ||
+      registration?.tool?.type !== "function" ||
+      typeof registration?.execute !== "function"
+    ) {
+      reportRegistrationError(record, "invalid Talk direct tool registration");
+      return;
+    }
+    if (RESERVED_TALK_DIRECT_TOOL_NAMES.has(name)) {
+      reportRegistrationError(record, `Talk direct tool name is reserved: ${name}`);
+      return;
+    }
+    if (registry.talkDirectTools.some((entry) => entry.tool.name === name)) {
+      reportRegistrationError(record, `Talk direct tool already registered: ${name}`);
+      return;
+    }
+    registry.talkDirectTools.push({
+      pluginId: record.id,
+      ...registration,
+      execute: wrapCurrentPluginInstance(registration.execute),
+    });
+  };
+
   return {
     registerDecisionProvider,
+    registerTalkDirectTool,
     registerInteractiveHandler,
     registerContextEngine,
     registerAgentToolResultMiddleware,

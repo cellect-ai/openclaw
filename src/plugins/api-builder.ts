@@ -41,6 +41,7 @@ export const pluginApiDefaultHandlers = {
   registerSpeechProvider: () => {},
   registerRealtimeTranscriptionProvider: () => {},
   registerRealtimeVoiceProvider: () => {},
+  registerTalkDirectTool: () => {},
   registerMediaUnderstandingProvider: () => {},
   registerTranscriptSourceProvider: () => {},
   registerImageGenerationProvider: () => {},

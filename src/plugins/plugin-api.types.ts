@@ -292,6 +292,9 @@ export type OpenClawPluginApi = {
       | RealtimeVoiceProviderPlugin
       | ((context: PluginCapabilityCatalogHostContext) => RealtimeVoiceProviderPlugin),
   ) => void;
+  registerTalkDirectTool: (
+    registration: import("../talk/direct-tools.js").RealtimeVoiceDirectToolRegistration,
+  ) => void;
   registerMediaUnderstandingProvider: (provider: MediaUnderstandingProviderPlugin) => void;
   registerTranscriptSourceProvider: (provider: TranscriptSourceProvider) => void;
   registerImageGenerationProvider: (provider: ImageGenerationProviderPlugin) => void;

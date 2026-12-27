@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { formatErrorMessage } from "../../../infra/errors.js";
 import { retainGatewayRootWorkAdmissionContinuationScope } from "../../../process/gateway-work-admission.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../../talk/agent-consult-tool.js";
 import { buildRealtimeVoiceAgentCancelProviderResult } from "../../../talk/agent-run-control-shared.js";
@@ -31,7 +32,11 @@ import {
   cancelTalkRealtimeRelayTurn,
   closeRelaySession,
 } from "./operations.js";
-import { submitFinalProviderToolResult, suppressedToolResultOptions } from "./provider-results.js";
+import {
+  broadcastToolResultToOwner,
+  submitFinalProviderToolResult,
+  suppressedToolResultOptions,
+} from "./provider-results.js";
 import { createRelaySessionConsult, createRelaySessionHarness } from "./session-consult.js";
 import {
   RELAY_SESSION_TTL_MS,
@@ -506,6 +511,84 @@ export function createTalkRealtimeRelaySession(
       const providerCallId = toolCall.callId;
       const relayCallId = adoptRelayProviderToolCallId(relay, providerCallId);
       if (!relayCallId) {
+        return;
+      }
+      const directTool = params.directTools?.get(toolCall.name);
+      if (directTool) {
+        pendingTranscriptQuestions.delete(outputTurnId);
+        relay.harness.forcedConsults.clearPending();
+        emit(
+          {
+            type: "toolCall",
+            itemId: toolCall.itemId,
+            callId: relayCallId,
+            name: toolCall.name,
+            args: toolCall.args,
+          },
+          {
+            type: "tool.call",
+            itemId: toolCall.itemId,
+            callId: relayCallId,
+            turnId: outputTurnId,
+            payload: { name: toolCall.name, args: toolCall.args },
+          },
+        );
+        const epoch = relay.toolResultEpoch;
+        const timeoutMs =
+          typeof directTool.timeoutMs === "number" && directTool.timeoutMs > 0
+            ? directTool.timeoutMs
+            : 5_000;
+        const rawArgs =
+          toolCall.args && typeof toolCall.args === "object" && !Array.isArray(toolCall.args)
+            ? (toolCall.args as Record<string, unknown>)
+            : {};
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        void Promise.resolve()
+          .then(() =>
+            directTool.execute({
+              agentId: relayAgentId,
+              sessionKey: params.sessionTarget.canonicalKey,
+              relaySessionId,
+              callId: relayCallId,
+              args: rawArgs,
+              cfg: params.cfg,
+              signal: controller.signal,
+            }),
+          )
+          .catch((error: unknown) => ({
+            ok: false,
+            error: controller.signal.aborted
+              ? `Direct tool "${toolCall.name}" timed out after ${timeoutMs}ms`
+              : formatErrorMessage(error),
+          }))
+          .then((result) => {
+            clearTimeout(timer);
+            const active = getActiveRelay();
+            if (!active || active.toolResultEpoch !== epoch) {
+              return;
+            }
+            return submitFinalProviderToolResult({
+              session: active,
+              callId: providerCallId,
+              result,
+              onAccepted: () => {
+                active.toolCalls.markAgentCompleted([relayCallId]);
+                broadcastToolResultToOwner(active, {
+                  callId: relayCallId,
+                  turnId: outputTurnId,
+                  result,
+                  final: true,
+                });
+              },
+            });
+          })
+          .catch((error: unknown) => {
+            clearTimeout(timer);
+            params.context.logGateway.warn(
+              `talk direct tool "${toolCall.name}" failed to submit result: ${formatErrorMessage(error)}`,
+            );
+          });
         return;
       }
       let shouldSubmitWorkingResult = false;

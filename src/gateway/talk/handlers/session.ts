@@ -13,8 +13,10 @@ import { composeSessionSourceAssertion } from "../../../config/sessions/session-
 import { assertSecretOwnerAvailable } from "../../../secrets/runtime-degraded-state.js";
 import { operatorScopeSatisfied } from "../../../shared/operator-scope-compat.js";
 import { resolveSessionMethodScope } from "../../../shared/session-method-scopes-base.js";
+import { getActivePluginRegistry } from "../../../plugins/runtime.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL } from "../../../talk/agent-consult-tool.js";
 import { REALTIME_VOICE_AGENT_CONTROL_TOOL } from "../../../talk/agent-run-control-shared.js";
+import { resolveTalkDirectToolsForAgent } from "../../../talk/direct-tools.js";
 import { ensureClientVoiceAgentSessionEntry } from "../../../talk/client-voice-session-write.js";
 import {
   projectInternalRealtimeVoicePublicConfig,
@@ -436,6 +438,16 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
             }
             assertEnsuredTargetCurrent();
             runAuthority.accept();
+            const directTools =
+              controlSource === "transcript"
+                ? resolveTalkDirectToolsForAgent(
+                    getActivePluginRegistry()?.talkDirectTools,
+                    agentId,
+                  )
+                : undefined;
+            const mergedProviderInstructions = [providerInstructions, directTools?.instructions]
+              .filter((entry): entry is string => Boolean(entry?.trim()))
+              .join("\n\n");
             return createTalkRealtimeRelaySession({
               runAuthority,
               context,
@@ -451,13 +463,20 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
               initialItems,
               voiceSelectionVoices: voices,
               instructions:
-                buildRealtimeInstructions(providerInstructions, params.sessionCapsule, {
+                buildRealtimeInstructions(mergedProviderInstructions, params.sessionCapsule, {
                   providerHandlesAgentConsult: controlSource !== "transcript",
                 }) + buildTalkRealtimeHistoryInstructions(initialItems),
               tools:
                 controlSource !== "transcript"
                   ? []
-                  : [REALTIME_VOICE_AGENT_CONSULT_TOOL, REALTIME_VOICE_AGENT_CONTROL_TOOL],
+                  : [
+                      REALTIME_VOICE_AGENT_CONSULT_TOOL,
+                      REALTIME_VOICE_AGENT_CONTROL_TOOL,
+                      ...(directTools?.tools ?? []),
+                    ],
+              ...(directTools && directTools.byName.size > 0
+                ? { directTools: directTools.byName }
+                : {}),
               model: launchOptions.model,
               sessionTarget: target,
               voice: launchOptions.voice,
